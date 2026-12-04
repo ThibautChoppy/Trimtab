@@ -1,0 +1,564 @@
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::auth::{extract_actor, ApiErrorResponse};
+use crate::api::{AppState, ProjectSummary};
+use crate::domain::{
+    AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, DomainError, EvidenceKind,
+    EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd, PromoteInboxCmd, PushUrgentCmd,
+    RecordEvidenceCmd, ReleaseTaskCmd, ResolveWaitCmd, RigourProfile, TaskState, TransitionTaskCmd,
+    WaitKind,
+};
+
+pub fn map_domain_error(err: DomainError) -> ApiErrorResponse {
+    let (status, code) = match &err {
+        DomainError::ProjectNotFound(_)
+        | DomainError::TaskNotFound { .. }
+        | DomainError::WaitNotFound { .. }
+        | DomainError::InboxItemNotFound { .. } => (StatusCode::NOT_FOUND, "not_found"),
+        DomainError::ForbiddenRole { .. } => (StatusCode::FORBIDDEN, "forbidden"),
+        DomainError::OptimisticLockConflict { .. }
+        | DomainError::TaskOwnedByAnotherSession { .. }
+        | DomainError::BlockingWaitsOpen { .. }
+        | DomainError::MissingGates { .. }
+        | DomainError::InvalidTransition { .. }
+        | DomainError::WaitAlreadyClosed { .. }
+        | DomainError::InboxItemAlreadyHandled { .. } => (StatusCode::CONFLICT, "conflict"),
+        DomainError::ProtocolNotConfigured(_)
+        | DomainError::GateNotDefined { .. }
+        | DomainError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+        DomainError::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": err.to_string()
+        })),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListTasksQuery {
+    pub state: Option<TaskState>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListWaitsQuery {
+    pub task_id: Option<String>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListInboxQuery {
+    pub status: Option<InboxStatus>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListAuditQuery {
+    pub entity_id: Option<String>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+const fn default_limit() -> usize {
+    50
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTaskBody {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_profile")]
+    pub profile: RigourProfile,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    pub parent_task_id: Option<String>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+}
+
+const fn default_profile() -> RigourProfile {
+    RigourProfile::Standard
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClaimBody {
+    pub expected_version: i64,
+    pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReleaseBody {
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AmendBody {
+    pub expected_version: i64,
+    pub title: Option<String>,
+    pub description_append: Option<String>,
+    pub domains: Option<Vec<String>>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PushUrgentBody {
+    pub parent_expected_version: i64,
+    pub parent_git_branch: Option<String>,
+    pub parent_base_commit: Option<String>,
+    pub parent_next_action: Option<String>,
+    pub urgent_title: String,
+    #[serde(default)]
+    pub urgent_description: String,
+    #[serde(default = "default_profile")]
+    pub urgent_profile: RigourProfile,
+    #[serde(default)]
+    pub urgent_domains: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransitionBody {
+    pub expected_version: i64,
+    pub target_state: TaskState,
+    pub next_action: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EvidenceBody {
+    pub gate_id: String,
+    pub kind: EvidenceKind,
+    pub status: EvidenceStatus,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default = "default_json_obj")]
+    pub payload_json: String,
+    #[serde(default = "default_evidence_source")]
+    pub source: EvidenceSource,
+}
+
+fn default_json_obj() -> String {
+    "{}".to_string()
+}
+
+const fn default_evidence_source() -> EvidenceSource {
+    EvidenceSource::Api
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenWaitBody {
+    pub task_id: Option<String>,
+    pub kind: WaitKind,
+    #[serde(default = "default_true")]
+    pub blocking: bool,
+    pub prompt: String,
+    pub options_json: Option<String>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResolveWaitBody {
+    #[serde(default)]
+    pub resolution_note: String,
+    pub satisfies_gate_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CaptureInboxBody {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PromoteInboxBody {
+    #[serde(default = "default_profile")]
+    pub profile: RigourProfile,
+    #[serde(default)]
+    pub domains: Vec<String>,
+}
+
+pub async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary>> {
+    let projects = state
+        .packs
+        .projects
+        .values()
+        .map(|p| ProjectSummary {
+            project_id: p.project_id.clone(),
+            pack_id: p.manifest.id.clone(),
+            pack_sha256: p.sha256.clone(),
+            qdrant_prefix: p.qdrant_prefix.clone(),
+        })
+        .collect();
+    Json(projects)
+}
+
+pub async fn list_tasks(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ListTasksQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let tasks = state
+        .engine
+        .list_tasks(&project_id, q.state, q.limit)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+pub async fn create_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateTaskBody>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let task = state
+        .engine
+        .create_task(
+            &actor,
+            CreateTaskCmd {
+                project_id,
+                title: body.title,
+                description: body.description,
+                profile: body.profile,
+                domains: body.domains,
+                parent_task_id: body.parent_task_id,
+                git_branch: body.git_branch,
+                base_commit: body.base_commit,
+                next_action: body.next_action,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok((StatusCode::CREATED, Json(json!(task))))
+}
+
+pub async fn get_task(
+    State(state): State<AppState>,
+    Path((project_id, task_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let task = state
+        .engine
+        .get_task(&project_id, &task_id)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(task)))
+}
+
+pub async fn get_task_context(
+    State(state): State<AppState>,
+    Path((project_id, task_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let packet = state
+        .engine
+        .build_task_context(&project_id, &task_id)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(packet)))
+}
+
+pub async fn claim_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<ClaimBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let task = state
+        .engine
+        .claim_task(
+            &actor,
+            ClaimTaskCmd {
+                project_id,
+                task_id,
+                expected_version: body.expected_version,
+                session_id: body.session_id,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(task)))
+}
+
+pub async fn release_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<ReleaseBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let task = state
+        .engine
+        .release_task(
+            &actor,
+            ReleaseTaskCmd {
+                project_id,
+                task_id,
+                expected_version: body.expected_version,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(task)))
+}
+
+pub async fn amend_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<AmendBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let task = state
+        .engine
+        .amend_task(
+            &actor,
+            AmendTaskCmd {
+                project_id,
+                task_id,
+                expected_version: body.expected_version,
+                title: body.title,
+                description_append: body.description_append,
+                domains: body.domains,
+                git_branch: body.git_branch,
+                base_commit: body.base_commit,
+                next_action: body.next_action,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(task)))
+}
+
+pub async fn push_urgent_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<PushUrgentBody>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let (suspended_parent, urgent_task) = state
+        .engine
+        .push_urgent_task(
+            &actor,
+            PushUrgentCmd {
+                project_id,
+                parent_task_id: task_id,
+                parent_expected_version: body.parent_expected_version,
+                parent_git_branch: body.parent_git_branch,
+                parent_base_commit: body.parent_base_commit,
+                parent_next_action: body.parent_next_action,
+                urgent_title: body.urgent_title,
+                urgent_description: body.urgent_description,
+                urgent_profile: body.urgent_profile,
+                urgent_domains: body.urgent_domains,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "suspended_parent": suspended_parent,
+            "urgent_task": urgent_task
+        })),
+    ))
+}
+
+pub async fn transition_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<TransitionBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let task = state
+        .engine
+        .transition_task(
+            &actor,
+            TransitionTaskCmd {
+                project_id,
+                task_id,
+                expected_version: body.expected_version,
+                target_state: body.target_state,
+                next_action: body.next_action,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(task)))
+}
+
+pub async fn record_evidence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(body): Json<EvidenceBody>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let ev = state
+        .engine
+        .record_evidence(
+            &actor,
+            RecordEvidenceCmd {
+                project_id,
+                task_id,
+                gate_id: body.gate_id,
+                kind: body.kind,
+                status: body.status,
+                summary: body.summary,
+                payload_json: body.payload_json,
+                source: body.source,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok((StatusCode::CREATED, Json(json!(ev))))
+}
+
+pub async fn list_waits(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ListWaitsQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let waits = state
+        .engine
+        .list_open_waits(&project_id, q.task_id.as_deref(), q.limit)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!({ "waits": waits })))
+}
+
+pub async fn open_wait(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(body): Json<OpenWaitBody>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let wait = state
+        .engine
+        .open_wait(
+            &actor,
+            OpenWaitCmd {
+                project_id,
+                task_id: body.task_id,
+                kind: body.kind,
+                blocking: body.blocking,
+                prompt: body.prompt,
+                options_json: body.options_json,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok((StatusCode::CREATED, Json(json!(wait))))
+}
+
+pub async fn resolve_wait(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, wait_id)): Path<(String, String)>,
+    Json(body): Json<ResolveWaitBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let wait = state
+        .engine
+        .resolve_wait(
+            &actor,
+            ResolveWaitCmd {
+                project_id,
+                wait_id,
+                resolution_note: body.resolution_note,
+                satisfies_gate_id: body.satisfies_gate_id,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(wait)))
+}
+
+pub async fn list_inbox(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ListInboxQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let items = state
+        .engine
+        .list_inbox(&project_id, q.status, q.limit)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+pub async fn capture_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(body): Json<CaptureInboxBody>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let item = state
+        .engine
+        .capture_inbox(
+            &actor,
+            CaptureInboxCmd {
+                project_id,
+                title: body.title,
+                body: body.body,
+                source: body.source,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok((StatusCode::CREATED, Json(json!(item))))
+}
+
+pub async fn promote_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, item_id)): Path<(String, String)>,
+    Json(body): Json<PromoteInboxBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let (item, task) = state
+        .engine
+        .promote_inbox(
+            &actor,
+            PromoteInboxCmd {
+                project_id,
+                item_id,
+                profile: body.profile,
+                domains: body.domains,
+            },
+        )
+        .map_err(map_domain_error)?;
+    Ok(Json(json!({ "item": item, "task": task })))
+}
+
+pub async fn dismiss_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, item_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let item = state
+        .engine
+        .dismiss_inbox(&actor, &project_id, &item_id)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!(item)))
+}
+
+pub async fn list_audit(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ListAuditQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let events = state
+        .engine
+        .list_audit_events(&project_id, q.entity_id.as_deref(), q.limit)
+        .map_err(map_domain_error)?;
+    Ok(Json(json!({ "events": events })))
+}

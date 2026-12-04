@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    EvidenceKind, EvidenceSource, EvidenceStatus, RigourProfile, TaskState, WaitKind, WaitStatus,
+    EvidenceKind, EvidenceSource, EvidenceStatus, InboxStatus, RigourProfile, TaskState, WaitKind,
+    WaitStatus,
 };
+use crate::pack::RuleLevel;
 use crate::security::ActorRole;
 
 /// Contexte d'acteur portant l'identité et le rôle (`human` vs `agent`, D010/D013).
@@ -195,4 +197,99 @@ pub struct TransitionTaskCmd {
     pub expected_version: i64,
     pub target_state: TaskState,
     pub next_action: Option<String>,
+}
+
+/// Élément capturé dans l'Inbox d'un projet (D011).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub body: String,
+    pub source: String,
+    pub status: InboxStatus,
+    pub promoted_task_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AmendTaskCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub expected_version: i64,
+    pub title: Option<String>,
+    pub description_append: Option<String>,
+    pub domains: Option<Vec<String>>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PushUrgentCmd {
+    pub project_id: String,
+    pub parent_task_id: String,
+    pub parent_expected_version: i64,
+    pub parent_git_branch: Option<String>,
+    pub parent_base_commit: Option<String>,
+    pub parent_next_action: Option<String>,
+    pub urgent_title: String,
+    pub urgent_description: String,
+    pub urgent_profile: RigourProfile,
+    pub urgent_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureInboxCmd {
+    pub project_id: String,
+    pub title: String,
+    pub body: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PromoteInboxCmd {
+    pub project_id: String,
+    pub item_id: String,
+    pub profile: RigourProfile,
+    pub domains: Vec<String>,
+}
+
+/// Résumé compact de la tâche inclus dans le paquet JSON *Just-In-Time*.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JitTaskSummary {
+    pub id: String,
+    pub title: String,
+    pub profile: RigourProfile,
+    pub state: TaskState,
+    pub previous_state: Option<TaskState>,
+    pub version: i64,
+    pub owner_session: Option<String>,
+    pub domains: Vec<String>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+    pub parent_task_id: Option<String>,
+}
+
+/// Règle atomique compacte servie *Just-In-Time* (dense en tokens).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JitRule {
+    pub id: String,
+    pub level: RuleLevel,
+    pub instruction: String,
+}
+
+/// Paquet JSON *Just-In-Time* renvoyé à un agent (API / CLI / MCP).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskContextPacket {
+    pub schema_version: u32,
+    pub project_id: String,
+    pub task: JitTaskSummary,
+    pub blocking_waits: Vec<UserWait>,
+    pub gates_next: Option<TransitionReadiness>,
+    pub rules: Vec<JitRule>,
+    pub context_bundle: Option<serde_json::Value>,
+    pub advisor: Option<serde_json::Value>,
 }

@@ -1,5 +1,6 @@
 pub mod engine;
 pub mod errors;
+pub mod interruptions;
 pub mod models;
 pub mod state_machine;
 
@@ -8,9 +9,10 @@ use serde::{Deserialize, Serialize};
 pub use engine::ProtocolEngine;
 pub use errors::DomainError;
 pub use models::{
-    ActorContext, AuditEvent, ClaimTaskCmd, CreateTaskCmd, GateCheck, OpenWaitCmd,
-    RecordEvidenceCmd, ReleaseTaskCmd, ResolveWaitCmd, Task, TaskEvidence, TransitionReadiness,
-    TransitionTaskCmd, UserWait,
+    ActorContext, AmendTaskCmd, AuditEvent, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd,
+    GateCheck, InboxItem, JitRule, JitTaskSummary, OpenWaitCmd, PromoteInboxCmd, PushUrgentCmd,
+    RecordEvidenceCmd, ReleaseTaskCmd, ResolveWaitCmd, Task, TaskContextPacket, TaskEvidence,
+    TransitionReadiness, TransitionTaskCmd, UserWait,
 };
 
 /// États du cycle de vie déterministe (Pilier 1).
@@ -238,6 +240,37 @@ impl EvidenceSource {
             "probe" => Some(Self::Probe),
             "api" => Some(Self::Api),
             "mcp" => Some(Self::Mcp),
+            _ => None,
+        }
+    }
+}
+
+/// Statut d'un élément de l'Inbox (capture rapide sans dérive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxStatus {
+    New,
+    Triaged,
+    Promoted,
+    Dismissed,
+}
+
+impl InboxStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Triaged => "triaged",
+            Self::Promoted => "promoted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn from_str_slug(value: &str) -> Option<Self> {
+        match value {
+            "new" => Some(Self::New),
+            "triaged" => Some(Self::Triaged),
+            "promoted" => Some(Self::Promoted),
+            "dismissed" => Some(Self::Dismissed),
             _ => None,
         }
     }

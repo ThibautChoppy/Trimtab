@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trimtab — Poste de pilotage</title>
+<style>
+:root{--bg:#0f1419;--panel:#161d26;--line:#263241;--text:#e6edf3;--muted:#8b9bb0;--accent:#4ea1ff;--warn:#f59e0b;--ok:#22c55e;--danger:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{margin:0;font-size:16px;letter-spacing:.3px}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select,input,button{background:#0b1015;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
+button{cursor:pointer;background:#1d2a3a}
+button:hover{border-color:var(--accent)}
+button.primary{background:#1d4ed8;border-color:#2563eb}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;padding:16px;max-width:1400px;margin:0 auto}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px}
+section h2{margin:0;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.card{background:#0d131a;border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.card.blocking{border-left:3px solid var(--warn)}
+.meta{font-size:12px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
+.badge{padding:2px 6px;border-radius:4px;background:#1f2937;font-size:11px}
+.badge.warn{background:#451a03;color:#fbbf24}
+.badge.ok{background:#052e16;color:#4ade80}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.empty{color:var(--muted);font-style:italic;font-size:13px}
+pre{background:#090d12;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:280px;font-size:12px;margin:0}
+a{color:var(--accent);text-decoration:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>Trimtab <span class="badge">v0.1</span></h1>
+  <div class="controls">
+    <label>Projet <select id="projectSelect"></select></label>
+    <input id="humanActor" value="thibaut" size="10" title="Identité humaine locale">
+    <button onclick="refreshAll()">Actualiser</button>
+    <a href="/openapi.json" target="_blank">OpenAPI</a>
+  </div>
+</header>
+<main>
+  <section>
+    <h2>Boîte d'attentes utilisateur <span id="waitsCount" class="badge warn">0</span></h2>
+    <div id="waitsList" class="empty">Chargement…</div>
+  </section>
+  <section>
+    <h2>Tâches actives <span id="activeCount" class="badge">0</span></h2>
+    <div id="activeList" class="empty">Chargement…</div>
+  </section>
+  <section>
+    <h2>Tâches suspendues (Push/Pop) <span id="suspendedCount" class="badge">0</span></h2>
+    <div id="suspendedList" class="empty">Chargement…</div>
+  </section>
+  <section>
+    <h2>Inbox <span id="inboxCount" class="badge">0</span></h2>
+    <div class="row">
+      <input id="inboxTitle" placeholder="Capturer une idée ou demande…" style="flex:1">
+      <button class="primary" onclick="captureInbox()">Ajouter</button>
+    </div>
+    <div id="inboxList" class="empty">Chargement…</div>
+  </section>
+  <section style="grid-column:1/-1">
+    <h2>Paquet JSON Just-In-Time <span id="jitTitle" class="meta">Cliquez sur une tâche</span></h2>
+    <pre id="jitPreview">{}</pre>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let currentProject = "default";
+
+function humanHeaders() {
+  return {
+    "Content-Type": "application/json",
+    "X-Trimtab-Actor": $("humanActor").value || "human",
+    "X-Trimtab-Role": "human"
+  };
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || res.statusText);
+  return data;
+}
+
+async function loadProjects() {
+  const projects = await api("/v1/projects");
+  const sel = $("projectSelect");
+  sel.innerHTML = "";
+  for (const p of projects) {
+    const opt = document.createElement("option");
+    opt.value = p.project_id;
+    opt.textContent = `${p.project_id} (${p.pack_id})`;
+    sel.appendChild(opt);
+  }
+  if (projects.length > 0) currentProject = projects[0].project_id;
+  sel.onchange = () => { currentProject = sel.value; refreshAll(); };
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+}
+
+async function refreshAll() {
+  const p = encodeURIComponent(currentProject);
+  const [waitsRes, tasksRes, inboxRes] = await Promise.all([
+    api(`/v1/projects/${p}/waits?limit=50`),
+    api(`/v1/projects/${p}/tasks?limit=100`),
+    api(`/v1/projects/${p}/inbox?limit=50`)
+  ]);
+  renderWaits(waitsRes.waits || []);
+  renderTasks(tasksRes.tasks || []);
+  renderInbox(inboxRes.items || []);
+}
+
+function renderWaits(waits) {
+  $("waitsCount").textContent = waits.length;
+  if (!waits.length) { $("waitsList").innerHTML = '<div class="empty">Aucune attente ouverte.</div>'; return; }
+  $("waitsList").innerHTML = waits.map(w => `
+    <div class="card ${w.blocking ? "blocking" : ""}">
+      <div><strong>${esc(w.id)}</strong> <span class="badge warn">${esc(w.kind)}</span> ${w.task_id ? `<span class="badge">${esc(w.task_id)}</span>` : ""}</div>
+      <div>${esc(w.prompt)}</div>
+      <div class="row">
+        <input id="note-${esc(w.id)}" placeholder="Note de résolution…" style="flex:1">
+        <button class="primary" onclick="resolveWait('${esc(w.id)}')">Résoudre (humain)</button>
+      </div>
+    </div>`).join("");
+}
+
+function renderTasks(tasks) {
+  const active = tasks.filter(t => !["suspendue","clos"].includes(t.state));
+  const suspended = tasks.filter(t => t.state === "suspendue");
+  $("activeCount").textContent = active.length;
+  $("suspendedCount").textContent = suspended.length;
+  $("activeList").innerHTML = active.length ? active.map(taskCard).join("") : '<div class="empty">Aucune tâche active.</div>';
+  $("suspendedList").innerHTML = suspended.length ? suspended.map(taskCard).join("") : '<div class="empty">Aucune tâche suspendue.</div>';
+}
+
+function taskCard(t) {
+  return `<div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <strong>${esc(t.id)} — ${esc(t.title)}</strong>
+      <button onclick="loadJit('${esc(t.id)}')">Contexte JIT</button>
+    </div>
+    <div class="meta">
+      <span class="badge">${esc(t.state)}</span>
+      <span class="badge">${esc(t.profile)}</span>
+      <span>v${t.version}</span>
+      ${t.owner_session ? `<span>session: ${esc(t.owner_session)}</span>` : ""}
+      ${t.parent_task_id ? `<span>parent: ${esc(t.parent_task_id)}</span>` : ""}
+    </div>
+    ${t.next_action ? `<div class="meta">Prochaine action : ${esc(t.next_action)}</div>` : ""}
+  </div>`;
+}
+
+function renderInbox(items) {
+  const open = items.filter(i => i.status === "new" || i.status === "triaged");
+  $("inboxCount").textContent = open.length;
+  if (!open.length) { $("inboxList").innerHTML = '<div class="empty">Inbox vide.</div>'; return; }
+  $("inboxList").innerHTML = open.map(i => `
+    <div class="card">
+      <div><strong>${esc(i.id)}</strong> — ${esc(i.title)}</div>
+      <div class="row">
+        <button class="primary" onclick="promoteInbox('${esc(i.id)}')">Promouvoir en tâche</button>
+        <button onclick="dismissInbox('${esc(i.id)}')">Écarter</button>
+      </div>
+    </div>`).join("");
+}
+
+async function loadJit(taskId) {
+  const p = encodeURIComponent(currentProject);
+  const data = await api(`/v1/projects/${p}/tasks/${encodeURIComponent(taskId)}/context`);
+  $("jitTitle").textContent = `${taskId} (${data.task.state})`;
+  $("jitPreview").textContent = JSON.stringify(data, null, 2);
+}
+
+async function resolveWait(waitId) {
+  const note = $(`note-${waitId}`)?.value || "Validé depuis la Micro-UI";
+  const p = encodeURIComponent(currentProject);
+  await api(`/v1/projects/${p}/waits/${encodeURIComponent(waitId)}/resolve`, {
+    method: "POST", headers: humanHeaders(), body: JSON.stringify({ resolution_note: note })
+  });
+  await refreshAll();
+}
+
+async function captureInbox() {
+  const title = $("inboxTitle").value.trim();
+  if (!title) return;
+  const p = encodeURIComponent(currentProject);
+  await api(`/v1/projects/${p}/inbox`, {
+    method: "POST", headers: humanHeaders(), body: JSON.stringify({ title, body: "", source: "ui" })
+  });
+  $("inboxTitle").value = "";
+  await refreshAll();
+}
+
+async function promoteInbox(itemId) {
+  const p = encodeURIComponent(currentProject);
+  await api(`/v1/projects/${p}/inbox/${encodeURIComponent(itemId)}/promote`, {
+    method: "POST", headers: humanHeaders(), body: JSON.stringify({ profile: "standard", domains: [] })
+  });
+  await refreshAll();
+}
+
+async function dismissInbox(itemId) {
+  const p = encodeURIComponent(currentProject);
+  await api(`/v1/projects/${p}/inbox/${encodeURIComponent(itemId)}/dismiss`, {
+    method: "POST", headers: humanHeaders()
+  });
+  await refreshAll();
+}
+
+loadProjects().then(refreshAll).catch(e => { $("waitsList").textContent = e.message; });
+</script>
+</body>
+</html>

@@ -1,3 +1,6 @@
+pub mod bootstrap;
+pub mod handlers;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,7 +10,12 @@ use serde::Serialize;
 use tracing::info;
 
 use crate::api::{router, AppState};
+use crate::cli::handlers::{
+    handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd, InboxSubcommand,
+    TaskSubcommand, WaitSubcommand,
+};
 use crate::config::AppConfig;
+use crate::domain::{ActorContext, ProtocolEngine};
 use crate::pack::PackRegistry;
 use crate::security::OidcConfig;
 use crate::storage::Database;
@@ -46,13 +54,19 @@ pub struct Cli {
     #[arg(long, env = "TRIMTAB_OIDC_AUDIENCE")]
     pub oidc_audience: Option<String>,
 
+    #[arg(long, env = "TRIMTAB_ACTOR", default_value = "cli-user")]
+    pub actor: String,
+
+    #[arg(long, env = "TRIMTAB_SESSION")]
+    pub session: Option<String>,
+
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Démarre le serveur HTTP (API, webhooks, MCP et micro-UI).
+    /// Démarre le serveur HTTP (API, OpenAPI, MCP et Micro-UI).
     Serve,
     /// Valide la syntaxe et les manifestes de tous les packs projets chargés.
     ValidatePack {
@@ -63,6 +77,32 @@ pub enum Command {
     Status {
         #[arg(long)]
         json: bool,
+    },
+    /// Gère le cycle de vie des tâches et le paquet JSON Just-In-Time.
+    Task {
+        #[command(subcommand)]
+        sub: TaskSubcommand,
+    },
+    /// Gère la Boîte d'attentes utilisateur.
+    Wait {
+        #[command(subcommand)]
+        sub: WaitSubcommand,
+    },
+    /// Gère l'Inbox de capture rapide.
+    Inbox {
+        #[command(subcommand)]
+        sub: InboxSubcommand,
+    },
+    /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
+    Bootstrap {
+        #[arg(long, default_value = "default")]
+        project: String,
+        #[arg(long, default_value = "http://127.0.0.1:7420")]
+        api_url: String,
+        #[arg(long, default_value = "agents")]
+        target: String,
+        #[arg(long)]
+        write_dir: Option<PathBuf>,
     },
 }
 
@@ -112,97 +152,130 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
+    let cli_actor = match cli.session {
+        Some(sess) => ActorContext::agent(cli.actor, sess),
+        None => ActorContext::agent(cli.actor, "cli-default"),
+    };
+
     match cli.command {
-        Command::ValidatePack { json } => {
-            let packs = PackRegistry::load_from_path(&config.packs_dir)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&packs)?);
-            } else {
-                println!("{} pack(s) projet valide(s) :", packs.len());
-                for pack in packs.projects.values() {
-                    println!(
-                        "  - projet={} pack={} ({}) qdrant_prefix={} sha256={}",
-                        pack.project_id,
-                        pack.manifest.id,
-                        pack.manifest.name,
-                        pack.qdrant_prefix,
-                        pack.sha256.get(..12).unwrap_or(&pack.sha256)
-                    );
-                }
-            }
-            Ok(())
+        Command::ValidatePack { json } => run_validate_pack(&config, json),
+        Command::Status { json } => run_status(&config, json),
+        Command::Bootstrap {
+            project,
+            api_url,
+            target,
+            write_dir,
+        } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
+        Command::Task { sub } => {
+            let engine = init_engine(&config)?;
+            handle_task_cmd(&engine, &cli_actor, sub)
         }
-        Command::Status { json } => {
-            let packs = PackRegistry::load_from_path(&config.packs_dir)?;
-            let db = Database::open(&config.db_path)?;
-            db.sync_projects(&packs)?;
-
-            let projects: Vec<ProjectStatusItem> = packs
-                .projects
-                .values()
-                .map(|p| ProjectStatusItem {
-                    project_id: p.project_id.clone(),
-                    pack_id: p.manifest.id.clone(),
-                    pack_sha256: p.sha256.clone(),
-                    qdrant_prefix: p.qdrant_prefix.clone(),
-                    yaml_files: p.yaml_files.clone(),
-                })
-                .collect();
-
-            let out = StatusOutput {
-                version: env!("CARGO_PKG_VERSION"),
-                db_path: config.db_path.display().to_string(),
-                db_journal_mode: db.journal_mode()?,
-                foreign_keys: db.foreign_keys_enabled()?,
-                migrations: db.applied_migrations()?,
-                oidc_enabled: config.oidc.enabled,
-                projects,
-                qdrant_url: config.qdrant_url,
-                llm_mode: config.llm_mode,
-                onnx_feature_enabled: AppConfig::onnx_feature_enabled(),
-            };
-            if json {
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
-                println!(
-                    "Trimtab v{} | SQLite={} (WAL={}, FK={}) | Projets={} | OIDC={} | LLM={}",
-                    out.version,
-                    out.db_path,
-                    out.db_journal_mode,
-                    out.foreign_keys,
-                    out.projects.len(),
-                    out.oidc_enabled,
-                    out.llm_mode
-                );
-            }
-            Ok(())
+        Command::Wait { sub } => {
+            let engine = init_engine(&config)?;
+            handle_wait_cmd(&engine, &cli_actor, sub)
         }
-        Command::Serve => {
-            let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
-            let db = Database::open(&config.db_path)?;
-            db.sync_projects(&packs)?;
-            let bind = config.bind;
+        Command::Inbox { sub } => {
+            let engine = init_engine(&config)?;
+            handle_inbox_cmd(&engine, &cli_actor, sub)
+        }
+        Command::Serve => run_serve(config).await,
+    }
+}
 
-            let state = AppState {
-                config: Arc::new(config),
-                db,
-                packs: Arc::clone(&packs),
-            };
-            let app = router(state);
-            let listener = tokio::net::TcpListener::bind(bind).await?;
-            info!(
-                bind = %bind,
-                projects_count = packs.len(),
-                oidc_enabled = oidc_enabled,
-                "serveur Trimtab démarré"
+fn init_engine(config: &AppConfig) -> Result<ProtocolEngine, Box<dyn std::error::Error>> {
+    let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
+    let db = Database::open(&config.db_path)?;
+    db.sync_projects(&packs)?;
+    Ok(ProtocolEngine::new(db, packs))
+}
+
+fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let packs = PackRegistry::load_from_path(&config.packs_dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&packs)?);
+    } else {
+        println!("{} pack(s) projet valide(s) :", packs.len());
+        for pack in packs.projects.values() {
+            println!(
+                "  - projet={} pack={} ({}) qdrant_prefix={} sha256={}",
+                pack.project_id,
+                pack.manifest.id,
+                pack.manifest.name,
+                pack.qdrant_prefix,
+                pack.sha256.get(..12).unwrap_or(&pack.sha256)
             );
-
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal())
-                .await?;
-            Ok(())
         }
     }
+    Ok(())
+}
+
+fn run_status(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let packs = PackRegistry::load_from_path(&config.packs_dir)?;
+    let db = Database::open(&config.db_path)?;
+    db.sync_projects(&packs)?;
+
+    let projects: Vec<ProjectStatusItem> = packs
+        .projects
+        .values()
+        .map(|p| ProjectStatusItem {
+            project_id: p.project_id.clone(),
+            pack_id: p.manifest.id.clone(),
+            pack_sha256: p.sha256.clone(),
+            qdrant_prefix: p.qdrant_prefix.clone(),
+            yaml_files: p.yaml_files.clone(),
+        })
+        .collect();
+
+    let out = StatusOutput {
+        version: env!("CARGO_PKG_VERSION"),
+        db_path: config.db_path.display().to_string(),
+        db_journal_mode: db.journal_mode()?,
+        foreign_keys: db.foreign_keys_enabled()?,
+        migrations: db.applied_migrations()?,
+        oidc_enabled: config.oidc.enabled,
+        projects,
+        qdrant_url: config.qdrant_url.clone(),
+        llm_mode: config.llm_mode.clone(),
+        onnx_feature_enabled: AppConfig::onnx_feature_enabled(),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "Trimtab v{} | SQLite={} (WAL={}, FK={}) | Projets={} | OIDC={} | LLM={}",
+            out.version,
+            out.db_path,
+            out.db_journal_mode,
+            out.foreign_keys,
+            out.projects.len(),
+            out.oidc_enabled,
+            out.llm_mode
+        );
+    }
+    Ok(())
+}
+
+async fn run_serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
+    let db = Database::open(&config.db_path)?;
+    db.sync_projects(&packs)?;
+    let bind = config.bind;
+    let oidc_enabled = config.oidc.enabled;
+
+    let state = AppState::new(Arc::new(config), db, Arc::clone(&packs));
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    info!(
+        bind = %bind,
+        projects_count = packs.len(),
+        oidc_enabled = oidc_enabled,
+        "serveur Trimtab démarré"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
 }
 
 async fn shutdown_signal() {

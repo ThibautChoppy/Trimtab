@@ -22,8 +22,8 @@ use crate::storage::{Database, StorageError};
 /// Moteur déterministe du Pilier 1 (multi-projets, verrou optimiste, portes et attentes).
 #[derive(Clone)]
 pub struct ProtocolEngine {
-    db: Database,
-    packs: Arc<PackRegistry>,
+    pub(crate) db: Database,
+    pub(crate) packs: Arc<PackRegistry>,
 }
 
 impl ProtocolEngine {
@@ -655,6 +655,11 @@ impl ProtocolEngine {
             )?;
 
             let refreshed = require_task_tx(&tx, &cmd.project_id, &cmd.task_id)?;
+            if cmd.target_state == TaskState::Clos {
+                if let Some(parent_id) = &refreshed.parent_task_id {
+                    maybe_resume_parent_tx(&tx, actor, pack, &cmd.project_id, parent_id)?;
+                }
+            }
             tx.commit().map_err(StorageError::from)?;
             Ok(refreshed)
         })
@@ -824,13 +829,13 @@ impl ProtocolEngine {
         })
     }
 
-    fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, DomainError> {
+    pub(crate) fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, DomainError> {
         self.packs
             .get(project_id)
             .ok_or_else(|| DomainError::ProjectNotFound(project_id.to_string()))
     }
 
-    fn require_protocol(
+    pub(crate) fn require_protocol(
         &self,
         project_id: &str,
     ) -> Result<(&LoadedPack, &ProtocolSpec), DomainError> {
@@ -843,7 +848,7 @@ impl ProtocolEngine {
     }
 }
 
-fn require_task_tx(
+pub(crate) fn require_task_tx(
     tx: &Transaction<'_>,
     project_id: &str,
     task_id: &str,
@@ -854,7 +859,7 @@ fn require_task_tx(
     })
 }
 
-fn check_version(task: &Task, expected_version: i64) -> Result<(), DomainError> {
+pub(crate) fn check_version(task: &Task, expected_version: i64) -> Result<(), DomainError> {
     if task.version != expected_version {
         return Err(DomainError::OptimisticLockConflict {
             task_id: task.id.clone(),
@@ -865,7 +870,7 @@ fn check_version(task: &Task, expected_version: i64) -> Result<(), DomainError> 
     Ok(())
 }
 
-fn check_owner(task: &Task, actor: &ActorContext) -> Result<(), DomainError> {
+pub(crate) fn check_owner(task: &Task, actor: &ActorContext) -> Result<(), DomainError> {
     if actor.role == ActorRole::Human {
         return Ok(());
     }
@@ -877,6 +882,50 @@ fn check_owner(task: &Task, actor: &ActorContext) -> Result<(), DomainError> {
             });
         }
     }
+    Ok(())
+}
+
+/// Remontée automatique (Pop) de la tâche parent suspendue lors de la clôture d'une urgence.
+fn maybe_resume_parent_tx(
+    tx: &Transaction<'_>,
+    actor: &ActorContext,
+    pack: &LoadedPack,
+    project_id: &str,
+    parent_id: &str,
+) -> Result<(), DomainError> {
+    let Some(parent) = fetch_task(tx, project_id, parent_id)? else {
+        return Ok(());
+    };
+    if parent.state != TaskState::Suspendue {
+        return Ok(());
+    }
+    let Some(prev) = parent.previous_state else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE tasks
+         SET state = ?1,
+             previous_state = NULL,
+             version = version + 1,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE project_id = ?2 AND id = ?3",
+        params![prev.as_str(), project_id, parent_id],
+    )
+    .map_err(StorageError::from)?;
+
+    let details = json!({ "resumed_state": prev.as_str() }).to_string();
+    insert_audit(
+        tx,
+        &AuditEntry {
+            project_id,
+            entity_type: "task",
+            entity_id: parent_id,
+            action: "task_auto_resumed_after_urgent",
+            actor,
+            pack_sha256: Some(&pack.sha256),
+            details_json: &details,
+        },
+    )?;
     Ok(())
 }
 

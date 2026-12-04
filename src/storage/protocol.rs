@@ -1,8 +1,8 @@
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 use crate::domain::{
-    ActorContext, AuditEvent, EvidenceKind, EvidenceSource, EvidenceStatus, RigourProfile, Task,
-    TaskEvidence, TaskState, UserWait, WaitKind, WaitStatus,
+    ActorContext, AuditEvent, EvidenceKind, EvidenceSource, EvidenceStatus, InboxItem, InboxStatus,
+    RigourProfile, Task, TaskEvidence, TaskState, UserWait, WaitKind, WaitStatus,
 };
 use crate::security::ActorRole;
 use crate::storage::StorageError;
@@ -285,5 +285,43 @@ pub fn map_audit_row(row: &Row<'_>) -> rusqlite::Result<AuditEvent> {
         pack_sha256: row.get(7)?,
         details_json: row.get(8)?,
         created_at: row.get(9)?,
+    })
+}
+
+pub fn fetch_inbox_item(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    item_id: &str,
+) -> Result<Option<InboxItem>, StorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id, project_id, title, body, source, status, promoted_task_id, created_at, updated_at
+         FROM inbox_items
+         WHERE project_id = ?1 AND id = ?2
+         LIMIT 1",
+    )?;
+    stmt.query_row(params![project_id, item_id], map_inbox_row)
+        .optional()
+        .map_err(StorageError::from)
+}
+
+pub fn map_inbox_row(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
+    let status_raw: String = row.get(5)?;
+    let status = InboxStatus::from_str_slug(&status_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            5,
+            rusqlite::types::Type::Text,
+            format!("statut Inbox inconnu : {status_raw}").into(),
+        )
+    })?;
+    Ok(InboxItem {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        title: row.get(2)?,
+        body: row.get(3)?,
+        source: row.get(4)?,
+        status,
+        promoted_task_id: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }

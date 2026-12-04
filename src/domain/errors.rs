@@ -19,6 +19,12 @@ pub enum DomainError {
     #[error("attente utilisateur '{wait_id}' introuvable dans le projet '{project_id}'")]
     WaitNotFound { project_id: String, wait_id: String },
 
+    #[error("élément Inbox '{item_id}' introuvable dans le projet '{project_id}'")]
+    InboxItemNotFound { project_id: String, item_id: String },
+
+    #[error("élément Inbox '{item_id}' déjà traité (statut : {status})")]
+    InboxItemAlreadyHandled { item_id: String, status: String },
+
     #[error("transition interdite : {from:?} -> {to:?}")]
     InvalidTransition { from: TaskState, to: TaskState },
 

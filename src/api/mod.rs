@@ -1,21 +1,42 @@
+pub mod auth;
+pub mod handlers;
+pub mod openapi;
+
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::config::AppConfig;
+use crate::domain::ProtocolEngine;
+use crate::mcp::handle_mcp_http;
 use crate::pack::PackRegistry;
 use crate::storage::Database;
+use crate::ui::index_html;
 
-/// État partagé de l'application HTTP.
+/// État partagé de l'application HTTP (API, MCP et Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: Database,
     pub packs: Arc<PackRegistry>,
+    pub engine: ProtocolEngine,
+}
+
+impl AppState {
+    pub fn new(config: Arc<AppConfig>, db: Database, packs: Arc<PackRegistry>) -> Self {
+        let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
+        Self {
+            config,
+            db,
+            packs,
+            engine,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -41,8 +62,73 @@ pub struct HealthResponse {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(index_html))
         .route("/healthz", get(healthz))
+        .route("/openapi.json", get(serve_openapi))
+        .route("/mcp", post(handle_mcp_http))
+        .route("/v1/projects", get(handlers::list_projects))
+        .route(
+            "/v1/projects/{project_id}/tasks",
+            get(handlers::list_tasks).post(handlers::create_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}",
+            get(handlers::get_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/context",
+            get(handlers::get_task_context),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/claim",
+            post(handlers::claim_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/release",
+            post(handlers::release_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/amend",
+            post(handlers::amend_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/urgent",
+            post(handlers::push_urgent_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/transition",
+            post(handlers::transition_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/tasks/{task_id}/evidences",
+            post(handlers::record_evidence),
+        )
+        .route(
+            "/v1/projects/{project_id}/waits",
+            get(handlers::list_waits).post(handlers::open_wait),
+        )
+        .route(
+            "/v1/projects/{project_id}/waits/{wait_id}/resolve",
+            post(handlers::resolve_wait),
+        )
+        .route(
+            "/v1/projects/{project_id}/inbox",
+            get(handlers::list_inbox).post(handlers::capture_inbox),
+        )
+        .route(
+            "/v1/projects/{project_id}/inbox/{item_id}/promote",
+            post(handlers::promote_inbox),
+        )
+        .route(
+            "/v1/projects/{project_id}/inbox/{item_id}/dismiss",
+            post(handlers::dismiss_inbox),
+        )
+        .route("/v1/projects/{project_id}/audit", get(handlers::list_audit))
         .with_state(state)
+}
+
+async fn serve_openapi() -> Json<Value> {
+    Json(openapi::openapi_document())
 }
 
 async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
