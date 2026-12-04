@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::Subcommand;
 
 use crate::cli::bootstrap::{render_bootstrap_markdown, write_bootstrap_files, BootstrapTarget};
+use crate::codegraph::CodeGraphEngine;
 use crate::domain::{
     ActorContext, AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, EvidenceKind,
     EvidenceSource, EvidenceStatus, InboxStatus, OpenWaitCmd, PromoteInboxCmd, ProtocolEngine,
@@ -220,6 +221,7 @@ pub enum InboxSubcommand {
 
 pub fn handle_task_cmd(
     engine: &ProtocolEngine,
+    codegraph: &CodeGraphEngine,
     actor: &ActorContext,
     sub: TaskSubcommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -292,7 +294,8 @@ pub fn handle_task_cmd(
             task_id,
             json,
         } => {
-            let packet = engine.build_task_context(&project, &task_id)?;
+            let mut packet = engine.build_task_context(&project, &task_id)?;
+            codegraph.enrich_task_context(&mut packet);
             if json {
                 println!("{}", serde_json::to_string_pretty(&packet)?);
             } else {

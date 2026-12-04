@@ -1,0 +1,882 @@
+//! Moteur d'indexation incrémentale et de requêtage exact du graphe de code (D007, D011, D012, D015).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use rusqlite::{params, Row, Transaction, TransactionBehavior};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::codegraph::parser::parse_source;
+use crate::codegraph::{
+    CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind, GraphRelation,
+    ImpactReport, ReindexReport, SymbolKind,
+};
+use crate::domain::ActorContext;
+use crate::forge::EphemeralWorkspace;
+use crate::pack::{qdrant_collection_alias, PackRegistry};
+use crate::security::resolve_secret;
+use crate::storage::protocol::{clamp_limit, insert_audit, AuditEntry};
+use crate::storage::{Database, StorageError};
+
+const MAX_FILE_BYTES: u64 = 512 * 1024;
+const IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".next",
+];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReindexRequest {
+    pub project_id: String,
+    pub repo_id: String,
+    pub clone_url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub auth_token_env: Option<String>,
+}
+
+/// Gestionnaire du graphe de code (SQLite WAL + accès Git éphémère garanti par `Drop`).
+#[derive(Clone)]
+pub struct CodeGraphEngine {
+    db: Database,
+    packs: Arc<PackRegistry>,
+    work_dir: PathBuf,
+}
+
+impl CodeGraphEngine {
+    pub fn new(db: Database, packs: Arc<PackRegistry>, work_dir: PathBuf) -> Self {
+        Self {
+            db,
+            packs,
+            work_dir,
+        }
+    }
+
+    /// Clone en shallow (`--depth 1`) dans un `EphemeralWorkspace`, indexe incrémentalement
+    /// par `blob_sha`, puis détruit systématiquement le clone au `Drop` (D012).
+    pub fn reindex_remote(
+        &self,
+        actor: &ActorContext,
+        req: &ReindexRequest,
+    ) -> Result<ReindexReport, CodeGraphError> {
+        if req.repo_id.trim().is_empty() || req.clone_url.trim().is_empty() {
+            return Err(CodeGraphError::InvalidInput(
+                "repo_id et clone_url sont obligatoires".to_string(),
+            ));
+        }
+        let _ = self.require_project(&req.project_id)?;
+        let ws = EphemeralWorkspace::create(&self.work_dir, &req.project_id, &req.repo_id)?;
+
+        let token = match req.auth_token_env.as_deref() {
+            Some(env_name) if !env_name.trim().is_empty() => resolve_secret(env_name)?,
+            _ => None,
+        };
+
+        shallow_clone_into(
+            &req.clone_url,
+            req.branch.as_deref(),
+            token.as_deref(),
+            ws.path(),
+        )?;
+        let head = read_head_commit(ws.path());
+        self.reindex_directory(actor, &req.project_id, &req.repo_id, ws.path(), head)
+        // `ws` est nettoyé automatiquement ici via `Drop`, succès comme erreur (D012).
+    }
+
+    /// Indexe incrémentalement un répertoire déjà présent (appelé par `reindex_remote` et tests).
+    pub fn reindex_directory(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        repo_id: &str,
+        root_dir: &Path,
+        head_commit: Option<String>,
+    ) -> Result<ReindexReport, CodeGraphError> {
+        let pack_sha = self.require_project(project_id)?;
+        let discovered = discover_source_files(root_dir)?;
+
+        let mut report = ReindexReport {
+            project_id: project_id.to_string(),
+            repo_id: repo_id.to_string(),
+            head_commit: head_commit.clone(),
+            files_scanned: discovered.len(),
+            files_indexed: 0,
+            files_skipped: 0,
+            files_removed: 0,
+            symbols_indexed: 0,
+            edges_indexed: 0,
+        };
+
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+
+            let existing = load_existing_file_shas(&tx, project_id, repo_id)?;
+            let mut seen_paths = BTreeSet::new();
+
+            for entry in &discovered {
+                seen_paths.insert(entry.rel_path.as_str());
+                let bytes = std::fs::read(&entry.abs_path)?;
+                let sha = sha256_hex(&bytes);
+
+                if existing.get(&entry.rel_path).map(String::as_str) == Some(sha.as_str()) {
+                    report.files_skipped += 1;
+                    continue;
+                }
+
+                let Ok(source) = std::str::from_utf8(&bytes) else {
+                    report.files_skipped += 1;
+                    continue;
+                };
+                let parsed = parse_source(&entry.rel_path, source, entry.language)?;
+                let line_count = i64::try_from(source.lines().count()).unwrap_or(0);
+                let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);
+
+                let (syms, edges) = replace_file_graph(
+                    &tx,
+                    &FileGraphInsert {
+                        project_id,
+                        repo_id,
+                        rel_path: &entry.rel_path,
+                        language: entry.language.as_str(),
+                        blob_sha: &sha,
+                        size_bytes,
+                        line_count,
+                    },
+                    &parsed,
+                )?;
+                report.files_indexed += 1;
+                report.symbols_indexed += syms;
+                report.edges_indexed += edges;
+            }
+
+            // Purge des fichiers supprimés du dépôt (CASCADE sur code_symbols et code_edges).
+            for old_path in existing.keys() {
+                if !seen_paths.contains(old_path.as_str()) {
+                    tx.execute(
+                        "DELETE FROM code_files WHERE project_id = ?1 AND repo_id = ?2 AND path = ?3",
+                        params![project_id, repo_id, old_path],
+                    )
+                    .map_err(StorageError::from)?;
+                    report.files_removed += 1;
+                }
+            }
+
+            if report.files_indexed > 0 || report.files_removed > 0 {
+                resolve_internal_edge_targets(&tx, project_id, repo_id)?;
+            }
+
+            let alias = qdrant_collection_alias(project_id, "code");
+            let fingerprint = head_commit.as_deref().unwrap_or("directory");
+            tx.execute(
+                "INSERT INTO index_cursors
+                    (project_id, source_id, source_kind, collection_alias, active_collection, model_fingerprint, last_fingerprint)
+                 VALUES (?1, ?2, 'code', ?3, ?3, 'sqlite_ast_only', ?4)
+                 ON CONFLICT(project_id, source_id) DO UPDATE SET
+                    last_fingerprint = excluded.last_fingerprint,
+                    indexed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![project_id, repo_id, alias, fingerprint],
+            )
+            .map_err(StorageError::from)?;
+
+            let details = json!({
+                "repo_id": repo_id,
+                "indexed": report.files_indexed,
+                "skipped": report.files_skipped,
+                "removed": report.files_removed,
+                "symbols": report.symbols_indexed,
+            })
+            .to_string();
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id,
+                    entity_type: "codegraph",
+                    entity_id: repo_id,
+                    action: "codegraph_reindexed",
+                    actor,
+                    pack_sha256: Some(&pack_sha),
+                    details_json: &details,
+                },
+            )?;
+
+            tx.commit().map_err(StorageError::from)?;
+            Ok(report)
+        })
+    }
+
+    /// Recherche exacte/sous-chaîne bornée sur les symboles d'un projet (fonctionne sans LLM).
+    pub fn search_symbols(
+        &self,
+        project_id: &str,
+        query: &str,
+        repo_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CodeSymbol>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let pattern = format!("%{}%", query.trim());
+        let max_rows = clamp_limit(limit);
+
+        self.db.with_conn(|conn| {
+            let mut out = Vec::new();
+            match repo_id {
+                Some(repo) => {
+                    let mut stmt = conn
+                        .prepare_cached(
+                            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                                    s.name, s.qualified_name, s.signature, s.visibility,
+                                    s.start_line, s.end_line, s.doc_comment
+                             FROM code_symbols s
+                             JOIN code_files f ON f.id = s.file_id
+                             WHERE s.project_id = ?1 AND s.repo_id = ?2
+                               AND (s.name LIKE ?3 OR s.qualified_name LIKE ?3 OR f.path LIKE ?3)
+                             ORDER BY (s.name = ?4) DESC, s.qualified_name ASC
+                             LIMIT ?5",
+                        )
+                        .map_err(StorageError::from)?;
+                    let rows = stmt
+                        .query_map(
+                            params![project_id, repo, pattern, query.trim(), max_rows],
+                            map_symbol_row,
+                        )
+                        .map_err(StorageError::from)?;
+                    for row in rows {
+                        out.push(row.map_err(StorageError::from)?);
+                    }
+                }
+                None => {
+                    let mut stmt = conn
+                        .prepare_cached(
+                            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                                    s.name, s.qualified_name, s.signature, s.visibility,
+                                    s.start_line, s.end_line, s.doc_comment
+                             FROM code_symbols s
+                             JOIN code_files f ON f.id = s.file_id
+                             WHERE s.project_id = ?1
+                               AND (s.name LIKE ?2 OR s.qualified_name LIKE ?2 OR f.path LIKE ?2)
+                             ORDER BY (s.name = ?3) DESC, s.qualified_name ASC
+                             LIMIT ?4",
+                        )
+                        .map_err(StorageError::from)?;
+                    let rows = stmt
+                        .query_map(
+                            params![project_id, pattern, query.trim(), max_rows],
+                            map_symbol_row,
+                        )
+                        .map_err(StorageError::from)?;
+                    for row in rows {
+                        out.push(row.map_err(StorageError::from)?);
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Résout un symbole exact par `name` ou `qualified_name`.
+    pub fn get_symbol(
+        &self,
+        project_id: &str,
+        name: &str,
+        repo_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CodeSymbol>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let max_rows = clamp_limit(limit);
+        let q = name.trim();
+
+        self.db.with_conn(|conn| {
+            let mut out = Vec::new();
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                            s.name, s.qualified_name, s.signature, s.visibility,
+                            s.start_line, s.end_line, s.doc_comment
+                     FROM code_symbols s
+                     JOIN code_files f ON f.id = s.file_id
+                     WHERE s.project_id = ?1
+                       AND (?2 IS NULL OR s.repo_id = ?2)
+                       AND (s.name = ?3 OR s.qualified_name = ?3)
+                     ORDER BY s.qualified_name ASC
+                     LIMIT ?4",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, repo_id, q, max_rows], map_symbol_row)
+                .map_err(StorageError::from)?;
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Retourne les appelants (y compris tests) d'un symbole donné.
+    pub fn callers(
+        &self,
+        project_id: &str,
+        symbol_query: &str,
+        limit: usize,
+    ) -> Result<Vec<GraphRelation>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let max_rows = clamp_limit(limit);
+        let q = symbol_query.trim();
+
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT e.kind, e.line, e.dst_target,
+                            s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                            s.name, s.qualified_name, s.signature, s.visibility,
+                            s.start_line, s.end_line, s.doc_comment
+                     FROM code_edges e
+                     JOIN code_symbols s ON s.id = e.src_symbol_id
+                     JOIN code_files f ON f.id = s.file_id
+                     LEFT JOIN code_symbols d ON d.id = e.dst_symbol_id
+                     WHERE e.project_id = ?1
+                       AND e.kind IN ('calls', 'tests', 'implements', 'extends')
+                       AND (e.dst_target = ?2 OR d.name = ?2 OR d.qualified_name = ?2)
+                     ORDER BY f.path ASC, e.line ASC
+                     LIMIT ?3",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, q, max_rows], map_relation_row)
+                .map_err(StorageError::from)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Retourne les cibles appelées par un symbole donné.
+    pub fn callees(
+        &self,
+        project_id: &str,
+        symbol_query: &str,
+        limit: usize,
+    ) -> Result<Vec<GraphRelation>, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let max_rows = clamp_limit(limit);
+        let q = symbol_query.trim();
+
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT e.kind, e.line, e.dst_target,
+                            d.id, d.project_id, d.repo_id, df.path, df.language, d.kind,
+                            d.name, d.qualified_name, d.signature, d.visibility,
+                            d.start_line, d.end_line, d.doc_comment
+                     FROM code_edges e
+                     JOIN code_symbols s ON s.id = e.src_symbol_id
+                     LEFT JOIN code_symbols d ON d.id = e.dst_symbol_id
+                     LEFT JOIN code_files df ON df.id = d.file_id
+                     WHERE e.project_id = ?1
+                       AND e.kind IN ('calls', 'tests')
+                       AND (s.name = ?2 OR s.qualified_name = ?2)
+                     ORDER BY e.line ASC
+                     LIMIT ?3",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, q, max_rows], map_optional_relation_row)
+                .map_err(StorageError::from)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Analyse d'impact BFS bornée (1 à 3 sauts) : symboles impactés + tests à relancer.
+    pub fn impact(
+        &self,
+        project_id: &str,
+        target: &str,
+        max_depth: usize,
+        limit: usize,
+    ) -> Result<ImpactReport, CodeGraphError> {
+        let _ = self.require_project(project_id)?;
+        let depth_cap = max_depth.clamp(1, 3);
+        let max_items = limit.clamp(1, 100);
+
+        let direct_symbols = self.search_symbols(project_id, target, None, 20)?;
+        let mut visited_ids: BTreeSet<i64> = direct_symbols.iter().map(|s| s.id).collect();
+        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        for sym in &direct_symbols {
+            queue.push_back((sym.name.clone(), 0));
+        }
+        if queue.is_empty() {
+            queue.push_back((target.trim().to_string(), 0));
+        }
+
+        let mut impacted = Vec::new();
+        let mut related_tests = Vec::new();
+
+        while let Some((sym_name, depth)) = queue.pop_front() {
+            if depth >= depth_cap || impacted.len() >= max_items {
+                break;
+            }
+            let incoming = self.callers(project_id, &sym_name, 50)?;
+            for rel in incoming {
+                let Some(caller_sym) = rel.symbol else {
+                    continue;
+                };
+                if !visited_ids.insert(caller_sym.id) {
+                    continue;
+                }
+                let is_test = rel.edge_kind == EdgeKind::Tests
+                    || caller_sym.name.starts_with("test_")
+                    || caller_sym.file_path.starts_with("tests/");
+                if is_test {
+                    related_tests.push(caller_sym);
+                } else {
+                    let next_name = caller_sym.name.clone();
+                    impacted.push(caller_sym);
+                    queue.push_back((next_name, depth + 1));
+                }
+                if impacted.len() >= max_items {
+                    break;
+                }
+            }
+        }
+
+        Ok(ImpactReport {
+            project_id: project_id.to_string(),
+            target: target.to_string(),
+            max_depth: depth_cap,
+            direct_symbols,
+            impacted_symbols: impacted,
+            related_tests,
+        })
+    }
+
+    /// Construit une tranche compacte du graphe pour le paquet JSON *Just-In-Time* (D007).
+    pub fn build_context_slice(
+        &self,
+        project_id: &str,
+        query_text: &str,
+        max_symbols: usize,
+    ) -> Result<Option<CodeGraphSlice>, CodeGraphError> {
+        let terms = extract_query_terms(query_text);
+        if terms.is_empty() {
+            return Ok(None);
+        }
+
+        let cap = max_symbols.clamp(1, 12);
+        let mut seen = BTreeSet::new();
+        let mut symbols = Vec::new();
+        let mut related_tests = Vec::new();
+        let mut seen_tests = BTreeSet::new();
+
+        for term in terms {
+            if symbols.len() >= cap {
+                break;
+            }
+            let found = self.search_symbols(project_id, &term, None, 4)?;
+            for sym in found {
+                if sym.kind == SymbolKind::Module {
+                    continue;
+                }
+                if seen.insert(sym.id) {
+                    if let Ok(incoming) = self.callers(project_id, &sym.name, 5) {
+                        for rel in incoming {
+                            if rel.edge_kind == EdgeKind::Tests {
+                                if let Some(test_sym) = rel.symbol {
+                                    if seen_tests.insert(test_sym.id) && related_tests.len() < 6 {
+                                        related_tests.push(test_sym);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    symbols.push(sym);
+                    if symbols.len() >= cap {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if symbols.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(CodeGraphSlice {
+            source: "codegraph_sqlite",
+            symbols,
+            related_tests,
+        }))
+    }
+
+    /// Enrichit le champ `context_bundle` d'un paquet JSON *Just-In-Time* avec la tranche
+    /// structurelle pertinente du graphe de code (sans échouer si le graphe est vide).
+    pub fn enrich_task_context(&self, packet: &mut crate::domain::TaskContextPacket) {
+        let mut query = packet.task.title.clone();
+        if let Some(next) = &packet.task.next_action {
+            query.push(' ');
+            query.push_str(next);
+        }
+        for domain in &packet.task.domains {
+            query.push(' ');
+            query.push_str(domain);
+        }
+        if let Ok(Some(slice)) = self.build_context_slice(&packet.project_id, &query, 8) {
+            if let Ok(val) = serde_json::to_value(slice) {
+                packet.context_bundle = Some(val);
+            }
+        }
+    }
+
+    fn require_project(&self, project_id: &str) -> Result<String, CodeGraphError> {
+        self.packs
+            .get(project_id)
+            .map(|p| p.sha256.clone())
+            .ok_or_else(|| CodeGraphError::ProjectNotFound(project_id.to_string()))
+    }
+}
+
+struct DiscoveredFile {
+    abs_path: PathBuf,
+    rel_path: String,
+    language: CodeLanguage,
+}
+
+fn discover_source_files(root: &Path) -> Result<Vec<DiscoveredFile>, CodeGraphError> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !IGNORED_DIRS.contains(&name_str.as_ref()) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if meta.len() > MAX_FILE_BYTES {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            let Some(language) = CodeLanguage::from_extension(ext) else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push(DiscoveredFile {
+                abs_path: path,
+                rel_path: rel,
+                language,
+            });
+        }
+    }
+
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(files)
+}
+
+fn load_existing_file_shas(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    repo_id: &str,
+) -> Result<BTreeMap<String, String>, StorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT path, blob_sha FROM code_files WHERE project_id = ?1 AND repo_id = ?2",
+    )?;
+    let rows = stmt.query_map(params![project_id, repo_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (path, sha) = row?;
+        map.insert(path, sha);
+    }
+    Ok(map)
+}
+
+struct FileGraphInsert<'a> {
+    project_id: &'a str,
+    repo_id: &'a str,
+    rel_path: &'a str,
+    language: &'a str,
+    blob_sha: &'a str,
+    size_bytes: i64,
+    line_count: i64,
+}
+
+fn replace_file_graph(
+    tx: &Transaction<'_>,
+    info: &FileGraphInsert<'_>,
+    parsed: &crate::codegraph::ParsedFile,
+) -> Result<(usize, usize), StorageError> {
+    tx.execute(
+        "DELETE FROM code_files WHERE project_id = ?1 AND repo_id = ?2 AND path = ?3",
+        params![info.project_id, info.repo_id, info.rel_path],
+    )?;
+
+    tx.execute(
+        "INSERT INTO code_files (project_id, repo_id, path, language, blob_sha, size_bytes, line_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            info.project_id,
+            info.repo_id,
+            info.rel_path,
+            info.language,
+            info.blob_sha,
+            info.size_bytes,
+            info.line_count,
+        ],
+    )?;
+    let file_id = tx.last_insert_rowid();
+
+    let mut qname_to_id: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut sym_stmt = tx.prepare_cached(
+        "INSERT INTO code_symbols
+            (project_id, repo_id, file_id, kind, name, qualified_name, signature, visibility, start_line, end_line, doc_comment)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for sym in &parsed.symbols {
+        let start_line = i64::try_from(sym.start_line).unwrap_or(1);
+        let end_line = i64::try_from(sym.end_line).unwrap_or(start_line);
+        sym_stmt.execute(params![
+            info.project_id,
+            info.repo_id,
+            file_id,
+            sym.kind.as_str(),
+            sym.name,
+            sym.qualified_name,
+            sym.signature,
+            sym.visibility,
+            start_line,
+            end_line,
+            sym.doc_comment,
+        ])?;
+        let sym_id = tx.last_insert_rowid();
+        qname_to_id.insert(sym.qualified_name.as_str(), sym_id);
+    }
+
+    let mut edge_stmt = tx.prepare_cached(
+        "INSERT INTO code_edges (project_id, repo_id, src_symbol_id, dst_symbol_id, dst_target, kind, line)
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
+    )?;
+    let mut edges_inserted = 0usize;
+    let fallback_src = qname_to_id.values().next().copied();
+    for edge in &parsed.edges {
+        let Some(src_id) = qname_to_id
+            .get(edge.src_qualified_name.as_str())
+            .copied()
+            .or(fallback_src)
+        else {
+            continue;
+        };
+        let line = i64::try_from(edge.line).unwrap_or(0);
+        edge_stmt.execute(params![
+            info.project_id,
+            info.repo_id,
+            src_id,
+            edge.dst_target,
+            edge.kind.as_str(),
+            line,
+        ])?;
+        edges_inserted += 1;
+    }
+
+    Ok((parsed.symbols.len(), edges_inserted))
+}
+
+fn resolve_internal_edge_targets(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    repo_id: &str,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE code_edges
+         SET dst_symbol_id = COALESCE(
+             (SELECT s.id
+              FROM code_symbols s
+              WHERE s.project_id = code_edges.project_id
+                AND s.repo_id = code_edges.repo_id
+                AND s.qualified_name = code_edges.dst_target
+              LIMIT 1),
+             (SELECT s.id
+              FROM code_symbols s
+              WHERE s.project_id = code_edges.project_id
+                AND s.repo_id = code_edges.repo_id
+                AND s.name = code_edges.dst_target
+              LIMIT 1)
+         )
+         WHERE project_id = ?1 AND repo_id = ?2 AND dst_symbol_id IS NULL",
+        params![project_id, repo_id],
+    )?;
+    Ok(())
+}
+
+fn shallow_clone_into(
+    clone_url: &str,
+    branch: Option<&str>,
+    token: Option<&str>,
+    dest: &Path,
+) -> Result<(), CodeGraphError> {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            cmd.arg("-c")
+                .arg(format!("http.extraHeader=AUTHORIZATION: bearer {tok}"));
+        }
+    }
+    cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
+    if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--branch").arg(br);
+    }
+    cmd.arg(clone_url).arg(dest);
+
+    let output = cmd.output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Ne jamais exposer un éventuel secret dans le message d'erreur (D010/D015).
+        let sanitized = stderr.lines().take(3).collect::<Vec<_>>().join(" | ");
+        return Err(CodeGraphError::GitFetch(sanitized));
+    }
+    Ok(())
+}
+
+fn read_head_commit(repo_dir: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .arg("rev-parse")
+        .arg("HEAD")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn extract_query_terms(text: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "avec", "dans", "pour", "sans", "plus", "dans", "cette", "tout", "tous", "from", "with",
+        "that", "this", "into", "when", "task", "tache", "faire", "ajouter", "corriger",
+    ];
+    let mut terms = Vec::new();
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+        let clean = raw.trim();
+        if clean.len() < 4 {
+            continue;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if STOP_WORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        if !terms.iter().any(|t: &String| t.eq_ignore_ascii_case(clean)) {
+            terms.push(clean.to_string());
+        }
+        if terms.len() >= 6 {
+            break;
+        }
+    }
+    terms
+}
+
+fn map_symbol_row(row: &Row<'_>) -> rusqlite::Result<CodeSymbol> {
+    map_symbol_at_offset(row, 0)
+}
+
+fn map_symbol_at_offset(row: &Row<'_>, offset: usize) -> rusqlite::Result<CodeSymbol> {
+    let kind_raw: String = row.get(offset + 5)?;
+    let kind = SymbolKind::from_str_slug(&kind_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            offset + 5,
+            rusqlite::types::Type::Text,
+            format!("kind de symbole inconnu : {kind_raw}").into(),
+        )
+    })?;
+    Ok(CodeSymbol {
+        id: row.get(offset)?,
+        project_id: row.get(offset + 1)?,
+        repo_id: row.get(offset + 2)?,
+        file_path: row.get(offset + 3)?,
+        language: row.get(offset + 4)?,
+        kind,
+        name: row.get(offset + 6)?,
+        qualified_name: row.get(offset + 7)?,
+        signature: row.get(offset + 8)?,
+        visibility: row.get(offset + 9)?,
+        start_line: row.get(offset + 10)?,
+        end_line: row.get(offset + 11)?,
+        doc_comment: row.get(offset + 12)?,
+    })
+}
+
+fn map_relation_row(row: &Row<'_>) -> rusqlite::Result<GraphRelation> {
+    let kind_raw: String = row.get(0)?;
+    let edge_kind = EdgeKind::from_str_slug(&kind_raw).unwrap_or(EdgeKind::Calls);
+    let symbol = map_symbol_at_offset(row, 3)?;
+    Ok(GraphRelation {
+        edge_kind,
+        line: row.get(1)?,
+        target_name: row.get(2)?,
+        symbol: Some(symbol),
+    })
+}
+
+fn map_optional_relation_row(row: &Row<'_>) -> rusqlite::Result<GraphRelation> {
+    let kind_raw: String = row.get(0)?;
+    let edge_kind = EdgeKind::from_str_slug(&kind_raw).unwrap_or(EdgeKind::Calls);
+    let sym_id: Option<i64> = row.get(3)?;
+    let symbol = match sym_id {
+        Some(_) => Some(map_symbol_at_offset(row, 3)?),
+        None => None,
+    };
+    Ok(GraphRelation {
+        edge_kind,
+        line: row.get(1)?,
+        target_name: row.get(2)?,
+        symbol,
+    })
+}

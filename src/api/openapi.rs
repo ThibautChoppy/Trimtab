@@ -61,6 +61,24 @@ pub fn openapi_document() -> Value {
             },
             "/v1/projects/{project_id}/audit": {
                 "get": { "summary": "Consulte le journal d'audit immuable (?entity_id=&limit=)" }
+            },
+            "/v1/projects/{project_id}/graph/reindex": {
+                "post": { "summary": "Indexe incrémentalement un dépôt Git via clone éphémère (tree-sitter + SQLite WAL)" }
+            },
+            "/v1/projects/{project_id}/graph/search": {
+                "get": { "summary": "Recherche bornée de symboles dans le graphe de code (?q=&repo_id=&limit=)" }
+            },
+            "/v1/projects/{project_id}/graph/symbol": {
+                "get": { "summary": "Résout un symbole exact (?name=&repo_id=)" }
+            },
+            "/v1/projects/{project_id}/graph/callers": {
+                "get": { "summary": "Liste les appelants et tests d'un symbole (?symbol=&limit=)" }
+            },
+            "/v1/projects/{project_id}/graph/callees": {
+                "get": { "summary": "Liste les cibles appelées par un symbole (?symbol=&limit=)" }
+            },
+            "/v1/projects/{project_id}/graph/impact": {
+                "get": { "summary": "Analyse d'impact bornée (symboles dépendants et tests à relancer, ?target=&depth=&limit=)" }
             }
         }
     })

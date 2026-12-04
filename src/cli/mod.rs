@@ -1,4 +1,5 @@
 pub mod bootstrap;
+pub mod graph;
 pub mod handlers;
 
 use std::net::SocketAddr;
@@ -10,10 +11,12 @@ use serde::Serialize;
 use tracing::info;
 
 use crate::api::{router, AppState};
+use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
 use crate::cli::handlers::{
     handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd, InboxSubcommand,
     TaskSubcommand, WaitSubcommand,
 };
+use crate::codegraph::CodeGraphEngine;
 use crate::config::AppConfig;
 use crate::domain::{ActorContext, ProtocolEngine};
 use crate::pack::PackRegistry;
@@ -93,6 +96,11 @@ pub enum Command {
         #[command(subcommand)]
         sub: InboxSubcommand,
     },
+    /// Interroge ou ré-indexe le graphe de code managé par Trimtab.
+    Graph {
+        #[command(subcommand)]
+        sub: GraphSubcommand,
+    },
     /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
     Bootstrap {
         #[arg(long, default_value = "default")]
@@ -167,26 +175,34 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
         Command::Task { sub } => {
-            let engine = init_engine(&config)?;
-            handle_task_cmd(&engine, &cli_actor, sub)
+            let (engine, codegraph) = init_engines(&config)?;
+            handle_task_cmd(&engine, &codegraph, &cli_actor, sub)
         }
         Command::Wait { sub } => {
-            let engine = init_engine(&config)?;
+            let (engine, _) = init_engines(&config)?;
             handle_wait_cmd(&engine, &cli_actor, sub)
         }
         Command::Inbox { sub } => {
-            let engine = init_engine(&config)?;
+            let (engine, _) = init_engines(&config)?;
             handle_inbox_cmd(&engine, &cli_actor, sub)
+        }
+        Command::Graph { sub } => {
+            let (_, codegraph) = init_engines(&config)?;
+            handle_graph_cmd(&codegraph, &cli_actor, sub)
         }
         Command::Serve => run_serve(config).await,
     }
 }
 
-fn init_engine(config: &AppConfig) -> Result<ProtocolEngine, Box<dyn std::error::Error>> {
+fn init_engines(
+    config: &AppConfig,
+) -> Result<(ProtocolEngine, CodeGraphEngine), Box<dyn std::error::Error>> {
     let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
     let db = Database::open(&config.db_path)?;
     db.sync_projects(&packs)?;
-    Ok(ProtocolEngine::new(db, packs))
+    let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
+    let codegraph = CodeGraphEngine::new(db, packs, config.work_dir.clone());
+    Ok((engine, codegraph))
 }
 
 fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {

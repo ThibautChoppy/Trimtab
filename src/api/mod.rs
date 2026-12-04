@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod graph_handlers;
 pub mod handlers;
 pub mod openapi;
 
@@ -11,6 +12,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::codegraph::CodeGraphEngine;
 use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
 use crate::mcp::handle_mcp_http;
@@ -18,23 +20,27 @@ use crate::pack::PackRegistry;
 use crate::storage::Database;
 use crate::ui::index_html;
 
-/// État partagé de l'application HTTP (API, MCP et Micro-UI).
+/// État partagé de l'application HTTP (API, Graphe de code, MCP et Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: Database,
     pub packs: Arc<PackRegistry>,
     pub engine: ProtocolEngine,
+    pub codegraph: CodeGraphEngine,
 }
 
 impl AppState {
     pub fn new(config: Arc<AppConfig>, db: Database, packs: Arc<PackRegistry>) -> Self {
         let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
+        let codegraph =
+            CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
         Self {
             config,
             db,
             packs,
             engine,
+            codegraph,
         }
     }
 }
@@ -124,6 +130,30 @@ pub fn router(state: AppState) -> Router {
             post(handlers::dismiss_inbox),
         )
         .route("/v1/projects/{project_id}/audit", get(handlers::list_audit))
+        .route(
+            "/v1/projects/{project_id}/graph/reindex",
+            post(graph_handlers::reindex_repo),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/search",
+            get(graph_handlers::search_symbols),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/symbol",
+            get(graph_handlers::get_symbol),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/callers",
+            get(graph_handlers::get_callers),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/callees",
+            get(graph_handlers::get_callees),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/impact",
+            get(graph_handlers::get_impact),
+        )
         .with_state(state)
 }
 

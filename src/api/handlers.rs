@@ -264,10 +264,11 @@ pub async fn get_task_context(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let packet = state
+    let mut packet = state
         .engine
         .build_task_context(&project_id, &task_id)
         .map_err(map_domain_error)?;
+    state.codegraph.enrich_task_context(&mut packet);
     Ok(Json(json!(packet)))
 }
 

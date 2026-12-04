@@ -131,10 +131,11 @@ fn execute_tool(
         "get_task_context" => {
             let project_id = req_str(args, "project_id")?;
             let task_id = req_str(args, "task_id")?;
-            let packet = state
+            let mut packet = state
                 .engine
                 .build_task_context(project_id, task_id)
                 .map_err(|e| e.to_string())?;
+            state.codegraph.enrich_task_context(&mut packet);
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
@@ -175,6 +176,58 @@ fn execute_tool(
                 .list_inbox(project_id, None, 50)
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "items": items }))
+        }
+        "graph_search" => {
+            let project_id = req_str(args, "project_id")?;
+            let query = req_str(args, "query")?;
+            let repo_id = opt_str(args, "repo_id");
+            let symbols = state
+                .codegraph
+                .search_symbols(project_id, query, repo_id, 30)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "symbols": symbols }))
+        }
+        "graph_symbol" => {
+            let project_id = req_str(args, "project_id")?;
+            let name = req_str(args, "name")?;
+            let repo_id = opt_str(args, "repo_id");
+            let symbols = state
+                .codegraph
+                .get_symbol(project_id, name, repo_id, 20)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "symbols": symbols }))
+        }
+        "graph_callers" => {
+            let project_id = req_str(args, "project_id")?;
+            let symbol = req_str(args, "symbol")?;
+            let callers = state
+                .codegraph
+                .callers(project_id, symbol, 40)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "callers": callers }))
+        }
+        "graph_callees" => {
+            let project_id = req_str(args, "project_id")?;
+            let symbol = req_str(args, "symbol")?;
+            let callees = state
+                .codegraph
+                .callees(project_id, symbol, 40)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "callees": callees }))
+        }
+        "graph_impact" => {
+            let project_id = req_str(args, "project_id")?;
+            let target = req_str(args, "target")?;
+            let depth = args
+                .get("depth")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(2);
+            let report = state
+                .codegraph
+                .impact(project_id, target, depth, 50)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
         }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
@@ -552,6 +605,69 @@ fn tools_catalog() -> Value {
                 "required": ["project_id"],
                 "properties": {
                     "project_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_search",
+            "description": "Recherche des symboles dans le graphe de code managé par Trimtab.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "query"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "query": { "type": "string" },
+                    "repo_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_symbol",
+            "description": "Retourne la définition exacte d'un symbole dans le graphe de code.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "name"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "repo_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_callers",
+            "description": "Liste les appelants et tests liés à un symbole.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "symbol"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "symbol": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_callees",
+            "description": "Liste les symboles appelés par un symbole donné.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "symbol"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "symbol": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_impact",
+            "description": "Analyse d'impact multi-sauts sur un fichier ou symbole (dépendants et tests à relancer).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "target"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "target": { "type": "string" },
+                    "depth": { "type": "integer" }
                 }
             }
         }
