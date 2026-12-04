@@ -1,15 +1,18 @@
-//! Parseur AST `tree-sitter` pour les 4 langages prioritaires V1 (Rust, JS, TS/TSX, Python — D014).
+//! Parseur AST `tree-sitter` couvrant les 9 langages (Rust, JS, TS/TSX, Python, Go, C, C++, Java, C# — D014).
 //! Conçu pour matériel contraint (D015) : traversée itérative bornée sans récursion profonde.
 
 use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
+use crate::codegraph::parser_ext::{
+    handle_c_cpp_node, handle_csharp_node, handle_go_node, handle_java_node,
+};
 use crate::codegraph::{
     CodeGraphError, CodeLanguage, EdgeKind, ExtractedEdge, ExtractedSymbol, ParsedFile, SymbolKind,
 };
 
-const MAX_SIGNATURE_LEN: usize = 200;
+pub(crate) const MAX_SIGNATURE_LEN: usize = 200;
 const MAX_DOC_LEN: usize = 400;
 
 /// Analyse un fichier source et extrait ses symboles et arêtes structurelles.
@@ -81,10 +84,11 @@ fn select_language(
             }
         }
         CodeLanguage::Python => Ok(tree_sitter_python::LANGUAGE.into()),
-        other => Err(CodeGraphError::Parse {
-            language: other.as_str(),
-            reason: "grammaire non encore activée dans cette vague (D014)".to_string(),
-        }),
+        CodeLanguage::Go => Ok(tree_sitter_go::LANGUAGE.into()),
+        CodeLanguage::C => Ok(tree_sitter_c::LANGUAGE.into()),
+        CodeLanguage::Cpp => Ok(tree_sitter_cpp::LANGUAGE.into()),
+        CodeLanguage::Java => Ok(tree_sitter_java::LANGUAGE.into()),
+        CodeLanguage::CSharp => Ok(tree_sitter_c_sharp::LANGUAGE.into()),
     }
 }
 
@@ -105,7 +109,10 @@ fn walk_iterative(root: Node<'_>, ctx: &WalkContext<'_>, out: &mut ParsedFile) {
                 handle_js_ts_node(node, &scope, ctx.bytes, out)
             }
             CodeLanguage::Python => handle_python_node(node, &scope, ctx.bytes, out),
-            _ => None,
+            CodeLanguage::Go => handle_go_node(node, &scope, ctx.bytes, out),
+            CodeLanguage::C | CodeLanguage::Cpp => handle_c_cpp_node(node, &scope, ctx.bytes, out),
+            CodeLanguage::Java => handle_java_node(node, &scope, ctx.bytes, out),
+            CodeLanguage::CSharp => handle_csharp_node(node, &scope, ctx.bytes, out),
         };
 
         let child_scope = next_scope.unwrap_or(scope);
@@ -458,14 +465,14 @@ fn extract_js_ts_heritage(node: Node<'_>, qname: &str, bytes: &[u8], out: &mut P
     }
 }
 
-struct SymbolDraft {
-    kind: SymbolKind,
-    name: String,
-    qualified_name: String,
-    is_test: bool,
+pub(crate) struct SymbolDraft {
+    pub(crate) kind: SymbolKind,
+    pub(crate) name: String,
+    pub(crate) qualified_name: String,
+    pub(crate) is_test: bool,
 }
 
-fn push_symbol(node: Node<'_>, bytes: &[u8], draft: SymbolDraft, out: &mut ParsedFile) {
+pub(crate) fn push_symbol(node: Node<'_>, bytes: &[u8], draft: SymbolDraft, out: &mut ParsedFile) {
     let raw_text = node_text(node, bytes);
     let first_line = raw_text.lines().next().unwrap_or("").trim();
     let signature = truncate_str(first_line, MAX_SIGNATURE_LEN);
@@ -531,7 +538,7 @@ fn has_self_param(node: Node<'_>, bytes: &[u8]) -> bool {
         .is_some_and(|p| node_text(p, bytes).contains("self"))
 }
 
-fn is_test_scope(scope: &str, out: &ParsedFile) -> bool {
+pub(crate) fn is_test_scope(scope: &str, out: &ParsedFile) -> bool {
     out.symbols
         .iter()
         .rev()
@@ -548,7 +555,7 @@ fn is_test_path(rel_path: &str) -> bool {
         || lower.contains(".spec.")
 }
 
-fn extract_call_target(func_node: Node<'_>, bytes: &[u8]) -> String {
+pub(crate) fn extract_call_target(func_node: Node<'_>, bytes: &[u8]) -> String {
     let raw = node_text(func_node, bytes).trim();
     // Conserve le dernier identifiant significatif (ex. `engine.create_task` -> `create_task`)
     let last_segment = raw
@@ -562,7 +569,7 @@ fn extract_call_target(func_node: Node<'_>, bytes: &[u8]) -> String {
     clean
 }
 
-fn simplify_type_name(raw: &str) -> String {
+pub(crate) fn simplify_type_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let without_generics = trimmed.split('<').next().unwrap_or(trimmed).trim();
     without_generics
@@ -586,17 +593,17 @@ fn module_name_from_path(rel_path: &str) -> String {
     }
 }
 
-fn field_text(node: Node<'_>, field: &str, bytes: &[u8]) -> Option<String> {
+pub(crate) fn field_text(node: Node<'_>, field: &str, bytes: &[u8]) -> Option<String> {
     node.child_by_field_name(field)
         .map(|n| node_text(n, bytes).trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
-fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
+pub(crate) fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
     node.utf8_text(bytes).unwrap_or("")
 }
 
-fn truncate_str(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
     } else {

@@ -1,5 +1,6 @@
 pub mod memory;
 pub mod parser;
+mod parser_ext;
 pub mod qdrant;
 pub mod store;
 
@@ -53,6 +54,11 @@ impl CodeLanguage {
             "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
             "ts" | "mts" | "cts" | "tsx" => Some(Self::TypeScript),
             "py" => Some(Self::Python),
+            "go" => Some(Self::Go),
+            "c" | "h" => Some(Self::C),
+            "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
+            "java" => Some(Self::Java),
+            "cs" => Some(Self::CSharp),
             _ => None,
         }
     }

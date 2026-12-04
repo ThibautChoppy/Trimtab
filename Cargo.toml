@@ -9,7 +9,7 @@ publish = false
 [features]
 default = []
 # D006 & D014 : support optionnel d'un moteur d'embeddings ONNX embarqué (hors image par défaut).
-onnx-embed = []
+onnx-embed = ["dep:tract-onnx"]
 
 [dependencies]
 axum = "0.8"
@@ -27,7 +27,13 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-tree-sitter = "0.24"
+tract-onnx = { version = "0.21", optional = true }
+tree-sitter = "0.25"
+tree-sitter-c = "0.23"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
 tree-sitter-javascript = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-rust = "0.23"

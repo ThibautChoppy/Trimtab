@@ -415,7 +415,14 @@ impl CodeGraphEngine {
         let depth_cap = max_depth.clamp(1, 3);
         let max_items = limit.clamp(1, 100);
 
-        let direct_symbols = self.search_symbols(project_id, target, None, 20)?;
+        let trimmed_target = target.trim();
+        let all_matches = self.search_symbols(project_id, trimmed_target, None, 20)?;
+        let exact: Vec<CodeSymbol> = all_matches
+            .iter()
+            .filter(|s| s.name == trimmed_target || s.qualified_name == trimmed_target)
+            .cloned()
+            .collect();
+        let direct_symbols = if exact.is_empty() { all_matches } else { exact };
         let mut visited_ids: BTreeSet<i64> = direct_symbols.iter().map(|s| s.id).collect();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
         for sym in &direct_symbols {

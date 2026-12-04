@@ -1,5 +1,7 @@
 pub mod chat;
 pub mod embeddings;
+#[cfg(feature = "onnx-embed")]
+pub mod onnx;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
