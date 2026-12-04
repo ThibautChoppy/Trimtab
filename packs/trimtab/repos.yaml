@@ -1,0 +1,16 @@
+version: 1
+# Déclaration du dépôt Trimtab pour l'indexation éphémère du graphe de code (D007, D012).
+# Aucun secret stocké ici : TRIMTAB_GITHUB_TOKEN / TRIMTAB_GITHUB_TOKEN_FILE est résolu à l'exécution (D010).
+repositories:
+  - id: trimtab-main
+    source:
+      provider: github
+      base_url: "https://github.com"
+      clone_url: "https://github.com/ThibautChoppy/Trimtab.git"
+      repo: "ThibautChoppy/Trimtab"
+      webhook_secret_env: "TRIMTAB_WEBHOOK_SECRET_TRIMTAB"
+      token_env: "TRIMTAB_GITHUB_TOKEN"
+    mirrors: []
+    codegraph:
+      enabled: true
+      exclude_globs: ["target/**", ".git/**", "data/**"]

@@ -1,0 +1,19 @@
+version: 1
+# Profils d'inférence découplés du projet Trimtab (D006).
+# Mode `off` par défaut : le noyau procédural, le graphe AST 9 langages et la réplication
+# restent 100 % opérationnels sans aucun modèle actif.
+inference:
+  code_embeddings:
+    preset: off
+    protocol: off
+
+  docs_embeddings:
+    inherit: code_embeddings
+
+  code_summarizer:
+    preset: off
+    protocol: off
+
+  advisor:
+    preset: off
+    protocol: off

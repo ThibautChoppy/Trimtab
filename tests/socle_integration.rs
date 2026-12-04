@@ -28,7 +28,13 @@ async fn healthz_returns_ok_with_wal_and_multi_project_registry() {
     let default_pack = packs.get("default").expect("default project");
     assert_eq!(default_pack.manifest.id, "default-v1");
     assert_eq!(default_pack.qdrant_prefix, "trimtab_default");
-    assert_eq!(db.list_project_ids().expect("project ids"), vec!["default"]);
+    let trimtab_pack = packs.get("trimtab").expect("trimtab dogfooding project");
+    assert_eq!(trimtab_pack.manifest.id, "trimtab-v1");
+    assert_eq!(trimtab_pack.qdrant_prefix, "trimtab_trimtab");
+    assert_eq!(
+        db.list_project_ids().expect("project ids"),
+        vec!["default", "trimtab"]
+    );
 
     let config = Arc::new(AppConfig {
         bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7420),
@@ -61,13 +67,41 @@ async fn healthz_returns_ok_with_wal_and_multi_project_registry() {
         .to_bytes();
     let json: Value = serde_json::from_slice(&body).expect("json");
 
-    assert_eq!(json["status"], "ok");
-    assert_eq!(json["db_journal_mode"], "wal");
-    assert_eq!(json["oidc_enabled"], false);
-    assert_eq!(json["projects_count"], 1);
-    assert_eq!(json["projects"][0]["project_id"], "default");
-    assert_eq!(json["projects"][0]["qdrant_prefix"], "trimtab_default");
-    assert_eq!(json["onnx_feature_enabled"], false);
+    assert_eq!(json.get("status").and_then(Value::as_str), Some("ok"));
+    assert_eq!(
+        json.get("db_journal_mode").and_then(Value::as_str),
+        Some("wal")
+    );
+    assert_eq!(
+        json.get("oidc_enabled").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(json.get("projects_count").and_then(Value::as_u64), Some(2));
+    assert_eq!(
+        json.get("projects")
+            .and_then(|p| p.get(0))
+            .and_then(|p| p.get("project_id"))
+            .and_then(Value::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        json.get("projects")
+            .and_then(|p| p.get(1))
+            .and_then(|p| p.get("project_id"))
+            .and_then(Value::as_str),
+        Some("trimtab")
+    );
+    assert_eq!(
+        json.get("projects")
+            .and_then(|p| p.get(1))
+            .and_then(|p| p.get("qdrant_prefix"))
+            .and_then(Value::as_str),
+        Some("trimtab_trimtab")
+    );
+    assert_eq!(
+        json.get("onnx_feature_enabled").and_then(Value::as_bool),
+        Some(false)
+    );
 }
 
 #[test]

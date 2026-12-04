@@ -1,0 +1,70 @@
+version: 1
+protocol:
+  id: trimtab-v1
+  states:
+    - triage
+    - plan
+    - execution
+    - verification
+    - clos
+    - suspendue
+    - en_attente_utilisateur
+  profiles:
+    leger:
+      required_gates:
+        verification->clos:
+          - docker_tests_verts
+          - vault_synchronise
+    standard:
+      required_gates:
+        plan->execution:
+          - plan_valide
+        execution->verification:
+          - docker_fmt_clippy_zero_warning
+          - docker_tests_verts
+        verification->clos:
+          - git_push_progressif
+          - vault_synchronise
+    critique:
+      required_gates:
+        plan->execution:
+          - plan_valide
+          - validation_humaine_plan
+        execution->verification:
+          - docker_fmt_clippy_zero_warning
+          - docker_tests_verts
+          - compose_live_healthy
+        verification->clos:
+          - git_push_progressif
+          - vault_synchronise
+          - validation_humaine_cloture
+
+gates:
+  - id: plan_valide
+    kind: manual
+    description: "Plan concis validé avant modification du code."
+  - id: validation_humaine_plan
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Validation explicite de Thibaut avant changement critique ou irréversible."
+  - id: docker_fmt_clippy_zero_warning
+    kind: test
+    description: "cargo fmt --check et cargo clippy --all-targets -- -D warnings verts dans trimtab-dev (D009, D015)."
+  - id: docker_tests_verts
+    kind: test
+    description: "cargo test vert dans trimtab-dev sans régression (D009, D015)."
+  - id: compose_live_healthy
+    kind: manual
+    description: "Stack Docker Compose (trimtab + qdrant) reconstruite et Healthy, /healthz et trimtab.cmd vérifiés."
+  - id: git_push_progressif
+    kind: manual
+    description: "Commit atomique en français vérifié et poussé sur origin/main sans force-push (D015)."
+  - id: vault_synchronise
+    kind: manual
+    description: "Notes du vault Obsidian Trimtab synchronisées (Journal, Architecture, PLD, Opérations, Registre — D015)."
+  - id: validation_humaine_cloture
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Validation humaine explicite avant clôture critique."
