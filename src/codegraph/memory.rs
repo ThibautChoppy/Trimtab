@@ -1,0 +1,829 @@
+//! Indexation vectorielle Qdrant (vault Obsidian hors archives + symboles code)
+//! et recherche hybride Qdrant + graphe SQLite (D003, D004, D006, D011).
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
+use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind};
+use crate::domain::{ActorContext, TaskContextPacket};
+use crate::inference::{EmbeddingClient, EmbeddingProvider, InferenceError};
+use crate::pack::{qdrant_collection_alias, LoadedPack, PackRegistry};
+use crate::storage::protocol::{insert_audit, AuditEntry};
+use crate::storage::{Database, StorageError};
+
+const MAX_VAULT_FILE_BYTES: u64 = 256 * 1024;
+const MAX_CHUNK_CHARS: usize = 1200;
+const EMBED_BATCH_SIZE: usize = 16;
+
+/// Dossiers strictement exclus de l'indexation du vault Obsidian (D004).
+const EXCLUDED_VAULT_DIRS: &[&str] = &[
+    "90-Archives",
+    "99-Pieces-jointes",
+    ".obsidian",
+    ".trash",
+    ".git",
+];
+
+#[derive(Debug, Error)]
+pub enum MemoryError {
+    #[error("projet introuvable : '{0}'")]
+    ProjectNotFound(String),
+    #[error("répertoire vault introuvable : {0}")]
+    MissingVaultDir(PathBuf),
+    #[error("erreur d'inférence embeddings : {0}")]
+    Inference(#[from] InferenceError),
+    #[error("erreur Qdrant : {0}")]
+    Qdrant(#[from] QdrantError),
+    #[error("erreur SQLite : {0}")]
+    Storage(#[from] StorageError),
+    #[error("erreur d'entrée/sortie : {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultIndexReport {
+    pub project_id: String,
+    pub collection_alias: String,
+    pub active_collection: String,
+    pub model_fingerprint: String,
+    pub model_switched: bool,
+    pub files_indexed: usize,
+    pub chunks_upserted: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodeSyncReport {
+    pub project_id: String,
+    pub repo_id: String,
+    pub collection_alias: String,
+    pub active_collection: String,
+    pub model_fingerprint: String,
+    pub model_switched: bool,
+    pub symbols_synced: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VaultHit {
+    pub path: String,
+    pub heading: String,
+    pub excerpt: String,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HybridSearchResult {
+    pub source: &'static str,
+    pub vault_hits: Vec<VaultHit>,
+    pub symbols: Vec<CodeSymbol>,
+    pub related_tests: Vec<CodeSymbol>,
+}
+
+/// Orchestrateur de la mémoire vectorielle Qdrant + graphe SQLite.
+#[derive(Clone)]
+pub struct MemoryEngine {
+    db: Database,
+    packs: Arc<PackRegistry>,
+    codegraph: CodeGraphEngine,
+    qdrant: QdrantClient,
+}
+
+impl MemoryEngine {
+    pub fn new(
+        db: Database,
+        packs: Arc<PackRegistry>,
+        codegraph: CodeGraphEngine,
+        qdrant_url: &str,
+    ) -> Result<Self, MemoryError> {
+        let qdrant = QdrantClient::new(qdrant_url)?;
+        Ok(Self {
+            db,
+            packs,
+            codegraph,
+            qdrant,
+        })
+    }
+
+    /// Indexe un vault Obsidian dans Qdrant (hors `90-Archives/` et `99-Pieces-jointes/`, D004)
+    /// avec versionnement par empreinte modèle et bascule atomique d'alias (D006).
+    pub async fn index_vault(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        vault_dir: &Path,
+    ) -> Result<VaultIndexReport, MemoryError> {
+        if !vault_dir.is_dir() {
+            return Err(MemoryError::MissingVaultDir(vault_dir.to_path_buf()));
+        }
+        let pack = self.require_pack(project_id)?;
+        let embedder = EmbeddingClient::from_profile(pack.inference.docs_embeddings.clone())?;
+        if !embedder.is_enabled() {
+            return Err(MemoryError::Inference(InferenceError::Disabled));
+        }
+
+        let alias = qdrant_collection_alias(project_id, "docs");
+        let model_fp = embedder.model_fingerprint().to_string();
+        let active_collection = format!("{alias}__{model_fp}");
+
+        let prev_cursor = self.read_cursor(project_id, "vault")?;
+        let model_switched = prev_cursor
+            .as_ref()
+            .is_some_and(|c| c.model_fingerprint != model_fp);
+
+        let chunks = collect_vault_chunks(vault_dir)?;
+        let vault_hash = hash_vault_chunks(&chunks);
+
+        if !model_switched
+            && prev_cursor
+                .as_ref()
+                .is_some_and(|c| c.last_fingerprint == vault_hash)
+        {
+            return Ok(VaultIndexReport {
+                project_id: project_id.to_string(),
+                collection_alias: alias,
+                active_collection,
+                model_fingerprint: model_fp,
+                model_switched: false,
+                files_indexed: 0,
+                chunks_upserted: 0,
+            });
+        }
+
+        let mut points = Vec::with_capacity(chunks.len());
+        let mut vector_size = pack.inference.docs_embeddings.dimensions.unwrap_or(0);
+
+        for batch in chunks.chunks(EMBED_BATCH_SIZE) {
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|c| format!("{} — {}\n{}", c.rel_path, c.heading, c.body))
+                .collect();
+            let vectors = embedder.embed_batch(&texts).await?;
+            for (chunk, vec) in batch.iter().zip(vectors) {
+                if vector_size == 0 {
+                    vector_size = vec.len();
+                }
+                let id = deterministic_point_uuid(
+                    &alias,
+                    &format!("{}#{}#{}", chunk.rel_path, chunk.heading, chunk.chunk_idx),
+                );
+                points.push(QdrantPoint {
+                    id,
+                    vector: vec,
+                    payload: json!({
+                        "project_id": project_id,
+                        "source_kind": "vault",
+                        "path": chunk.rel_path,
+                        "heading": chunk.heading,
+                        "excerpt": truncate_chars(&chunk.body, 360),
+                    }),
+                });
+            }
+        }
+
+        if vector_size > 0 {
+            self.qdrant
+                .ensure_collection(&active_collection, vector_size)
+                .await?;
+            self.qdrant
+                .upsert_points(&active_collection, &points)
+                .await?;
+            self.qdrant
+                .switch_alias_atomic(&alias, &active_collection)
+                .await?;
+        }
+
+        let files_count = chunks
+            .iter()
+            .map(|c| c.rel_path.as_str())
+            .collect::<BTreeSet<_>>()
+            .len();
+
+        self.record_cursor_and_audit(
+            actor,
+            pack,
+            CursorUpdate {
+                source_id: "vault",
+                source_kind: "vault",
+                alias: &alias,
+                active_collection: &active_collection,
+                model_fp: &model_fp,
+                last_fp: &vault_hash,
+                audit_action: "vault_indexed",
+                details_json: &json!({
+                    "files": files_count,
+                    "chunks": points.len(),
+                    "model_switched": model_switched,
+                })
+                .to_string(),
+            },
+        )?;
+
+        Ok(VaultIndexReport {
+            project_id: project_id.to_string(),
+            collection_alias: alias,
+            active_collection,
+            model_fingerprint: model_fp,
+            model_switched,
+            files_indexed: files_count,
+            chunks_upserted: points.len(),
+        })
+    }
+
+    /// Synchronise les vecteurs des `code_symbols` SQLite vers Qdrant (profil `code_embeddings`)
+    /// avec bascule atomique d'alias si le modèle a changé (D006, D007).
+    pub async fn sync_code_vectors(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        repo_id: &str,
+    ) -> Result<CodeSyncReport, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let embedder = EmbeddingClient::from_profile(pack.inference.code_embeddings.clone())?;
+        if !embedder.is_enabled() {
+            return Err(MemoryError::Inference(InferenceError::Disabled));
+        }
+
+        let alias = qdrant_collection_alias(project_id, "code");
+        let model_fp = embedder.model_fingerprint().to_string();
+        let active_collection = format!("{alias}__{model_fp}");
+
+        let cursor_key = format!("codevec:{repo_id}");
+        let prev_cursor = self.read_cursor(project_id, &cursor_key)?;
+        let model_switched = prev_cursor
+            .as_ref()
+            .is_some_and(|c| c.model_fingerprint != model_fp);
+
+        let symbols = self.load_symbols_to_embed(project_id, repo_id, model_switched)?;
+        if symbols.is_empty() && !model_switched {
+            return Ok(CodeSyncReport {
+                project_id: project_id.to_string(),
+                repo_id: repo_id.to_string(),
+                collection_alias: alias,
+                active_collection,
+                model_fingerprint: model_fp,
+                model_switched: false,
+                symbols_synced: 0,
+            });
+        }
+
+        let mut points = Vec::with_capacity(symbols.len());
+        let mut id_pairs: Vec<(i64, String)> = Vec::with_capacity(symbols.len());
+        let mut vector_size = pack.inference.code_embeddings.dimensions.unwrap_or(0);
+
+        for batch in symbols.chunks(EMBED_BATCH_SIZE) {
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|s| {
+                    let doc = s.doc_comment.as_deref().unwrap_or("");
+                    format!(
+                        "{} {} {}\n{}",
+                        s.kind.as_str(),
+                        s.qualified_name,
+                        s.signature,
+                        doc
+                    )
+                })
+                .collect();
+            let vectors = embedder.embed_batch(&texts).await?;
+            for (sym, vec) in batch.iter().zip(vectors) {
+                if vector_size == 0 {
+                    vector_size = vec.len();
+                }
+                let point_id = deterministic_point_uuid(
+                    &alias,
+                    &format!("{}:{}", sym.repo_id, sym.qualified_name),
+                );
+                id_pairs.push((sym.id, point_id.clone()));
+                points.push(QdrantPoint {
+                    id: point_id,
+                    vector: vec,
+                    payload: json!({
+                        "project_id": project_id,
+                        "repo_id": sym.repo_id,
+                        "symbol_id": sym.id,
+                        "name": sym.name,
+                        "qualified_name": sym.qualified_name,
+                        "path": sym.file_path,
+                    }),
+                });
+            }
+        }
+
+        if vector_size > 0 {
+            self.qdrant
+                .ensure_collection(&active_collection, vector_size)
+                .await?;
+            self.qdrant
+                .upsert_points(&active_collection, &points)
+                .await?;
+            self.qdrant
+                .switch_alias_atomic(&alias, &active_collection)
+                .await?;
+        }
+
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+            let mut stmt = tx
+                .prepare_cached(
+                    "UPDATE code_symbols SET qdrant_point_id = ?1 WHERE id = ?2 AND project_id = ?3",
+                )
+                .map_err(StorageError::from)?;
+            for (sym_id, point_id) in &id_pairs {
+                stmt.execute(params![point_id, sym_id, project_id])
+                    .map_err(StorageError::from)?;
+            }
+            drop(stmt);
+            tx.commit().map_err(StorageError::from)?;
+            Ok::<_, MemoryError>(())
+        })?;
+
+        self.record_cursor_and_audit(
+            actor,
+            pack,
+            CursorUpdate {
+                source_id: &cursor_key,
+                source_kind: "code",
+                alias: &alias,
+                active_collection: &active_collection,
+                model_fp: &model_fp,
+                last_fp: &format!("count:{}", id_pairs.len()),
+                audit_action: "code_vectors_synced",
+                details_json: &json!({
+                    "repo_id": repo_id,
+                    "symbols_synced": id_pairs.len(),
+                    "model_switched": model_switched,
+                })
+                .to_string(),
+            },
+        )?;
+
+        Ok(CodeSyncReport {
+            project_id: project_id.to_string(),
+            repo_id: repo_id.to_string(),
+            collection_alias: alias,
+            active_collection,
+            model_fingerprint: model_fp,
+            model_switched,
+            symbols_synced: id_pairs.len(),
+        })
+    }
+
+    /// Recherche hybride Qdrant (vault + code) + voisinage tests SQLite (`code_edges`).
+    pub async fn hybrid_search(
+        &self,
+        project_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<HybridSearchResult, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let cap = limit.clamp(1, 20);
+
+        let vault_hits = self.search_vault_hits(pack, query, cap.min(6)).await;
+        let mut code_symbols = self.search_code_hits(pack, query, cap).await;
+        let mut seen_sym_ids: BTreeSet<i64> = code_symbols.iter().map(|s| s.id).collect();
+
+        // Complément déterministe SQLite si Qdrant n'a pas renvoyé de symboles code.
+        if code_symbols.is_empty() {
+            if let Ok(Some(slice)) = self.codegraph.build_context_slice(project_id, query, cap) {
+                for sym in slice.symbols {
+                    if seen_sym_ids.insert(sym.id) {
+                        code_symbols.push(sym);
+                    }
+                }
+            }
+        }
+
+        let related_tests = self.collect_related_tests(project_id, &code_symbols);
+        let source = if !vault_hits.is_empty() || pack.inference.code_embeddings.is_enabled() {
+            "hybrid_qdrant_sqlite"
+        } else {
+            "codegraph_sqlite"
+        };
+
+        Ok(HybridSearchResult {
+            source,
+            vault_hits,
+            symbols: code_symbols,
+            related_tests,
+        })
+    }
+
+    async fn search_vault_hits(
+        &self,
+        pack: &LoadedPack,
+        query: &str,
+        limit: usize,
+    ) -> Vec<VaultHit> {
+        if !pack.inference.docs_embeddings.is_enabled() {
+            return Vec::new();
+        }
+        let Ok(embedder) = EmbeddingClient::from_profile(pack.inference.docs_embeddings.clone())
+        else {
+            return Vec::new();
+        };
+        let Ok(vecs) = embedder.embed_batch(&[query.to_string()]).await else {
+            return Vec::new();
+        };
+        let Some(first) = vecs.first() else {
+            return Vec::new();
+        };
+        let alias = qdrant_collection_alias(&pack.project_id, "docs");
+        let Ok(hits) = self.qdrant.search(&alias, first, limit, None).await else {
+            return Vec::new();
+        };
+        hits.into_iter()
+            .map(|hit| VaultHit {
+                path: hit
+                    .payload
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                heading: hit
+                    .payload
+                    .get("heading")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                excerpt: hit
+                    .payload
+                    .get("excerpt")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                score: hit.score,
+            })
+            .collect()
+    }
+
+    async fn search_code_hits(
+        &self,
+        pack: &LoadedPack,
+        query: &str,
+        limit: usize,
+    ) -> Vec<CodeSymbol> {
+        if !pack.inference.code_embeddings.is_enabled() {
+            return Vec::new();
+        }
+        let Ok(embedder) = EmbeddingClient::from_profile(pack.inference.code_embeddings.clone())
+        else {
+            return Vec::new();
+        };
+        let Ok(vecs) = embedder.embed_batch(&[query.to_string()]).await else {
+            return Vec::new();
+        };
+        let Some(first) = vecs.first() else {
+            return Vec::new();
+        };
+        let alias = qdrant_collection_alias(&pack.project_id, "code");
+        let Ok(hits) = self.qdrant.search(&alias, first, limit, None).await else {
+            return Vec::new();
+        };
+
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for hit in hits {
+            let Some(qname) = hit
+                .payload
+                .get("qualified_name")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            if let Ok(found) = self.codegraph.get_symbol(&pack.project_id, qname, None, 1) {
+                for sym in found {
+                    if seen.insert(sym.id) {
+                        out.push(sym);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_related_tests(&self, project_id: &str, symbols: &[CodeSymbol]) -> Vec<CodeSymbol> {
+        let mut related_tests = Vec::new();
+        let mut seen_tests = BTreeSet::new();
+        for sym in symbols {
+            let Ok(rels) = self.codegraph.callers(project_id, &sym.name, 5) else {
+                continue;
+            };
+            for rel in rels {
+                if rel.edge_kind != EdgeKind::Tests {
+                    continue;
+                }
+                if let Some(test_sym) = rel.symbol {
+                    if seen_tests.insert(test_sym.id) && related_tests.len() < 6 {
+                        related_tests.push(test_sym);
+                    }
+                }
+            }
+        }
+        related_tests
+    }
+
+    /// Enrichit le paquet JSON *Just-In-Time* en hybride (Qdrant + SQLite) avec repli gracieux.
+    pub async fn enrich_task_context(&self, packet: &mut TaskContextPacket) {
+        let mut query = packet.task.title.clone();
+        if let Some(next) = &packet.task.next_action {
+            query.push(' ');
+            query.push_str(next);
+        }
+        if let Ok(hybrid) = self.hybrid_search(&packet.project_id, &query, 6).await {
+            if !hybrid.vault_hits.is_empty() || !hybrid.symbols.is_empty() {
+                if let Ok(val) = serde_json::to_value(hybrid) {
+                    packet.context_bundle = Some(val);
+                    return;
+                }
+            }
+        }
+        self.codegraph.enrich_task_context(packet);
+    }
+
+    fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, MemoryError> {
+        self.packs
+            .get(project_id)
+            .ok_or_else(|| MemoryError::ProjectNotFound(project_id.to_string()))
+    }
+
+    fn read_cursor(
+        &self,
+        project_id: &str,
+        source_id: &str,
+    ) -> Result<Option<IndexCursorRow>, MemoryError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT model_fingerprint, last_fingerprint
+                     FROM index_cursors
+                     WHERE project_id = ?1 AND source_id = ?2
+                     LIMIT 1",
+                )
+                .map_err(StorageError::from)?;
+            let row = stmt
+                .query_row(params![project_id, source_id], |r| {
+                    Ok(IndexCursorRow {
+                        model_fingerprint: r.get(0)?,
+                        last_fingerprint: r.get(1)?,
+                    })
+                })
+                .optional()
+                .map_err(StorageError::from)?;
+            Ok(row)
+        })
+    }
+
+    fn load_symbols_to_embed(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+        force_all: bool,
+    ) -> Result<Vec<CodeSymbol>, MemoryError> {
+        let sql = if force_all {
+            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                    s.name, s.qualified_name, s.signature, s.visibility,
+                    s.start_line, s.end_line, s.doc_comment
+             FROM code_symbols s
+             JOIN code_files f ON f.id = s.file_id
+             WHERE s.project_id = ?1 AND s.repo_id = ?2 AND s.kind != 'module'
+             ORDER BY s.id ASC
+             LIMIT 500"
+        } else {
+            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                    s.name, s.qualified_name, s.signature, s.visibility,
+                    s.start_line, s.end_line, s.doc_comment
+             FROM code_symbols s
+             JOIN code_files f ON f.id = s.file_id
+             WHERE s.project_id = ?1 AND s.repo_id = ?2
+               AND s.kind != 'module' AND s.qdrant_point_id IS NULL
+             ORDER BY s.id ASC
+             LIMIT 500"
+        };
+
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached(sql).map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(params![project_id, repo_id], |row| {
+                    let kind_raw: String = row.get(5)?;
+                    let kind = crate::codegraph::SymbolKind::from_str_slug(&kind_raw)
+                        .unwrap_or(crate::codegraph::SymbolKind::Function);
+                    Ok(CodeSymbol {
+                        id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        repo_id: row.get(2)?,
+                        file_path: row.get(3)?,
+                        language: row.get(4)?,
+                        kind,
+                        name: row.get(6)?,
+                        qualified_name: row.get(7)?,
+                        signature: row.get(8)?,
+                        visibility: row.get(9)?,
+                        start_line: row.get(10)?,
+                        end_line: row.get(11)?,
+                        doc_comment: row.get(12)?,
+                    })
+                })
+                .map_err(StorageError::from)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn record_cursor_and_audit(
+        &self,
+        actor: &ActorContext,
+        pack: &LoadedPack,
+        upd: CursorUpdate<'_>,
+    ) -> Result<(), MemoryError> {
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+            tx.execute(
+                "INSERT INTO index_cursors
+                    (project_id, source_id, source_kind, collection_alias, active_collection, model_fingerprint, last_fingerprint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(project_id, source_id) DO UPDATE SET
+                    collection_alias = excluded.collection_alias,
+                    active_collection = excluded.active_collection,
+                    model_fingerprint = excluded.model_fingerprint,
+                    last_fingerprint = excluded.last_fingerprint,
+                    indexed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![
+                    pack.project_id,
+                    upd.source_id,
+                    upd.source_kind,
+                    upd.alias,
+                    upd.active_collection,
+                    upd.model_fp,
+                    upd.last_fp,
+                ],
+            )
+            .map_err(StorageError::from)?;
+
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id: &pack.project_id,
+                    entity_type: "index",
+                    entity_id: upd.source_id,
+                    action: upd.audit_action,
+                    actor,
+                    pack_sha256: Some(&pack.sha256),
+                    details_json: upd.details_json,
+                },
+            )?;
+            tx.commit().map_err(StorageError::from)?;
+            Ok(())
+        })
+    }
+}
+
+struct IndexCursorRow {
+    model_fingerprint: String,
+    last_fingerprint: String,
+}
+
+struct CursorUpdate<'a> {
+    source_id: &'a str,
+    source_kind: &'a str,
+    alias: &'a str,
+    active_collection: &'a str,
+    model_fp: &'a str,
+    last_fp: &'a str,
+    audit_action: &'a str,
+    details_json: &'a str,
+}
+
+struct VaultChunk {
+    rel_path: String,
+    heading: String,
+    chunk_idx: usize,
+    body: String,
+}
+
+/// Parcourt un vault Obsidian en excluant strictement `90-Archives/` et `99-Pieces-jointes/` (D004).
+fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
+    let mut md_files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !EXCLUDED_VAULT_DIRS
+                    .iter()
+                    .any(|ex| ex.eq_ignore_ascii_case(name_str.as_ref()))
+                {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            if entry.metadata()?.len() > MAX_VAULT_FILE_BYTES {
+                continue;
+            }
+            let is_md = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            if is_md {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                md_files.push((rel, path));
+            }
+        }
+    }
+
+    md_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut chunks = Vec::new();
+    for (rel_path, abs_path) in md_files {
+        let Ok(content) = std::fs::read_to_string(&abs_path) else {
+            continue;
+        };
+        split_markdown_sections(&rel_path, &content, &mut chunks);
+    }
+    Ok(chunks)
+}
+
+fn split_markdown_sections(rel_path: &str, content: &str, out: &mut Vec<VaultChunk>) {
+    let mut current_heading = rel_path.to_string();
+    let mut buf = String::new();
+    let mut idx = 0usize;
+
+    for line in content.lines() {
+        if line.starts_with('#') {
+            if !buf.trim().is_empty() {
+                out.push(VaultChunk {
+                    rel_path: rel_path.to_string(),
+                    heading: current_heading.clone(),
+                    chunk_idx: idx,
+                    body: truncate_chars(buf.trim(), MAX_CHUNK_CHARS),
+                });
+                idx += 1;
+                buf.clear();
+            }
+            current_heading = line.trim_start_matches('#').trim().to_string();
+        } else {
+            if buf.len() < MAX_CHUNK_CHARS {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+        }
+    }
+
+    if !buf.trim().is_empty() {
+        out.push(VaultChunk {
+            rel_path: rel_path.to_string(),
+            heading: current_heading,
+            chunk_idx: idx,
+            body: truncate_chars(buf.trim(), MAX_CHUNK_CHARS),
+        });
+    }
+}
+
+fn hash_vault_chunks(chunks: &[VaultChunk]) -> String {
+    let mut hasher = Sha256::new();
+    for c in chunks {
+        hasher.update(c.rel_path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(c.heading.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(c.body.as_bytes());
+        hasher.update(b"\0");
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        s.chars().take(max_chars).collect()
+    }
+}

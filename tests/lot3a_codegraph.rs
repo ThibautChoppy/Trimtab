@@ -37,7 +37,7 @@ fn setup_state() -> Result<(tempfile::TempDir, AppState), Box<dyn std::error::Er
         llm_mode: "off".to_string(),
         oidc: OidcConfig::default(),
     });
-    Ok((dir, AppState::new(config, db, packs)))
+    Ok((dir, AppState::new(config, db, packs)?))
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {

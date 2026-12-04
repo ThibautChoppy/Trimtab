@@ -49,7 +49,7 @@ pub async fn handle_mcp_http(
             "id": id,
             "result": { "tools": tools_catalog() }
         }),
-        "tools/call" => dispatch_tool_call(&state, &actor, id, &req.params),
+        "tools/call" => dispatch_tool_call(&state, &actor, id, &req.params).await,
         _ => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -60,7 +60,12 @@ pub async fn handle_mcp_http(
     Ok(Json(response))
 }
 
-fn dispatch_tool_call(state: &AppState, actor: &ActorContext, id: Value, params: &Value) -> Value {
+async fn dispatch_tool_call(
+    state: &AppState,
+    actor: &ActorContext,
+    id: Value,
+    params: &Value,
+) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return rpc_error(id, -32602, "champ 'name' manquant dans tools/call");
     };
@@ -69,7 +74,7 @@ fn dispatch_tool_call(state: &AppState, actor: &ActorContext, id: Value, params:
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    match execute_tool(state, actor, name, &args) {
+    match execute_tool(state, actor, name, &args).await {
         Ok(payload) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -89,7 +94,7 @@ fn dispatch_tool_call(state: &AppState, actor: &ActorContext, id: Value, params:
     }
 }
 
-fn execute_tool(
+async fn execute_tool(
     state: &AppState,
     actor: &ActorContext,
     name: &str,
@@ -135,7 +140,7 @@ fn execute_tool(
                 .engine
                 .build_task_context(project_id, task_id)
                 .map_err(|e| e.to_string())?;
-            state.codegraph.enrich_task_context(&mut packet);
+            state.memory.enrich_task_context(&mut packet).await;
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
@@ -228,6 +233,21 @@ fn execute_tool(
                 .impact(project_id, target, depth, 50)
                 .map_err(|e| e.to_string())?;
             Ok(json!(report))
+        }
+        "memory_search" => {
+            let project_id = req_str(args, "project_id")?;
+            let query = req_str(args, "query")?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(8);
+            let res = state
+                .memory
+                .hybrid_search(project_id, query, limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(res))
         }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
@@ -668,6 +688,19 @@ fn tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "target": { "type": "string" },
                     "depth": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "memory_search",
+            "description": "Recherche hybride Qdrant (vault Obsidian + code) complétée par le graphe SQLite.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "query"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" }
                 }
             }
         }

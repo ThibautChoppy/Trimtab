@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG RUST_VERSION=1.85-bookworm
+ARG RUST_VERSION=1-bookworm
 # D014 : feature `onnx-embed` désactivée par défaut pour conserver une image minimale.
 ARG CARGO_FEATURES=""
 
@@ -42,7 +42,7 @@ ENV TRIMTAB_BIND="0.0.0.0:7420" \
     TRIMTAB_DB_PATH="/data/trimtab.db" \
     TRIMTAB_PACKS_DIR="/config/packs" \
     TRIMTAB_WORK_DIR="/tmp/trimtab-work" \
-    TRIMTAB_QDRANT_URL="http://qdrant:6334" \
+    TRIMTAB_QDRANT_URL="http://qdrant:6333" \
     TRIMTAB_LLM_MODE="off"
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \

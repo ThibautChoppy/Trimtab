@@ -1,3 +1,4 @@
+pub mod inference;
 pub mod protocol;
 pub mod rules;
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub use inference::{InferenceSpec, ResolvedModelProfile};
 pub use protocol::{GateDef, GateKind, ProtocolSpec};
 pub use rules::{RuleDef, RuleLevel, RuleScope, RulesSpec};
 
@@ -34,6 +36,8 @@ pub enum PackError {
     InvalidProtocol(String),
     #[error("règles YAML invalides : {0}")]
     InvalidRules(String),
+    #[error("configuration d'inférence YAML invalide : {0}")]
+    InvalidInference(String),
 }
 
 /// Manifeste d'un pack déclaratif scopé par projet (D011).
@@ -74,6 +78,8 @@ pub struct LoadedPack {
     pub protocol: Option<ProtocolSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<RulesSpec>,
+    #[serde(default)]
+    pub inference: InferenceSpec,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
@@ -152,6 +158,10 @@ impl LoadedPack {
             Some(rel) => Some(RulesSpec::load_from_file(&dir.join(rel))?),
             None => None,
         };
+        let inference = match &manifest.files.inference {
+            Some(rel) => InferenceSpec::load_from_file(&dir.join(rel))?,
+            None => InferenceSpec::default(),
+        };
 
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -191,6 +201,7 @@ impl LoadedPack {
             yaml_files,
             protocol,
             rules,
+            inference,
         })
     }
 }

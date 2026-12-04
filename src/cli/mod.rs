@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod graph;
 pub mod handlers;
+pub mod memory;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -16,7 +17,8 @@ use crate::cli::handlers::{
     handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd, InboxSubcommand,
     TaskSubcommand, WaitSubcommand,
 };
-use crate::codegraph::CodeGraphEngine;
+use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
+use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
 use crate::domain::{ActorContext, ProtocolEngine};
 use crate::pack::PackRegistry;
@@ -42,7 +44,7 @@ pub struct Cli {
     #[arg(long, env = "TRIMTAB_WORK_DIR", default_value = "/tmp/trimtab-work")]
     pub work_dir: PathBuf,
 
-    #[arg(long, env = "TRIMTAB_QDRANT_URL", default_value = "http://qdrant:6334")]
+    #[arg(long, env = "TRIMTAB_QDRANT_URL", default_value = "http://qdrant:6333")]
     pub qdrant_url: String,
 
     #[arg(long, env = "TRIMTAB_LLM_MODE", default_value = "off")]
@@ -100,6 +102,11 @@ pub enum Command {
     Graph {
         #[command(subcommand)]
         sub: GraphSubcommand,
+    },
+    /// Indexe et interroge la mémoire vectorielle Qdrant (vault Obsidian + code).
+    Memory {
+        #[command(subcommand)]
+        sub: MemorySubcommand,
     },
     /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
     Bootstrap {
@@ -175,20 +182,24 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
         Command::Task { sub } => {
-            let (engine, codegraph) = init_engines(&config)?;
+            let (engine, codegraph, _) = init_engines(&config)?;
             handle_task_cmd(&engine, &codegraph, &cli_actor, sub)
         }
         Command::Wait { sub } => {
-            let (engine, _) = init_engines(&config)?;
+            let (engine, _, _) = init_engines(&config)?;
             handle_wait_cmd(&engine, &cli_actor, sub)
         }
         Command::Inbox { sub } => {
-            let (engine, _) = init_engines(&config)?;
+            let (engine, _, _) = init_engines(&config)?;
             handle_inbox_cmd(&engine, &cli_actor, sub)
         }
         Command::Graph { sub } => {
-            let (_, codegraph) = init_engines(&config)?;
+            let (_, codegraph, _) = init_engines(&config)?;
             handle_graph_cmd(&codegraph, &cli_actor, sub)
+        }
+        Command::Memory { sub } => {
+            let (_, _, memory) = init_engines(&config)?;
+            handle_memory_cmd(&memory, &cli_actor, sub).await
         }
         Command::Serve => run_serve(config).await,
     }
@@ -196,13 +207,14 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 fn init_engines(
     config: &AppConfig,
-) -> Result<(ProtocolEngine, CodeGraphEngine), Box<dyn std::error::Error>> {
+) -> Result<(ProtocolEngine, CodeGraphEngine, MemoryEngine), Box<dyn std::error::Error>> {
     let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
     let db = Database::open(&config.db_path)?;
     db.sync_projects(&packs)?;
     let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
-    let codegraph = CodeGraphEngine::new(db, packs, config.work_dir.clone());
-    Ok((engine, codegraph))
+    let codegraph = CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
+    let memory = MemoryEngine::new(db, packs, codegraph.clone(), &config.qdrant_url)?;
+    Ok((engine, codegraph, memory))
 }
 
 fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -278,7 +290,7 @@ async fn run_serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> 
     let bind = config.bind;
     let oidc_enabled = config.oidc.enabled;
 
-    let state = AppState::new(Arc::new(config), db, Arc::clone(&packs));
+    let state = AppState::new(Arc::new(config), db, Arc::clone(&packs))?;
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(

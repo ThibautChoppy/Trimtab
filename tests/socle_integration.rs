@@ -40,7 +40,7 @@ async fn healthz_returns_ok_with_wal_and_multi_project_registry() {
         oidc: OidcConfig::default(),
     });
 
-    let app = router(AppState::new(config, db, Arc::clone(&packs)));
+    let app = router(AppState::new(config, db, Arc::clone(&packs)).expect("state"));
 
     let response = app
         .oneshot(

@@ -1,4 +1,9 @@
+pub mod embeddings;
+
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub use embeddings::{EmbeddingClient, EmbeddingProvider};
 
 /// Rôles d'inférence découplés et configurables indépendamment (D006).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,10 +32,47 @@ pub enum InferenceProtocol {
 }
 
 impl InferenceProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenaiCompat => "openai_compat",
+            Self::OpenaiResponses => "openai_responses",
+            Self::Ollama => "ollama",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::AzureOpenai => "azure_openai",
+            Self::Cohere => "cohere",
+            Self::Huggingface => "huggingface",
+            Self::OnnxEmbedded => "onnx_embedded",
+            Self::Off => "off",
+        }
+    }
+
     /// Adaptateurs livrés en priorité dans la première vague (D014).
-    pub fn is_priority_v1(self) -> bool {
+    pub const fn is_priority_v1(self) -> bool {
         matches!(self, Self::OpenaiCompat | Self::Ollama | Self::Off)
     }
+}
+
+#[derive(Debug, Error)]
+pub enum InferenceError {
+    #[error("le fournisseur d'inférence est désactivé (mode off)")]
+    Disabled,
+    #[error("protocole {0:?} non encore branché dans cette vague (priorité V1 : openai_compat + ollama, D014)")]
+    UnsupportedProtocol(InferenceProtocol),
+    #[error(
+        "feature Cargo `onnx-embed` non activée dans ce binaire (hors image par défaut, D014)"
+    )]
+    OnnxFeatureDisabled,
+    #[error("configuration d'inférence incomplète : {0}")]
+    InvalidConfig(String),
+    #[error("erreur de secret : {0}")]
+    Secret(#[from] crate::security::SecretError),
+    #[error("erreur HTTP vers le fournisseur d'inférence : {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("réponse HTTP {status} du fournisseur d'inférence : {body}")]
+    RemoteStatus { status: u16, body: String },
+    #[error("réponse d'embeddings invalide : {0}")]
+    InvalidResponse(String),
 }
 
 #[cfg(test)]

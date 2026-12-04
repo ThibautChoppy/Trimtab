@@ -268,7 +268,7 @@ pub async fn get_task_context(
         .engine
         .build_task_context(&project_id, &task_id)
         .map_err(map_domain_error)?;
-    state.codegraph.enrich_task_context(&mut packet);
+    state.memory.enrich_task_context(&mut packet).await;
     Ok(Json(json!(packet)))
 }
 

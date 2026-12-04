@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod graph_handlers;
 pub mod handlers;
+pub mod memory_handlers;
 pub mod openapi;
 
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::codegraph::CodeGraphEngine;
+use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
 use crate::mcp::handle_mcp_http;
@@ -20,7 +21,7 @@ use crate::pack::PackRegistry;
 use crate::storage::Database;
 use crate::ui::index_html;
 
-/// État partagé de l'application HTTP (API, Graphe de code, MCP et Micro-UI).
+/// État partagé de l'application HTTP (API, Graphe de code, Mémoire Qdrant, MCP et Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
@@ -28,20 +29,32 @@ pub struct AppState {
     pub packs: Arc<PackRegistry>,
     pub engine: ProtocolEngine,
     pub codegraph: CodeGraphEngine,
+    pub memory: MemoryEngine,
 }
 
 impl AppState {
-    pub fn new(config: Arc<AppConfig>, db: Database, packs: Arc<PackRegistry>) -> Self {
+    pub fn new(
+        config: Arc<AppConfig>,
+        db: Database,
+        packs: Arc<PackRegistry>,
+    ) -> Result<Self, MemoryError> {
         let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
         let codegraph =
             CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
-        Self {
+        let memory = MemoryEngine::new(
+            db.clone(),
+            Arc::clone(&packs),
+            codegraph.clone(),
+            &config.qdrant_url,
+        )?;
+        Ok(Self {
             config,
             db,
             packs,
             engine,
             codegraph,
-        }
+            memory,
+        })
     }
 }
 
@@ -153,6 +166,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/graph/impact",
             get(graph_handlers::get_impact),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/index-vault",
+            post(memory_handlers::index_vault),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/sync-code",
+            post(memory_handlers::sync_code_vectors),
+        )
+        .route(
+            "/v1/projects/{project_id}/memory/search",
+            get(memory_handlers::memory_search),
         )
         .with_state(state)
 }

@@ -1,9 +1,12 @@
+pub mod memory;
 pub mod parser;
+pub mod qdrant;
 pub mod store;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use memory::{CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, VaultIndexReport};
 pub use store::{CodeGraphEngine, ReindexRequest};
 
 /// Langages gérés par l'indexeur AST `tree-sitter` (D007, D014).

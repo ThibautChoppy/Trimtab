@@ -79,6 +79,15 @@ pub fn openapi_document() -> Value {
             },
             "/v1/projects/{project_id}/graph/impact": {
                 "get": { "summary": "Analyse d'impact bornée (symboles dépendants et tests à relancer, ?target=&depth=&limit=)" }
+            },
+            "/v1/projects/{project_id}/memory/index-vault": {
+                "post": { "summary": "Indexe le vault Obsidian dans Qdrant (hors 90-Archives et 99-Pieces-jointes) avec bascule atomique par alias" }
+            },
+            "/v1/projects/{project_id}/memory/sync-code": {
+                "post": { "summary": "Synchronise les vecteurs des symboles code SQLite vers Qdrant avec bascule atomique par alias" }
+            },
+            "/v1/projects/{project_id}/memory/search": {
+                "get": { "summary": "Recherche hybride Qdrant (vault + code) et voisinage tests SQLite (?q=&limit=)" }
             }
         }
     })
