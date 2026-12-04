@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod forge_handlers;
 pub mod graph_handlers;
 pub mod handlers;
 pub mod memory_handlers;
@@ -16,12 +17,13 @@ use serde_json::Value;
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
+use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
 use crate::pack::PackRegistry;
 use crate::storage::Database;
 use crate::ui::index_html;
 
-/// État partagé de l'application HTTP (API, Graphe de code, Mémoire Qdrant, MCP et Micro-UI).
+/// État partagé de l'application HTTP (API, Graphe, Mémoire Qdrant, Forge, MCP et Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
@@ -30,6 +32,7 @@ pub struct AppState {
     pub engine: ProtocolEngine,
     pub codegraph: CodeGraphEngine,
     pub memory: MemoryEngine,
+    pub forge: ForgeEngine,
 }
 
 impl AppState {
@@ -47,6 +50,14 @@ impl AppState {
             codegraph.clone(),
             &config.qdrant_url,
         )?;
+        let forge = ForgeEngine::new(
+            db.clone(),
+            Arc::clone(&packs),
+            engine.clone(),
+            codegraph.clone(),
+            config.work_dir.clone(),
+        )
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         Ok(Self {
             config,
             db,
@@ -54,6 +65,7 @@ impl AppState {
             engine,
             codegraph,
             memory,
+            forge,
         })
     }
 }
@@ -178,6 +190,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/memory/search",
             get(memory_handlers::memory_search),
+        )
+        .route(
+            "/v1/projects/{project_id}/webhooks/{provider}",
+            post(forge_handlers::receive_webhook),
+        )
+        .route(
+            "/v1/projects/{project_id}/repos/status",
+            get(forge_handlers::repos_status),
+        )
+        .route(
+            "/v1/projects/{project_id}/repos/{repo_id}/sync",
+            post(forge_handlers::trigger_manual_sync),
+        )
+        .route(
+            "/v1/projects/{project_id}/repos/process-jobs",
+            post(forge_handlers::process_jobs),
         )
         .with_state(state)
 }

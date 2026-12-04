@@ -15,6 +15,7 @@ onnx-embed = []
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
+hmac = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.33", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

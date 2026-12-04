@@ -1,5 +1,6 @@
 pub mod inference;
 pub mod protocol;
+pub mod repos;
 pub mod rules;
 
 use std::collections::BTreeMap;
@@ -11,6 +12,9 @@ use thiserror::Error;
 
 pub use inference::{InferenceSpec, ResolvedModelProfile};
 pub use protocol::{GateDef, GateKind, ProtocolSpec};
+pub use repos::{
+    ForgeEndpointDef, MirrorDef, ReplicationTrigger, RepoCodegraphDef, RepoDef, ReposSpec,
+};
 pub use rules::{RuleDef, RuleLevel, RuleScope, RulesSpec};
 
 #[derive(Debug, Error)]
@@ -38,6 +42,8 @@ pub enum PackError {
     InvalidRules(String),
     #[error("configuration d'inférence YAML invalide : {0}")]
     InvalidInference(String),
+    #[error("catalogue repos.yaml invalide : {0}")]
+    InvalidRepos(String),
 }
 
 /// Manifeste d'un pack déclaratif scopé par projet (D011).
@@ -80,6 +86,8 @@ pub struct LoadedPack {
     pub rules: Option<RulesSpec>,
     #[serde(default)]
     pub inference: InferenceSpec,
+    #[serde(default)]
+    pub repos: ReposSpec,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
@@ -162,6 +170,10 @@ impl LoadedPack {
             Some(rel) => InferenceSpec::load_from_file(&dir.join(rel))?,
             None => InferenceSpec::default(),
         };
+        let repos = match &manifest.files.repos {
+            Some(rel) => ReposSpec::load_from_file(&dir.join(rel))?,
+            None => ReposSpec::default(),
+        };
 
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -202,6 +214,7 @@ impl LoadedPack {
             protocol,
             rules,
             inference,
+            repos,
         })
     }
 }

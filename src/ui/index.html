@@ -61,6 +61,10 @@ a{color:var(--accent);text-decoration:none}
     </div>
     <div id="inboxList" class="empty">Chargement…</div>
   </section>
+  <section>
+    <h2>Dépôts &amp; Réplication <span id="reposCount" class="badge">0</span></h2>
+    <div id="reposList" class="empty">Chargement…</div>
+  </section>
   <section style="grid-column:1/-1">
     <h2>Paquet JSON Just-In-Time <span id="jitTitle" class="meta">Cliquez sur une tâche</span></h2>
     <pre id="jitPreview">{}</pre>
@@ -105,14 +109,27 @@ function esc(s) {
 
 async function refreshAll() {
   const p = encodeURIComponent(currentProject);
-  const [waitsRes, tasksRes, inboxRes] = await Promise.all([
+  const [waitsRes, tasksRes, inboxRes, reposRes] = await Promise.all([
     api(`/v1/projects/${p}/waits?limit=50`),
     api(`/v1/projects/${p}/tasks?limit=100`),
-    api(`/v1/projects/${p}/inbox?limit=50`)
+    api(`/v1/projects/${p}/inbox?limit=50`),
+    api(`/v1/projects/${p}/repos/status?limit=30`)
   ]);
   renderWaits(waitsRes.waits || []);
   renderTasks(tasksRes.tasks || []);
   renderInbox(inboxRes.items || []);
+  renderRepos(reposRes.sync_states || []);
+}
+
+function renderRepos(states) {
+  $("reposCount").textContent = states.length;
+  if (!states.length) { $("reposList").innerHTML = '<div class="empty">Aucun dépôt synchronisé.</div>'; return; }
+  $("reposList").innerHTML = states.map(s => `
+    <div class="card ${s.sync_status === "diverged" ? "blocking" : ""}">
+      <div><strong>${esc(s.repo_id)}</strong> <span class="badge ${s.sync_status === "synced" ? "ok" : "warn"}">${esc(s.sync_status)}</span></div>
+      <div class="meta"><span>${esc(s.local_provider)} → ${esc(s.mirror_target)}</span>${s.last_synced_sha ? `<span>sha: ${esc(s.last_synced_sha.slice(0,8))}</span>` : ""}</div>
+      ${s.blocking_wait_id ? `<div class="meta">Attente bloquante : <strong>${esc(s.blocking_wait_id)}</strong></div>` : ""}
+    </div>`).join("");
 }
 
 function renderWaits(waits) {

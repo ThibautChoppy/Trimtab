@@ -1,4 +1,5 @@
 pub mod bootstrap;
+pub mod forge;
 pub mod graph;
 pub mod handlers;
 pub mod memory;
@@ -12,6 +13,7 @@ use serde::Serialize;
 use tracing::info;
 
 use crate::api::{router, AppState};
+use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
 use crate::cli::handlers::{
     handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd, InboxSubcommand,
@@ -21,6 +23,7 @@ use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
 use crate::domain::{ActorContext, ProtocolEngine};
+use crate::forge::ForgeEngine;
 use crate::pack::PackRegistry;
 use crate::security::OidcConfig;
 use crate::storage::Database;
@@ -108,6 +111,11 @@ pub enum Command {
         #[command(subcommand)]
         sub: MemorySubcommand,
     },
+    /// Supervise et déclenche la réplication événementielle des dépôts Git.
+    Repo {
+        #[command(subcommand)]
+        sub: RepoSubcommand,
+    },
     /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
     Bootstrap {
         #[arg(long, default_value = "default")]
@@ -182,24 +190,28 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
         Command::Task { sub } => {
-            let (engine, codegraph, _) = init_engines(&config)?;
+            let (engine, codegraph, _, _) = init_engines(&config)?;
             handle_task_cmd(&engine, &codegraph, &cli_actor, sub)
         }
         Command::Wait { sub } => {
-            let (engine, _, _) = init_engines(&config)?;
+            let (engine, _, _, _) = init_engines(&config)?;
             handle_wait_cmd(&engine, &cli_actor, sub)
         }
         Command::Inbox { sub } => {
-            let (engine, _, _) = init_engines(&config)?;
+            let (engine, _, _, _) = init_engines(&config)?;
             handle_inbox_cmd(&engine, &cli_actor, sub)
         }
         Command::Graph { sub } => {
-            let (_, codegraph, _) = init_engines(&config)?;
+            let (_, codegraph, _, _) = init_engines(&config)?;
             handle_graph_cmd(&codegraph, &cli_actor, sub)
         }
         Command::Memory { sub } => {
-            let (_, _, memory) = init_engines(&config)?;
+            let (_, _, memory, _) = init_engines(&config)?;
             handle_memory_cmd(&memory, &cli_actor, sub).await
+        }
+        Command::Repo { sub } => {
+            let (_, _, _, forge) = init_engines(&config)?;
+            handle_repo_cmd(&forge, &cli_actor, sub).await
         }
         Command::Serve => run_serve(config).await,
     }
@@ -207,14 +219,27 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 fn init_engines(
     config: &AppConfig,
-) -> Result<(ProtocolEngine, CodeGraphEngine, MemoryEngine), Box<dyn std::error::Error>> {
+) -> Result<(ProtocolEngine, CodeGraphEngine, MemoryEngine, ForgeEngine), Box<dyn std::error::Error>>
+{
     let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
     let db = Database::open(&config.db_path)?;
     db.sync_projects(&packs)?;
     let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
     let codegraph = CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
-    let memory = MemoryEngine::new(db, packs, codegraph.clone(), &config.qdrant_url)?;
-    Ok((engine, codegraph, memory))
+    let memory = MemoryEngine::new(
+        db.clone(),
+        Arc::clone(&packs),
+        codegraph.clone(),
+        &config.qdrant_url,
+    )?;
+    let forge = ForgeEngine::new(
+        db,
+        packs,
+        engine.clone(),
+        codegraph.clone(),
+        config.work_dir.clone(),
+    )?;
+    Ok((engine, codegraph, memory, forge))
 }
 
 fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
