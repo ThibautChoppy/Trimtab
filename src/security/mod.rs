@@ -13,6 +13,23 @@ pub enum ActorRole {
 }
 
 impl ActorRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_str_slug(value: &str) -> Option<Self> {
+        match value {
+            "human" => Some(Self::Human),
+            "agent" => Some(Self::Agent),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
     /// Un agent ne peut jamais résoudre lui-même une `user_wait` bloquante (D010).
     pub fn can_resolve_wait(self, blocking: bool) -> bool {
         match self {

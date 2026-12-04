@@ -1,9 +1,15 @@
+pub mod protocol;
+pub mod rules;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+pub use protocol::{GateDef, GateKind, ProtocolSpec};
+pub use rules::{RuleDef, RuleLevel, RuleScope, RulesSpec};
 
 #[derive(Debug, Error)]
 pub enum PackError {
@@ -24,6 +30,10 @@ pub enum PackError {
     },
     #[error("manifeste invalide : {0}")]
     InvalidManifest(String),
+    #[error("protocole YAML invalide : {0}")]
+    InvalidProtocol(String),
+    #[error("règles YAML invalides : {0}")]
+    InvalidRules(String),
 }
 
 /// Manifeste d'un pack déclaratif scopé par projet (D011).
@@ -52,7 +62,7 @@ pub struct PackFiles {
     pub repos: Option<String>,
 }
 
-/// Pack d'un projet chargé en mémoire avec empreinte SHA-256 et préfixe Qdrant isolé (D011).
+/// Pack d'un projet chargé et validé en mémoire avec empreinte SHA-256 et préfixe Qdrant (D011).
 #[derive(Debug, Clone, Serialize)]
 pub struct LoadedPack {
     pub project_id: String,
@@ -60,6 +70,10 @@ pub struct LoadedPack {
     pub manifest: PackManifest,
     pub sha256: String,
     pub yaml_files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProtocolSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<RulesSpec>,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
@@ -130,6 +144,15 @@ impl LoadedPack {
             .unwrap_or(fallback_project);
         let qdrant_prefix = qdrant_prefix_for_project(&project_id);
 
+        let protocol = match &manifest.files.protocols {
+            Some(rel) => Some(ProtocolSpec::load_from_file(&dir.join(rel))?),
+            None => None,
+        };
+        let rules = match &manifest.files.rules {
+            Some(rel) => Some(RulesSpec::load_from_file(&dir.join(rel))?),
+            None => None,
+        };
+
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -139,7 +162,6 @@ impl LoadedPack {
                 if matches!(ext, "yaml" | "yml") {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let bytes = std::fs::read(&path)?;
-                    // Validation syntaxique minimale de chaque YAML présent dans le pack.
                     let _: serde_yaml_ng::Value =
                         serde_yaml_ng::from_slice(&bytes).map_err(|source| PackError::Yaml {
                             path: path.clone(),
@@ -167,6 +189,8 @@ impl LoadedPack {
             manifest,
             sha256: hex::encode(hasher.finalize()),
             yaml_files,
+            protocol,
+            rules,
         })
     }
 }

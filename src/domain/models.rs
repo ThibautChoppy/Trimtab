@@ -1,0 +1,198 @@
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{
+    EvidenceKind, EvidenceSource, EvidenceStatus, RigourProfile, TaskState, WaitKind, WaitStatus,
+};
+use crate::security::ActorRole;
+
+/// Contexte d'acteur portant l'identité et le rôle (`human` vs `agent`, D010/D013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActorContext {
+    pub actor: String,
+    pub role: ActorRole,
+    pub session_id: Option<String>,
+}
+
+impl ActorContext {
+    pub fn human(actor: impl Into<String>) -> Self {
+        Self {
+            actor: actor.into(),
+            role: ActorRole::Human,
+            session_id: None,
+        }
+    }
+
+    pub fn agent(actor: impl Into<String>, session_id: impl Into<String>) -> Self {
+        Self {
+            actor: actor.into(),
+            role: ActorRole::Agent,
+            session_id: Some(session_id.into()),
+        }
+    }
+
+    pub fn system(actor: impl Into<String>) -> Self {
+        Self {
+            actor: actor.into(),
+            role: ActorRole::System,
+            session_id: None,
+        }
+    }
+}
+
+/// Représentation persistée d'une tâche scopée par `project_id` (D011, D013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub profile: RigourProfile,
+    pub state: TaskState,
+    pub previous_state: Option<TaskState>,
+    pub parent_task_id: Option<String>,
+    pub owner_session: Option<String>,
+    pub version: i64,
+    pub domains: Vec<String>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub closed_at: Option<String>,
+}
+
+/// Preuve enregistrée pour une porte de protocole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEvidence {
+    pub id: i64,
+    pub project_id: String,
+    pub task_id: String,
+    pub gate_id: String,
+    pub kind: EvidenceKind,
+    pub status: EvidenceStatus,
+    pub summary: String,
+    pub payload_json: String,
+    pub source: EvidenceSource,
+    pub verified_at: String,
+}
+
+/// Objet typé de la Boîte d'attentes utilisateur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserWait {
+    pub id: String,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub kind: WaitKind,
+    pub blocking: bool,
+    pub prompt: String,
+    pub options_json: Option<String>,
+    pub status: WaitStatus,
+    pub resolved_by_actor: Option<String>,
+    pub resolved_by_role: Option<ActorRole>,
+    pub resolution_note: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+/// Événement immuable du journal d'audit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub id: i64,
+    pub project_id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub action: String,
+    pub actor: String,
+    pub actor_role: String,
+    pub pack_sha256: Option<String>,
+    pub details_json: String,
+    pub created_at: String,
+}
+
+/// État d'évaluation d'une porte pour une transition donnée.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateCheck {
+    pub gate_id: String,
+    pub status: EvidenceStatus,
+    pub required: bool,
+}
+
+/// Résultat d'évaluation des portes avant transition vers `target_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitionReadiness {
+    pub target_state: TaskState,
+    pub ready: bool,
+    pub blocking_wait_ids: Vec<String>,
+    pub gates: Vec<GateCheck>,
+}
+
+// ---------------------------------------------------------------------------
+// Commandes métier (structs compactes respectant clippy::too_many_arguments)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct CreateTaskCmd {
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub profile: RigourProfile,
+    pub domains: Vec<String>,
+    pub parent_task_id: Option<String>,
+    pub git_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub next_action: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimTaskCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub expected_version: i64,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReleaseTaskCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordEvidenceCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub gate_id: String,
+    pub kind: EvidenceKind,
+    pub status: EvidenceStatus,
+    pub summary: String,
+    pub payload_json: String,
+    pub source: EvidenceSource,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenWaitCmd {
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub kind: WaitKind,
+    pub blocking: bool,
+    pub prompt: String,
+    pub options_json: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolveWaitCmd {
+    pub project_id: String,
+    pub wait_id: String,
+    pub resolution_note: String,
+    pub satisfies_gate_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransitionTaskCmd {
+    pub project_id: String,
+    pub task_id: String,
+    pub expected_version: i64,
+    pub target_state: TaskState,
+    pub next_action: Option<String>,
+}

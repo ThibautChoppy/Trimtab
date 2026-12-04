@@ -1,3 +1,5 @@
+pub mod protocol;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -129,6 +131,17 @@ impl Database {
         } else {
             Err(StorageError::Sqlite(rusqlite::Error::InvalidQuery))
         }
+    }
+
+    pub(crate) fn with_conn<T, E>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<StorageError>,
+    {
+        let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        f(&mut conn)
     }
 }
 
