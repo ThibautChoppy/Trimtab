@@ -1,7 +1,11 @@
+pub mod oidc;
+
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use oidc::{OidcError, OidcVerifier, VerifiedOidcIdentity};
 
 /// Rôles strictement séparés pour le contrôle d'accès OIDC / API / MCP (D010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

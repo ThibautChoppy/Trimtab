@@ -1,10 +1,10 @@
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde_json::{json, Value};
 
 use crate::advisor::AdvisorError;
-use crate::api::auth::ApiErrorResponse;
+use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
 
 pub fn map_advisor_error(err: AdvisorError) -> ApiErrorResponse {
@@ -30,7 +30,9 @@ pub fn map_advisor_error(err: AdvisorError) -> ApiErrorResponse {
 pub async fn triage_inbox(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .advisor
         .triage_inbox(&project_id)
@@ -42,7 +44,9 @@ pub async fn triage_inbox(
 pub async fn check_contradictions(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .advisor
         .check_contradictions(&project_id, &task_id)
@@ -54,7 +58,9 @@ pub async fn check_contradictions(
 pub async fn devils_advocate_review(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .advisor
         .devils_advocate_review(&project_id, &task_id)
@@ -66,7 +72,9 @@ pub async fn devils_advocate_review(
 pub async fn resume_brief(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .advisor
         .resume_brief(&project_id, &task_id)

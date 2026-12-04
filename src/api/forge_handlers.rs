@@ -142,7 +142,7 @@ pub async fn trigger_manual_sync(
     Path((project_id, repo_id)): Path<(String, String)>,
     Json(body): Json<ManualSyncBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let enqueued = state
         .forge
         .enqueue_manual_sync(

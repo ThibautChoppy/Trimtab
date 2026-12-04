@@ -55,7 +55,7 @@ pub async fn index_vault(
     Path(project_id): Path<String>,
     Json(body): Json<IndexVaultBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .memory
         .index_vault(&actor, &project_id, &body.vault_dir)
@@ -70,7 +70,7 @@ pub async fn sync_code_vectors(
     Path(project_id): Path<String>,
     Json(body): Json<SyncCodeBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .memory
         .sync_code_vectors(&actor, &project_id, &body.repo_id)

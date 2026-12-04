@@ -22,6 +22,7 @@ use crate::domain::ProtocolEngine;
 use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
 use crate::pack::PackRegistry;
+use crate::security::OidcVerifier;
 use crate::storage::Database;
 use crate::ui::index_html;
 
@@ -36,6 +37,7 @@ pub struct AppState {
     pub memory: MemoryEngine,
     pub forge: ForgeEngine,
     pub advisor: AdvisorEngine,
+    pub oidc: OidcVerifier,
 }
 
 impl AppState {
@@ -62,6 +64,8 @@ impl AppState {
         )
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let advisor = AdvisorEngine::new(Arc::clone(&packs), engine.clone(), memory.clone());
+        let oidc = OidcVerifier::new(config.oidc.clone())
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         Ok(Self {
             config,
             db,
@@ -71,6 +75,7 @@ impl AppState {
             memory,
             forge,
             advisor,
+            oidc,
         })
     }
 }

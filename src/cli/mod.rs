@@ -65,6 +65,15 @@ pub struct Cli {
     #[arg(long, env = "TRIMTAB_OIDC_AUDIENCE")]
     pub oidc_audience: Option<String>,
 
+    #[arg(long, env = "TRIMTAB_OIDC_ROLE_CLAIM", default_value = "roles")]
+    pub oidc_role_claim: String,
+
+    #[arg(long, env = "TRIMTAB_OIDC_HUMAN_ROLE", default_value = "human")]
+    pub oidc_human_role: String,
+
+    #[arg(long, env = "TRIMTAB_OIDC_AGENT_ROLE", default_value = "agent")]
+    pub oidc_agent_role: String,
+
     #[arg(long, env = "TRIMTAB_ACTOR", default_value = "cli-user")]
     pub actor: String,
 
@@ -179,7 +188,9 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             issuer_url: cli.oidc_issuer,
             jwks_url: cli.oidc_jwks_url,
             audience: cli.oidc_audience,
-            ..OidcConfig::default()
+            role_claim: cli.oidc_role_claim,
+            human_role_value: cli.oidc_human_role,
+            agent_role_value: cli.oidc_agent_role,
         },
     };
 

@@ -78,7 +78,7 @@ pub async fn reindex_repo(
     Path(project_id): Path<String>,
     Json(body): Json<ReindexBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .codegraph
         .reindex_remote(

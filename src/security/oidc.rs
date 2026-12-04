@@ -1,0 +1,434 @@
+//! Validation cryptographique OIDC / JWKS native (compatible Zitadel, Keycloak et tout IdP OIDC, D010).
+//! Conçu pour matériel contraint (D015) : cache JWKS borné en mémoire avec TTL et rotation sécurisée des clés.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use jsonwebtoken::jwk::{Jwk, JwkSet};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use thiserror::Error;
+use tokio::sync::RwLock;
+
+use crate::security::{ActorRole, OidcConfig};
+
+const DEFAULT_JWKS_TTL: Duration = Duration::from_secs(300);
+const DEFAULT_REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const JWT_LEEWAY_SECS: u64 = 30;
+
+/// Identité vérifiée cryptographiquement à partir d'un jeton JWT OIDC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedOidcIdentity {
+    pub actor: String,
+    pub role: ActorRole,
+    pub session_id: Option<String>,
+    pub subject: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum OidcError {
+    #[error("OIDC désactivé dans la configuration")]
+    Disabled,
+    #[error("en-tête Authorization Bearer manquant ou malformé")]
+    MissingBearerToken,
+    #[error("en-tête JWT invalide : {0}")]
+    InvalidHeader(String),
+    #[error("algorithme JWT non autorisé (seuls les algorithmes asymétriques JWKS sont acceptés)")]
+    UnsupportedAlgorithm,
+    #[error("configuration OIDC incomplète : {0}")]
+    InvalidConfig(String),
+    #[error("impossible de joindre le fournisseur OIDC : {0}")]
+    Http(String),
+    #[error("réponse de découverte OIDC ou JWKS invalide : {0}")]
+    InvalidJwks(String),
+    #[error("clé de signature JWKS introuvable pour le jeton")]
+    KeyNotFound,
+    #[error("jeton OIDC invalide ou expiré")]
+    InvalidToken,
+}
+
+#[derive(Debug, Default)]
+struct JwksCacheState {
+    resolved_jwks_url: Option<String>,
+    jwks: Option<JwkSet>,
+    fetched_at: Option<Instant>,
+    last_refresh_attempt: Option<Instant>,
+}
+
+/// Vérificateur JWT/JWKS partagé entre les handlers HTTP et MCP.
+#[derive(Debug, Clone)]
+pub struct OidcVerifier {
+    config: Arc<OidcConfig>,
+    http: Client,
+    cache: Arc<RwLock<JwksCacheState>>,
+    ttl: Duration,
+    refresh_cooldown: Duration,
+}
+
+impl OidcVerifier {
+    pub fn new(config: OidcConfig) -> Result<Self, OidcError> {
+        let http = Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            .build()
+            .map_err(|e| OidcError::Http(e.to_string()))?;
+        Ok(Self {
+            config: Arc::new(config),
+            http,
+            cache: Arc::new(RwLock::new(JwksCacheState::default())),
+            ttl: DEFAULT_JWKS_TTL,
+            refresh_cooldown: DEFAULT_REFRESH_COOLDOWN,
+        })
+    }
+
+    /// Ajuste le cooldown de rafraîchissement (utile pour les tests de rotation de clés).
+    pub fn with_refresh_cooldown(mut self, cooldown: Duration) -> Self {
+        self.refresh_cooldown = cooldown;
+        self
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    pub fn config(&self) -> &OidcConfig {
+        &self.config
+    }
+
+    /// Valide cryptographiquement un jeton Bearer JWT via le JWKS du fournisseur OIDC.
+    pub async fn verify_bearer_token(
+        &self,
+        token: &str,
+    ) -> Result<VerifiedOidcIdentity, OidcError> {
+        if !self.config.enabled {
+            return Err(OidcError::Disabled);
+        }
+
+        let header = decode_header(token).map_err(|e| OidcError::InvalidHeader(e.to_string()))?;
+        if !is_allowed_asymmetric_alg(header.alg) {
+            return Err(OidcError::UnsupportedAlgorithm);
+        }
+
+        let jwk = self.resolve_jwk(header.kid.as_deref()).await?;
+        let decoding_key =
+            DecodingKey::from_jwk(&jwk).map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
+
+        let mut validation = Validation::new(header.alg);
+        validation.validate_exp = true;
+        validation.validate_nbf = true;
+        validation.leeway = JWT_LEEWAY_SECS;
+
+        if let Some(issuer) = self
+            .config
+            .issuer_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validation.set_issuer(&[issuer]);
+        }
+        if let Some(audience) = self
+            .config
+            .audience
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            validation.set_audience(&[audience]);
+        } else {
+            validation.validate_aud = false;
+        }
+
+        let token_data = decode::<Map<String, Value>>(token, &decoding_key, &validation)
+            .map_err(|_| OidcError::InvalidToken)?;
+
+        Ok(build_identity(&token_data.claims, &self.config))
+    }
+
+    async fn resolve_jwk(&self, kid: Option<&str>) -> Result<Jwk, OidcError> {
+        // 1. Lecture rapide depuis le cache si encore frais.
+        {
+            let guard = self.cache.read().await;
+            if let (Some(jwks), Some(fetched_at)) = (&guard.jwks, guard.fetched_at) {
+                if fetched_at.elapsed() < self.ttl {
+                    if let Some(jwk) = find_matching_jwk(jwks, kid) {
+                        return Ok(jwk);
+                    }
+                }
+            }
+        }
+
+        // 2. Rafraîchissement réseau protégé par cooldown anti-flood sur `kid` forgé.
+        let refreshed = self.refresh_jwks_if_allowed().await?;
+        find_matching_jwk(&refreshed, kid).ok_or(OidcError::KeyNotFound)
+    }
+
+    async fn refresh_jwks_if_allowed(&self) -> Result<JwkSet, OidcError> {
+        let mut guard = self.cache.write().await;
+
+        let cache_fresh = guard.fetched_at.is_some_and(|ts| ts.elapsed() < self.ttl);
+        let in_cooldown = guard
+            .last_refresh_attempt
+            .is_some_and(|ts| ts.elapsed() < self.refresh_cooldown);
+
+        if cache_fresh && in_cooldown {
+            if let Some(jwks) = &guard.jwks {
+                return Ok(jwks.clone());
+            }
+        }
+
+        guard.last_refresh_attempt = Some(Instant::now());
+
+        let jwks_url = match &guard.resolved_jwks_url {
+            Some(url) => url.clone(),
+            None => {
+                let url = self.discover_jwks_url().await?;
+                guard.resolved_jwks_url = Some(url.clone());
+                url
+            }
+        };
+
+        let resp = self
+            .http
+            .get(&jwks_url)
+            .send()
+            .await
+            .map_err(|e| OidcError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(OidcError::Http(format!(
+                "statut HTTP {} lors de la récupération JWKS",
+                resp.status().as_u16()
+            )));
+        }
+
+        let jwks: JwkSet = resp
+            .json()
+            .await
+            .map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
+        guard.jwks = Some(jwks.clone());
+        guard.fetched_at = Some(Instant::now());
+        Ok(jwks)
+    }
+
+    async fn discover_jwks_url(&self) -> Result<String, OidcError> {
+        if let Some(explicit) = self
+            .config
+            .jwks_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(explicit.to_string());
+        }
+
+        let issuer = self
+            .config
+            .issuer_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                OidcError::InvalidConfig(
+                    "TRIMTAB_OIDC_ISSUER ou TRIMTAB_OIDC_JWKS_URL requis".to_string(),
+                )
+            })?;
+
+        let discovery_url = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        let resp = self
+            .http
+            .get(&discovery_url)
+            .send()
+            .await
+            .map_err(|e| OidcError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(OidcError::Http(format!(
+                "statut HTTP {} sur openid-configuration",
+                resp.status().as_u16()
+            )));
+        }
+        let doc: OidcDiscoveryDoc = resp
+            .json()
+            .await
+            .map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
+        let trimmed = doc.jwks_uri.trim();
+        if trimmed.is_empty() {
+            return Err(OidcError::InvalidJwks(
+                "champ jwks_uri vide dans openid-configuration".to_string(),
+            ));
+        }
+        Ok(trimmed.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OidcDiscoveryDoc {
+    jwks_uri: String,
+}
+
+fn is_allowed_asymmetric_alg(alg: Algorithm) -> bool {
+    matches!(
+        alg,
+        Algorithm::RS256
+            | Algorithm::RS384
+            | Algorithm::RS512
+            | Algorithm::PS256
+            | Algorithm::PS384
+            | Algorithm::PS512
+            | Algorithm::ES256
+            | Algorithm::ES384
+            | Algorithm::EdDSA
+    )
+}
+
+fn find_matching_jwk(jwks: &JwkSet, kid: Option<&str>) -> Option<Jwk> {
+    if let Some(expected_kid) = kid {
+        return jwks
+            .keys
+            .iter()
+            .find(|k| k.common.key_id.as_deref() == Some(expected_kid))
+            .cloned();
+    }
+    if jwks.keys.len() == 1 {
+        return jwks.keys.first().cloned();
+    }
+    None
+}
+
+fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedOidcIdentity {
+    let role = extract_role_from_claims(claims, config);
+    let subject = claim_non_empty_str(claims, "sub");
+    let actor = claim_non_empty_str(claims, "preferred_username")
+        .or_else(|| claim_non_empty_str(claims, "email"))
+        .or_else(|| subject.clone())
+        .unwrap_or_else(|| "oidc-user".to_string());
+    let session_id = claim_non_empty_str(claims, "sid");
+
+    VerifiedOidcIdentity {
+        actor,
+        role,
+        session_id,
+        subject,
+    }
+}
+
+fn claim_non_empty_str(claims: &Map<String, Value>, key: &str) -> Option<String> {
+    claims
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Extrait le rôle (`human` vs `agent`) avec moindre privilège strict (D010).
+/// Prend en charge les tableaux JSON (`["human"]`), les chaînes (`"human"`),
+/// les chemins imbriqués (`realm_access.roles`) et le format objet Zitadel
+/// (`{"human": {"org_id": "domain"}}`).
+pub fn extract_role_from_claims(claims: &Map<String, Value>, config: &OidcConfig) -> ActorRole {
+    let claim_value = lookup_claim_value(claims, &config.role_claim);
+    let Some(val) = claim_value else {
+        return ActorRole::Agent;
+    };
+
+    let has_human = value_contains_role(val, &config.human_role_value);
+    let has_agent = value_contains_role(val, &config.agent_role_value);
+
+    // Moindre privilège : le rôle `human` n'est accordé que si explicitement présent
+    // et non accompagné du rôle `agent`.
+    if has_human && !has_agent {
+        ActorRole::Human
+    } else {
+        ActorRole::Agent
+    }
+}
+
+fn lookup_claim_value<'a>(claims: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+    // Recherche directe d'abord (ex. `urn:zitadel:iam:org:project:roles` contenant des `:`).
+    if let Some(direct) = claims.get(path) {
+        return Some(direct);
+    }
+
+    // Repli sur chemin séparé par des points (ex. `realm_access.roles`).
+    let mut parts = path.split('.');
+    let first = parts.next()?;
+    let mut current = claims.get(first)?;
+    for segment in parts {
+        current = current.as_object()?.get(segment)?;
+    }
+    Some(current)
+}
+
+fn value_contains_role(value: &Value, expected: &str) -> bool {
+    match value {
+        Value::String(s) => s.trim().eq_ignore_ascii_case(expected),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|s| s.trim().eq_ignore_ascii_case(expected)),
+        Value::Object(map) => map.keys().any(|k| k.trim().eq_ignore_ascii_case(expected)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::security::{ActorRole, OidcConfig};
+
+    use super::extract_role_from_claims;
+
+    #[test]
+    fn extracts_roles_for_zitadel_object_array_and_nested_claims() {
+        let zitadel_cfg = OidcConfig {
+            role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
+            ..OidcConfig::default()
+        };
+        let human_claims = json!({
+            "urn:zitadel:iam:org:project:roles": {
+                "human": { "12345": "trimtab.local" }
+            }
+        });
+        assert_eq!(
+            extract_role_from_claims(human_claims.as_object().expect("obj"), &zitadel_cfg),
+            ActorRole::Human
+        );
+
+        let dual_claims = json!({
+            "urn:zitadel:iam:org:project:roles": {
+                "human": {},
+                "agent": {}
+            }
+        });
+        assert_eq!(
+            extract_role_from_claims(dual_claims.as_object().expect("obj"), &zitadel_cfg),
+            ActorRole::Agent
+        );
+
+        let keycloak_cfg = OidcConfig {
+            role_claim: "realm_access.roles".to_string(),
+            ..OidcConfig::default()
+        };
+        let kc_claims = json!({
+            "realm_access": { "roles": ["human", "viewer"] }
+        });
+        assert_eq!(
+            extract_role_from_claims(kc_claims.as_object().expect("obj"), &keycloak_cfg),
+            ActorRole::Human
+        );
+
+        let empty_claims = json!({});
+        assert_eq!(
+            extract_role_from_claims(
+                empty_claims.as_object().expect("obj"),
+                &OidcConfig::default()
+            ),
+            ActorRole::Agent
+        );
+    }
+}

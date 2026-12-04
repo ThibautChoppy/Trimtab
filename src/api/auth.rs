@@ -3,22 +3,23 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use crate::domain::ActorContext;
-use crate::security::{ActorRole, OidcConfig};
+use crate::security::{ActorRole, OidcError, OidcVerifier};
 
 pub type ApiErrorResponse = (StatusCode, Json<Value>);
 
-/// Extrait l'identité et le rôle (`human` vs `agent`) de la requête HTTP (D010).
-/// Par principe de moindre privilège, toute requête locale sans rôle explicite vaut `agent`.
-pub fn extract_actor(
+/// Extrait et vérifie l'identité et le rôle (`human` vs `agent`) de la requête HTTP/MCP (D010).
+/// - Lorsque OIDC est actif : valide cryptographiquement le jeton Bearer JWT via JWKS.
+/// - Lorsque OIDC est inactif (mode local) : moindre privilège strict (`agent` par défaut).
+pub async fn extract_actor(
     headers: &HeaderMap,
-    oidc: &OidcConfig,
+    verifier: &OidcVerifier,
 ) -> Result<ActorContext, ApiErrorResponse> {
-    if oidc.enabled {
+    if verifier.is_enabled() {
         let auth = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if !auth.starts_with("Bearer ") || auth.len() <= 7 {
+        let Some(token) = auth.strip_prefix("Bearer ").map(str::trim) else {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -26,15 +27,34 @@ pub fn extract_actor(
                     "message": "jeton Bearer OIDC requis lorsque TRIMTAB_OIDC_ISSUER est actif"
                 })),
             ));
+        };
+        if token.is_empty() {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "unauthorized",
+                    "message": "jeton Bearer OIDC vide"
+                })),
+            ));
         }
-        // Fail-closed tant que la validation cryptographique JWKS complète n'est pas configurée.
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": "oidc_jwks_unverified",
-                "message": "validation cryptographique JWKS requise avant d'accepter un jeton OIDC"
-            })),
-        ));
+
+        let verified = verifier
+            .verify_bearer_token(token)
+            .await
+            .map_err(oidc_error_to_response)?;
+
+        let header_session = headers
+            .get("x-trimtab-session")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        return Ok(ActorContext {
+            actor: verified.actor,
+            role: verified.role,
+            session_id: verified.session_id.or(header_session),
+        });
     }
 
     let actor = headers
@@ -64,4 +84,22 @@ pub fn extract_actor(
         role,
         session_id,
     })
+}
+
+fn oidc_error_to_response(err: OidcError) -> ApiErrorResponse {
+    let (status, code) = match err {
+        OidcError::Http(_) | OidcError::InvalidJwks(_) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "oidc_provider_unavailable")
+        }
+        OidcError::UnsupportedAlgorithm => (StatusCode::UNAUTHORIZED, "oidc_unsupported_algorithm"),
+        OidcError::KeyNotFound => (StatusCode::UNAUTHORIZED, "oidc_key_not_found"),
+        _ => (StatusCode::UNAUTHORIZED, "oidc_invalid_token"),
+    };
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": err.to_string()
+        })),
+    )
 }

@@ -234,7 +234,7 @@ pub async fn create_task(
     Path(project_id): Path<String>,
     Json(body): Json<CreateTaskBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .create_task(
@@ -301,7 +301,7 @@ pub async fn claim_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<ClaimBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .claim_task(
@@ -323,7 +323,7 @@ pub async fn release_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<ReleaseBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .release_task(
@@ -344,7 +344,7 @@ pub async fn amend_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<AmendBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .amend_task(
@@ -371,7 +371,7 @@ pub async fn push_urgent_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<PushUrgentBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let (suspended_parent, urgent_task) = state
         .engine
         .push_urgent_task(
@@ -405,7 +405,7 @@ pub async fn transition_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<TransitionBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .transition_task(
@@ -428,7 +428,7 @@ pub async fn record_evidence(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<EvidenceBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let ev = state
         .engine
         .record_evidence(
@@ -466,7 +466,7 @@ pub async fn open_wait(
     Path(project_id): Path<String>,
     Json(body): Json<OpenWaitBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let wait = state
         .engine
         .open_wait(
@@ -490,7 +490,7 @@ pub async fn resolve_wait(
     Path((project_id, wait_id)): Path<(String, String)>,
     Json(body): Json<ResolveWaitBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let wait = state
         .engine
         .resolve_wait(
@@ -524,7 +524,7 @@ pub async fn capture_inbox(
     Path(project_id): Path<String>,
     Json(body): Json<CaptureInboxBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let item = state
         .engine
         .capture_inbox(
@@ -546,7 +546,7 @@ pub async fn promote_inbox(
     Path((project_id, item_id)): Path<(String, String)>,
     Json(body): Json<PromoteInboxBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let (item, task) = state
         .engine
         .promote_inbox(
@@ -567,7 +567,7 @@ pub async fn dismiss_inbox(
     headers: HeaderMap,
     Path((project_id, item_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let item = state
         .engine
         .dismiss_inbox(&actor, &project_id, &item_id)

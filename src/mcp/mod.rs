@@ -27,7 +27,7 @@ pub async fn handle_mcp_http(
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.config.oidc)?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let id = req.id.unwrap_or(Value::Null);
 
     let response = match req.method.as_str() {
