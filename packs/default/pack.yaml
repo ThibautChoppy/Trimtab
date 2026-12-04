@@ -1,0 +1,10 @@
+version: 1
+id: default-v1
+project_id: default
+name: "Pack générique Trimtab"
+description: "Pack déclaratif minimal sans référence métier en dur (socle de référence multi-projets)."
+files:
+  protocols: protocols.yaml
+  rules: rules.yaml
+  inference: inference.example.yaml
+  repos: repos.example.yaml

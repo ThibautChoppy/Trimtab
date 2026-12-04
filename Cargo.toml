@@ -1,0 +1,58 @@
+[package]
+name = "trimtab"
+version = "0.1.0"
+edition = "2021"
+description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[features]
+default = []
+# D006 & D014 : support optionnel d'un moteur d'embeddings ONNX embarqué (hors image par défaut).
+onnx-embed = []
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+rusqlite = { version = "0.33", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+# D015 : norme Rust stricte vérifiée mécaniquement à chaque compilation.
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+clone_on_ref_ptr = "deny"
+redundant_clone = "deny"
+needless_collect = "deny"
+large_futures = "deny"
+
+# D015 : profil release optimisé pour matériel contraint (taille, mémoire et vitesse).
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

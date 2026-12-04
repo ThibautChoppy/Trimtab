@@ -1,0 +1,33 @@
+version: 1
+# Catalogue déclaratif multi-providers Git (D005, D008, D012, D013, D014).
+# Accès 100 % éphémère : aucun bind-mount local (fetch -> travail -> clean, D012).
+# Secrets : chaque *_env accepte aussi <VAR>_FILE (Docker secrets / OpenBao, D010).
+# Providers prioritaires V1 : forgejo, github, generic_git ;
+# extensions prévues : gitea, codeberg, gitlab, bitbucket, azure_devops, gogs.
+repositories: []
+# Exemple :
+# repositories:
+#   - id: exemple-service
+#     source:
+#       provider: forgejo
+#       base_url: "https://git.local.example"
+#       clone_url: "https://git.local.example/org/exemple-service.git"
+#       repo: "org/exemple-service"
+#       webhook_secret_env: "TRIMTAB_WEBHOOK_SECRET_EXEMPLE"
+#       token_env: "TRIMTAB_FORGEJO_TOKEN"
+#     mirrors:
+#       - id: github-backup
+#         provider: github
+#         clone_url: "https://github.com/org/exemple-service.git"
+#         repo: "org/exemple-service"
+#         token_env: "TRIMTAB_GITHUB_TOKEN"
+#         triggers: [ci_green, release_published]
+#         branches: ["main"]
+#         tags: ["v*"]
+#         sync_releases: true
+#         on_diverged: block_with_user_wait   # D013 : aucun force-push automatique
+#         retry_max_attempts: 5
+#     codegraph:
+#       enabled: true
+#       # Préfixé automatiquement par project_id dans Qdrant (ex. trimtab_default_code, D011)
+#       exclude_globs: ["target/**", "node_modules/**", "dist/**"]

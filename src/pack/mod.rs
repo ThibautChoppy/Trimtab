@@ -1,0 +1,242 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum PackError {
+    #[error("répertoire de packs introuvable : {0}")]
+    MissingDirectory(PathBuf),
+    #[error("manifeste pack.yaml introuvable dans : {0}")]
+    MissingManifest(PathBuf),
+    #[error("aucun pack valide trouvé dans : {0}")]
+    NoPacksFound(PathBuf),
+    #[error("identifiant de projet dupliqué : {0}")]
+    DuplicateProjectId(String),
+    #[error("erreur de lecture du pack : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("erreur YAML dans {path} : {source}")]
+    Yaml {
+        path: PathBuf,
+        source: serde_yaml_ng::Error,
+    },
+    #[error("manifeste invalide : {0}")]
+    InvalidManifest(String),
+}
+
+/// Manifeste d'un pack déclaratif scopé par projet (D011).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackManifest {
+    pub version: u32,
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub files: PackFiles,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackFiles {
+    #[serde(default)]
+    pub protocols: Option<String>,
+    #[serde(default)]
+    pub rules: Option<String>,
+    #[serde(default)]
+    pub inference: Option<String>,
+    #[serde(default)]
+    pub repos: Option<String>,
+}
+
+/// Pack d'un projet chargé en mémoire avec empreinte SHA-256 et préfixe Qdrant isolé (D011).
+#[derive(Debug, Clone, Serialize)]
+pub struct LoadedPack {
+    pub project_id: String,
+    pub qdrant_prefix: String,
+    pub manifest: PackManifest,
+    pub sha256: String,
+    pub yaml_files: Vec<String>,
+}
+
+/// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
+#[derive(Debug, Clone, Serialize)]
+pub struct PackRegistry {
+    pub projects: BTreeMap<String, LoadedPack>,
+}
+
+/// Calcule le préfixe de collections Qdrant isolé par projet (D011).
+pub fn qdrant_prefix_for_project(project_id: &str) -> String {
+    let sanitized: String = project_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("trimtab_{sanitized}")
+}
+
+/// Construit le nom d'alias Qdrant scopé par projet (ex. `trimtab_default_code`).
+pub fn qdrant_collection_alias(project_id: &str, kind: &str) -> String {
+    format!("{}_{}", qdrant_prefix_for_project(project_id), kind)
+}
+
+impl LoadedPack {
+    pub fn load_from_dir(dir: &Path) -> Result<Self, PackError> {
+        if !dir.is_dir() {
+            return Err(PackError::MissingDirectory(dir.to_path_buf()));
+        }
+
+        let manifest_path = dir.join("pack.yaml");
+        if !manifest_path.is_file() {
+            return Err(PackError::MissingManifest(dir.to_path_buf()));
+        }
+
+        let raw_manifest = std::fs::read_to_string(&manifest_path)?;
+        let manifest: PackManifest =
+            serde_yaml_ng::from_str(&raw_manifest).map_err(|source| PackError::Yaml {
+                path: manifest_path.clone(),
+                source,
+            })?;
+
+        if manifest.version != 1 {
+            return Err(PackError::InvalidManifest(format!(
+                "version non supportée : {} (attendu : 1)",
+                manifest.version
+            )));
+        }
+        if manifest.id.trim().is_empty() {
+            return Err(PackError::InvalidManifest(
+                "le champ 'id' ne peut pas être vide".to_string(),
+            ));
+        }
+
+        let fallback_project = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&manifest.id)
+            .to_string();
+        let project_id = manifest
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_project);
+        let qdrant_prefix = qdrant_prefix_for_project(&project_id);
+
+        let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "yaml" | "yml") {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let bytes = std::fs::read(&path)?;
+                    // Validation syntaxique minimale de chaque YAML présent dans le pack.
+                    let _: serde_yaml_ng::Value =
+                        serde_yaml_ng::from_slice(&bytes).map_err(|source| PackError::Yaml {
+                            path: path.clone(),
+                            source,
+                        })?;
+                    yaml_entries.push((name, bytes));
+                }
+            }
+        }
+        yaml_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut hasher = Sha256::new();
+        let mut yaml_files = Vec::with_capacity(yaml_entries.len());
+        for (name, bytes) in &yaml_entries {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(bytes);
+            hasher.update(b"\0");
+            yaml_files.push(name.clone());
+        }
+
+        Ok(Self {
+            project_id,
+            qdrant_prefix,
+            manifest,
+            sha256: hex::encode(hasher.finalize()),
+            yaml_files,
+        })
+    }
+}
+
+impl PackRegistry {
+    /// Charge soit un pack unique (`dir/pack.yaml`), soit un répertoire multi-projets
+    /// contenant des sous-dossiers `<projet>/pack.yaml` (D011).
+    pub fn load_from_path(root: &Path) -> Result<Self, PackError> {
+        if !root.is_dir() {
+            return Err(PackError::MissingDirectory(root.to_path_buf()));
+        }
+
+        let mut projects = BTreeMap::new();
+        if root.join("pack.yaml").is_file() {
+            let pack = LoadedPack::load_from_dir(root)?;
+            projects.insert(pack.project_id.clone(), pack);
+            return Ok(Self { projects });
+        }
+
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() && path.join("pack.yaml").is_file() {
+                subdirs.push(path);
+            }
+        }
+        subdirs.sort();
+
+        for subdir in subdirs {
+            let pack = LoadedPack::load_from_dir(&subdir)?;
+            if projects.contains_key(&pack.project_id) {
+                return Err(PackError::DuplicateProjectId(pack.project_id));
+            }
+            projects.insert(pack.project_id.clone(), pack);
+        }
+
+        if projects.is_empty() {
+            return Err(PackError::NoPacksFound(root.to_path_buf()));
+        }
+
+        Ok(Self { projects })
+    }
+
+    pub fn get(&self, project_id: &str) -> Option<&LoadedPack> {
+        self.projects.get(project_id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.projects.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.projects.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{qdrant_collection_alias, qdrant_prefix_for_project};
+
+    #[test]
+    fn builds_isolated_qdrant_prefixes() {
+        assert_eq!(
+            qdrant_prefix_for_project("Mon-Projet"),
+            "trimtab_mon_projet"
+        );
+        assert_eq!(
+            qdrant_collection_alias("Mon-Projet", "code"),
+            "trimtab_mon_projet_code"
+        );
+    }
+}

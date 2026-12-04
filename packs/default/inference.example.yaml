@@ -1,0 +1,38 @@
+version: 1
+# Profils d'inférence découplés et modifiables (D006).
+# Protocoles supportés :
+#   openai_compat, openai_responses, ollama, anthropic, gemini,
+#   azure_openai, cohere, huggingface, onnx_embedded, off
+inference:
+  code_embeddings:
+    preset: off
+    protocol: off
+    # Exemple local LM Studio / Ollama / TEI ou cloud (OpenAI, Voyage, Gemini, Cohere) :
+    # preset: lmstudio
+    # protocol: openai_compat
+    # base_url: "http://host.docker.internal:1234/v1"
+    # model: "nomic-embed-code"
+    # dimensions: 768
+    # api_key_env: null
+    # Exemple moteur ONNX embarqué (feature Cargo onnx-embed) :
+    # protocol: onnx_embedded
+    # model: "BAAI/bge-small-en-v1.5"
+    # model_dir: "/models/onnx"
+
+  docs_embeddings:
+    # Par défaut, reprend code_embeddings si non défini explicitement.
+    inherit: code_embeddings
+
+  code_summarizer:
+    preset: off
+    protocol: off
+
+  advisor:
+    preset: off
+    protocol: off
+    # Exemple cloud Anthropic / Gemini / OpenAI ou local Ollama / LM Studio :
+    # preset: ollama
+    # protocol: ollama
+    # base_url: "http://host.docker.internal:11434"
+    # model: "qwen2.5-coder:14b"
+    # api_key_env: null

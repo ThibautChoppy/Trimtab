@@ -1,0 +1,73 @@
+services:
+  trimtab:
+    build:
+      context: .
+      target: runtime
+      args:
+        CARGO_FEATURES: "${TRIMTAB_CARGO_FEATURES:-}"
+    container_name: trimtab
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TRIMTAB_PORT:-7420}:7420"
+    environment:
+      TRIMTAB_BIND: "0.0.0.0:7420"
+      TRIMTAB_DB_PATH: "/data/trimtab.db"
+      TRIMTAB_PACKS_DIR: "/config/packs"
+      TRIMTAB_WORK_DIR: "/tmp/trimtab-work"
+      TRIMTAB_QDRANT_URL: "${TRIMTAB_QDRANT_URL:-http://qdrant:6334}"
+      TRIMTAB_LLM_MODE: "${TRIMTAB_LLM_MODE:-off}"
+      TRIMTAB_OIDC_ISSUER: "${TRIMTAB_OIDC_ISSUER:-}"
+      TRIMTAB_OIDC_JWKS_URL: "${TRIMTAB_OIDC_JWKS_URL:-}"
+      TRIMTAB_OIDC_AUDIENCE: "${TRIMTAB_OIDC_AUDIENCE:-}"
+      RUST_LOG: "${RUST_LOG:-trimtab=info}"
+    volumes:
+      - trimtab_data:/data
+      - trimtab_models:/models
+      - "${TRIMTAB_PACKS_DIR:-./packs}:/config/packs:ro"
+    # D012 : espace éphémère en mémoire/temporaire pour fetch -> travail -> clean (zéro bind-mount dépôt).
+    tmpfs:
+      - /tmp/trimtab-work:uid=10001,gid=10001
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    container_name: trimtab-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Service 100 % Docker Desktop pour fmt, clippy et tests sans Rust local (D009).
+  trimtab-dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      target: dev
+    working_dir: /app
+    environment:
+      CARGO_TARGET_DIR: "/cargo-target"
+      RUST_LOG: "trimtab=debug"
+    volumes:
+      - ".:/app"
+      - cargo_registry:/usr/local/cargo/registry
+      - cargo_git:/usr/local/cargo/git
+      - cargo_target:/cargo-target
+
+volumes:
+  trimtab_data:
+  trimtab_models:
+  qdrant_storage:
+  cargo_registry:
+  cargo_git:
+  cargo_target:
