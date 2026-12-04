@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 
+use crate::forge::adapters_ext::{
+    AzureDevopsAdapter, BitbucketAdapter, GiteaLikeAdapter, GitlabAdapter,
+};
 use crate::forge::{CanonicalForgeEventKind, ForgeError, GitProviderKind};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -45,14 +48,25 @@ pub trait ForgeAdapter: Send + Sync {
     ) -> Result<NormalizedForgeEvent, ForgeError>;
 }
 
-/// Résout l'adaptateur actif pour un provider (vague 1 : Forgejo, GitHub, Generic Git — D014).
+/// Résout l'adaptateur actif pour chacun des 9 providers Git supportés (D008, Lot 4a + 4b).
 pub fn adapter_for(provider: GitProviderKind) -> Result<Box<dyn ForgeAdapter>, ForgeError> {
     match provider {
         GitProviderKind::Forgejo => Ok(Box::new(ForgejoAdapter)),
+        GitProviderKind::Gitea => Ok(Box::new(GiteaLikeAdapter::new(GitProviderKind::Gitea))),
+        GitProviderKind::Codeberg => Ok(Box::new(GiteaLikeAdapter::new(GitProviderKind::Codeberg))),
+        GitProviderKind::Gogs => Ok(Box::new(GiteaLikeAdapter::new(GitProviderKind::Gogs))),
+        GitProviderKind::Gitlab => Ok(Box::new(GitlabAdapter)),
         GitProviderKind::Github => Ok(Box::new(GithubAdapter)),
+        GitProviderKind::Bitbucket => Ok(Box::new(BitbucketAdapter)),
+        GitProviderKind::AzureDevops => Ok(Box::new(AzureDevopsAdapter)),
         GitProviderKind::GenericGit => Ok(Box::new(GenericGitAdapter)),
-        other => Err(ForgeError::UnsupportedProvider(other)),
     }
+}
+
+/// Compare un jeton secret en temps constant via HMAC sur une constante fixe.
+pub(crate) fn constant_time_token_eq(expected: &str, provided: &str) -> Result<(), ForgeError> {
+    let expected_sig = compute_hmac_sha256_hex(expected, b"trimtab-webhook-token")?;
+    verify_hmac_sha256(provided, b"trimtab-webhook-token", &expected_sig)
 }
 
 /// Vérifie une signature HMAC-SHA256 hex (avec ou sans préfixe `sha256=`) en temps constant.
@@ -197,12 +211,7 @@ impl ForgeAdapter for GenericGitAdapter {
             return verify_hmac_sha256(secret, raw_body, sig);
         }
         if let Some(token) = header_str(headers, "x-trimtab-webhook-secret") {
-            // Comparaison en temps constant via HMAC de même clé sur une constante.
-            let expected = compute_hmac_sha256_hex(secret, b"trimtab-webhook-token")?;
-            let provided = compute_hmac_sha256_hex(token, b"trimtab-webhook-token")?;
-            if expected == provided {
-                return Ok(());
-            }
+            return constant_time_token_eq(secret, token);
         }
         Err(ForgeError::InvalidWebhookSignature)
     }
@@ -234,8 +243,8 @@ impl ForgeAdapter for GenericGitAdapter {
     }
 }
 
-/// Normalise les payloads JSON compatibles Forgejo / GitHub.
-fn parse_git_forge_json(
+/// Normalise les payloads JSON compatibles Forgejo / Gitea / Codeberg / Gogs / GitHub.
+pub(crate) fn parse_git_forge_json(
     provider: GitProviderKind,
     event_name: &str,
     delivery_id: Option<String>,
@@ -360,7 +369,7 @@ fn parse_git_forge_json(
     }
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
+pub(crate) fn header_str<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers
         .get(key)
         .and_then(|v| v.to_str().ok())
@@ -368,7 +377,7 @@ fn header_str<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 

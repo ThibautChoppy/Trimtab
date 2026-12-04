@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod adapters_ext;
 pub mod replicator;
 pub mod transport;
 

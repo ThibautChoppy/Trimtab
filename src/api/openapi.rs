@@ -90,7 +90,7 @@ pub fn openapi_document() -> Value {
                 "get": { "summary": "Recherche hybride Qdrant (vault + code) et voisinage tests SQLite (?q=&limit=)" }
             },
             "/v1/projects/{project_id}/webhooks/{provider}": {
-                "post": { "summary": "Ingère un webhook signé (forgejo, github, generic_git), enfile la réplication et alimente Piliers 1 & 2" }
+                "post": { "summary": "Ingère un webhook signé (forgejo, gitea, codeberg, gitlab, github, bitbucket, azure_devops, gogs, generic_git), enfile la réplication et alimente Piliers 1 & 2" }
             },
             "/v1/projects/{project_id}/repos/status": {
                 "get": { "summary": "Supervision de l'état de synchronisation et des jobs de réplication d'un projet" }
