@@ -1,3 +1,4 @@
+pub mod advisor_handlers;
 pub mod auth;
 pub mod forge_handlers;
 pub mod graph_handlers;
@@ -14,6 +15,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::advisor::AdvisorEngine;
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
@@ -23,7 +25,7 @@ use crate::pack::PackRegistry;
 use crate::storage::Database;
 use crate::ui::index_html;
 
-/// État partagé de l'application HTTP (API, Graphe, Mémoire Qdrant, Forge, MCP et Micro-UI).
+/// État partagé de l'application HTTP (4 piliers + MCP + Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
@@ -33,6 +35,7 @@ pub struct AppState {
     pub codegraph: CodeGraphEngine,
     pub memory: MemoryEngine,
     pub forge: ForgeEngine,
+    pub advisor: AdvisorEngine,
 }
 
 impl AppState {
@@ -58,6 +61,7 @@ impl AppState {
             config.work_dir.clone(),
         )
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+        let advisor = AdvisorEngine::new(Arc::clone(&packs), engine.clone(), memory.clone());
         Ok(Self {
             config,
             db,
@@ -66,6 +70,7 @@ impl AppState {
             codegraph,
             memory,
             forge,
+            advisor,
         })
     }
 }
@@ -206,6 +211,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/repos/process-jobs",
             post(forge_handlers::process_jobs),
+        )
+        .route(
+            "/v1/projects/{project_id}/advisor/triage-inbox",
+            post(advisor_handlers::triage_inbox),
+        )
+        .route(
+            "/v1/projects/{project_id}/advisor/tasks/{task_id}/contradictions",
+            post(advisor_handlers::check_contradictions),
+        )
+        .route(
+            "/v1/projects/{project_id}/advisor/tasks/{task_id}/review",
+            post(advisor_handlers::devils_advocate_review),
+        )
+        .route(
+            "/v1/projects/{project_id}/advisor/tasks/{task_id}/resume-brief",
+            post(advisor_handlers::resume_brief),
         )
         .with_state(state)
 }

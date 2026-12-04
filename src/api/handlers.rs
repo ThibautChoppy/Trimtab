@@ -42,6 +42,12 @@ pub fn map_domain_error(err: DomainError) -> ApiErrorResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct TaskContextQuery {
+    #[serde(default)]
+    pub include_advisor: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ListTasksQuery {
     pub state: Option<TaskState>,
     #[serde(default = "default_limit")]
@@ -263,12 +269,29 @@ pub async fn get_task(
 pub async fn get_task_context(
     State(state): State<AppState>,
     Path((project_id, task_id)): Path<(String, String)>,
+    Query(q): Query<TaskContextQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let mut packet = state
         .engine
         .build_task_context(&project_id, &task_id)
         .map_err(map_domain_error)?;
     state.memory.enrich_task_context(&mut packet).await;
+    if q.include_advisor {
+        let report = if packet.task.state == TaskState::Suspendue
+            || packet.task.state == TaskState::EnAttenteUtilisateur
+        {
+            state.advisor.resume_brief(&project_id, &task_id).await.ok()
+        } else {
+            state
+                .advisor
+                .devils_advocate_review(&project_id, &task_id)
+                .await
+                .ok()
+        };
+        if let Some(rep) = report {
+            packet.advisor = serde_json::to_value(rep).ok();
+        }
+    }
     Ok(Json(json!(packet)))
 }
 

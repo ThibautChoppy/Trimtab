@@ -1,106 +1,263 @@
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-/// Génère le contrat OpenAPI 3.1 compact des endpoints V1 (zéro dépendance lourde, D015).
+/// Génère le contrat OpenAPI 3.1 compact des endpoints V1 (zéro macro récursive lourde, D015).
 pub fn openapi_document() -> Value {
+    let mut paths = Map::new();
+
+    add_ops(
+        &mut paths,
+        "/healthz",
+        &[("get", "État de santé SQLite WAL et projets chargés")],
+    );
+    add_ops(
+        &mut paths,
+        "/openapi.json",
+        &[("get", "Spécification OpenAPI 3.1")],
+    );
+    add_ops(
+        &mut paths,
+        "/mcp",
+        &[("post", "Endpoint MCP JSON-RPC 2.0 (Streamable HTTP)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects",
+        &[("get", "Liste des projets chargés depuis les packs YAML")],
+    );
+
+    // Pilier 1 : Noyau Protocole
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks",
+        &[
+            (
+                "get",
+                "Liste bornée des tâches d'un projet (?state=&limit=)",
+            ),
+            ("post", "Crée une tâche dans l'état initial triage"),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}",
+        &[("get", "Détail d'une tâche")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/context",
+        &[("get", "Paquet JSON Just-In-Time (?include_advisor=true)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/claim",
+        &[(
+            "post",
+            "Revendique une tâche (owner_session + verrou optimiste)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/release",
+        &[("post", "Libère owner_session sur une tâche")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/amend",
+        &[("post", "Amende une tâche active")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/urgent",
+        &[(
+            "post",
+            "Push urgence : suspend la tâche parent et crée une tâche urgente",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/transition",
+        &[(
+            "post",
+            "Transition d'état avec vérification des portes et Pop auto si clos",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/tasks/{task_id}/evidences",
+        &[("post", "Enregistre une preuve de porte")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/waits",
+        &[
+            ("get", "Liste les attentes utilisateur ouvertes"),
+            ("post", "Ouvre une attente utilisateur typée"),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/waits/{wait_id}/resolve",
+        &[(
+            "post",
+            "Résout une attente utilisateur (rôle human obligatoire si blocking=true)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/inbox",
+        &[
+            ("get", "Liste les éléments de l'Inbox"),
+            ("post", "Capture une demande annexe dans l'Inbox"),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/inbox/{item_id}/promote",
+        &[("post", "Promeut un élément Inbox en tâche")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/inbox/{item_id}/dismiss",
+        &[("post", "Écarte un élément Inbox")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/audit",
+        &[(
+            "get",
+            "Consulte le journal d'audit immuable (?entity_id=&limit=)",
+        )],
+    );
+
+    // Pilier 2 : Graphe de code & Mémoire Qdrant
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/reindex",
+        &[(
+            "post",
+            "Indexe incrémentalement un dépôt Git via clone éphémère",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/search",
+        &[("get", "Recherche bornée de symboles (?q=&repo_id=&limit=)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/symbol",
+        &[("get", "Résout un symbole exact (?name=&repo_id=)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/callers",
+        &[("get", "Liste les appelants et tests d'un symbole")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/callees",
+        &[("get", "Liste les cibles appelées par un symbole")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/impact",
+        &[("get", "Analyse d'impact bornée (?target=&depth=&limit=)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/memory/index-vault",
+        &[(
+            "post",
+            "Indexe le vault Obsidian dans Qdrant (hors archives) avec alias atomique",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/memory/sync-code",
+        &[(
+            "post",
+            "Synchronise les vecteurs des symboles code vers Qdrant",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/memory/search",
+        &[(
+            "get",
+            "Recherche hybride Qdrant + graphe SQLite (?q=&limit=)",
+        )],
+    );
+
+    // Pilier 4 : Dépôts & Réplication événementielle
+    add_ops(&mut paths, "/v1/projects/{project_id}/webhooks/{provider}", &[("post", "Webhook signé (9 providers Git : forgejo, gitea, codeberg, gitlab, github, bitbucket, azure_devops, gogs, generic_git)")]);
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/repos/status",
+        &[(
+            "get",
+            "Supervision de l'état de synchronisation et des jobs",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/repos/{repo_id}/sync",
+        &[("post", "Déclenche une réplication éphémère ciblée")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/repos/process-jobs",
+        &[(
+            "post",
+            "Exécute les jobs de réplication en attente ou en retry",
+        )],
+    );
+
+    // Pilier 3 : Conseiller cognitif (lecture seule)
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/advisor/triage-inbox",
+        &[(
+            "post",
+            "Conseiller lecture seule : triage et dédoublonnage Inbox",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/advisor/tasks/{task_id}/contradictions",
+        &[(
+            "post",
+            "Conseiller lecture seule : contradictions potentielles avec le vault",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/advisor/tasks/{task_id}/review",
+        &[(
+            "post",
+            "Conseiller lecture seule : revue avocat du diable avant clôture",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/advisor/tasks/{task_id}/resume-brief",
+        &[("post", "Conseiller lecture seule : synthèse de reprise")],
+    );
+
     json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Trimtab API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Contrat HTTP JSON unique du moteur multi-projets Trimtab (Protocole, Boîte d'attentes, Inbox, Paquet Just-In-Time, MCP)."
+            "description": "Contrat HTTP JSON unique du moteur multi-projets Trimtab (4 piliers + MCP)."
         },
-        "paths": {
-            "/healthz": { "get": { "summary": "État de santé SQLite WAL et projets chargés" } },
-            "/openapi.json": { "get": { "summary": "Spécification OpenAPI 3.1" } },
-            "/mcp": { "post": { "summary": "Endpoint MCP JSON-RPC 2.0 (Streamable HTTP)" } },
-            "/v1/projects": { "get": { "summary": "Liste des projets chargés depuis les packs YAML" } },
-            "/v1/projects/{project_id}/tasks": {
-                "get": { "summary": "Liste bornée des tâches d'un projet (?state=&limit=)" },
-                "post": { "summary": "Crée une tâche dans l'état initial triage" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}": {
-                "get": { "summary": "Détail d'une tâche" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/context": {
-                "get": { "summary": "Paquet JSON Just-In-Time (règles actives, portes suivantes, attentes bloquantes)" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/claim": {
-                "post": { "summary": "Revendique une tâche (owner_session + verrou optimiste)" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/release": {
-                "post": { "summary": "Libère owner_session sur une tâche" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/amend": {
-                "post": { "summary": "Amende une tâche active" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/urgent": {
-                "post": { "summary": "Push urgence : suspend la tâche parent et crée une tâche urgente liée" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/transition": {
-                "post": { "summary": "Fait évoluer l'état d'une tâche avec vérification des portes et Pop auto si clos" }
-            },
-            "/v1/projects/{project_id}/tasks/{task_id}/evidences": {
-                "post": { "summary": "Enregistre une preuve de porte" }
-            },
-            "/v1/projects/{project_id}/waits": {
-                "get": { "summary": "Liste les attentes utilisateur ouvertes" },
-                "post": { "summary": "Ouvre une attente utilisateur typée" }
-            },
-            "/v1/projects/{project_id}/waits/{wait_id}/resolve": {
-                "post": { "summary": "Résout une attente utilisateur (rôle human obligatoire si blocking=true)" }
-            },
-            "/v1/projects/{project_id}/inbox": {
-                "get": { "summary": "Liste les éléments de l'Inbox" },
-                "post": { "summary": "Capture une demande annexe dans l'Inbox" }
-            },
-            "/v1/projects/{project_id}/inbox/{item_id}/promote": {
-                "post": { "summary": "Promeut un élément Inbox en tâche" }
-            },
-            "/v1/projects/{project_id}/inbox/{item_id}/dismiss": {
-                "post": { "summary": "Écarte un élément Inbox" }
-            },
-            "/v1/projects/{project_id}/audit": {
-                "get": { "summary": "Consulte le journal d'audit immuable (?entity_id=&limit=)" }
-            },
-            "/v1/projects/{project_id}/graph/reindex": {
-                "post": { "summary": "Indexe incrémentalement un dépôt Git via clone éphémère (tree-sitter + SQLite WAL)" }
-            },
-            "/v1/projects/{project_id}/graph/search": {
-                "get": { "summary": "Recherche bornée de symboles dans le graphe de code (?q=&repo_id=&limit=)" }
-            },
-            "/v1/projects/{project_id}/graph/symbol": {
-                "get": { "summary": "Résout un symbole exact (?name=&repo_id=)" }
-            },
-            "/v1/projects/{project_id}/graph/callers": {
-                "get": { "summary": "Liste les appelants et tests d'un symbole (?symbol=&limit=)" }
-            },
-            "/v1/projects/{project_id}/graph/callees": {
-                "get": { "summary": "Liste les cibles appelées par un symbole (?symbol=&limit=)" }
-            },
-            "/v1/projects/{project_id}/graph/impact": {
-                "get": { "summary": "Analyse d'impact bornée (symboles dépendants et tests à relancer, ?target=&depth=&limit=)" }
-            },
-            "/v1/projects/{project_id}/memory/index-vault": {
-                "post": { "summary": "Indexe le vault Obsidian dans Qdrant (hors 90-Archives et 99-Pieces-jointes) avec bascule atomique par alias" }
-            },
-            "/v1/projects/{project_id}/memory/sync-code": {
-                "post": { "summary": "Synchronise les vecteurs des symboles code SQLite vers Qdrant avec bascule atomique par alias" }
-            },
-            "/v1/projects/{project_id}/memory/search": {
-                "get": { "summary": "Recherche hybride Qdrant (vault + code) et voisinage tests SQLite (?q=&limit=)" }
-            },
-            "/v1/projects/{project_id}/webhooks/{provider}": {
-                "post": { "summary": "Ingère un webhook signé (forgejo, gitea, codeberg, gitlab, github, bitbucket, azure_devops, gogs, generic_git), enfile la réplication et alimente Piliers 1 & 2" }
-            },
-            "/v1/projects/{project_id}/repos/status": {
-                "get": { "summary": "Supervision de l'état de synchronisation et des jobs de réplication d'un projet" }
-            },
-            "/v1/projects/{project_id}/repos/{repo_id}/sync": {
-                "post": { "summary": "Déclenche une réplication ciblée éphémère vers les miroirs d'un dépôt" }
-            },
-            "/v1/projects/{project_id}/repos/process-jobs": {
-                "post": { "summary": "Exécute les jobs de réplication en attente ou en retry" }
-            }
-        }
+        "paths": Value::Object(paths)
     })
+}
+
+fn add_ops(paths: &mut Map<String, Value>, path: &str, ops: &[(&str, &str)]) {
+    let mut item = Map::new();
+    for (method, summary) in ops {
+        item.insert((*method).to_string(), json!({ "summary": summary }));
+    }
+    paths.insert(path.to_string(), Value::Object(item));
 }

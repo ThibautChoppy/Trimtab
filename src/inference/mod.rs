@@ -1,8 +1,10 @@
+pub mod chat;
 pub mod embeddings;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use chat::{ChatClient, ChatProvider, ChatRequest, ChatResponse, ChatUsage};
 pub use embeddings::{EmbeddingClient, EmbeddingProvider};
 
 /// Rôles d'inférence découplés et configurables indépendamment (D006).

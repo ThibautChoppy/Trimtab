@@ -1,6 +1,6 @@
 # Trimtab
 
-Moteur multi-projets de protocole déterministe, gestionnaire de graphe de code (SQLite WAL + Qdrant) et synchronisateur de dépôts multi-forges, conçu pour un workflow **100 % Docker Desktop** sans bind-mount de dépôts locaux.
+Moteur multi-projets de protocole déterministe, gestionnaire de graphe de code (SQLite WAL + Qdrant), synchronisateur de dépôts multi-forges (9 providers) et conseiller cognitif optionnel en lecture seule — conçu pour un workflow **100 % Docker Desktop** sans bind-mount de dépôts locaux.
 
 > Licence privée — Tous droits réservés (Thibaut CHOPPY). Voir [LICENSE](LICENSE).
 
@@ -27,24 +27,31 @@ Le micro-wrapper `trimtab.cmd` exécute `trimtab` directement dans le conteneur 
 .\trimtab.cmd status --json
 .\trimtab.cmd validate-pack --json
 
-# Cycle de vie tâches & paquet JSON Just-In-Time
+# Pilier 1 : Tâches, Paquet JSON Just-In-Time, Attentes (human) et Inbox
 .\trimtab.cmd task create --project default --title "Exemple" --profile standard --json
-.\trimtab.cmd task list --project default --json
 .\trimtab.cmd task context --project default default-T-0001 --json
 .\trimtab.cmd task urgent --project default default-T-0001 --version 1 --title "Urgence" --json
-
-# Boîte d'attentes utilisateur (résolution humaine explicite) et Inbox
-.\trimtab.cmd wait list --project default --json
 .\trimtab.cmd wait resolve --project default default-W-0001 --as-human --note "OK" --json
 .\trimtab.cmd inbox add --project default --title "Idée annexe" --json
 
-# Générer un fichier bootstrap AGENTS.md / CLAUDE.md
+# Pilier 2 : Graphe de code (tree-sitter + clone éphémère) & Mémoire Qdrant
+.\trimtab.cmd graph reindex --project default --repo core --url https://git.local/org/core.git --json
+.\trimtab.cmd graph impact --project default calculate_score --depth 2 --json
+.\trimtab.cmd memory search --project default "décision architecture" --json
+
+# Pilier 3 : Conseiller cognitif optionnel (lecture seule, advisory_only: true)
+.\trimtab.cmd advisor triage-inbox --project default --json
+.\trimtab.cmd advisor review --project default default-T-0001 --json
+
+# Pilier 4 : Dépôts & Réplication événementielle (9 providers Git)
+.\trimtab.cmd repo status --project default --json
+.\trimtab.cmd repo sync --project default --repo core --ref-name refs/heads/main --json
+
+# Générateur bootstrap minimaliste AGENTS.md / CLAUDE.md
 .\trimtab.cmd bootstrap --project default --target agents
 ```
 
 ## Développement, qualité et tests (100 % Docker)
-
-Le service `trimtab-dev` (profil `dev`) conserve les caches Cargo en volumes (`cargo_registry`, `cargo_target`) :
 
 ```powershell
 docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"

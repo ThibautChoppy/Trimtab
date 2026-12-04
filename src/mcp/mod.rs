@@ -249,6 +249,33 @@ async fn execute_tool(
                 .map_err(|e| e.to_string())?;
             Ok(json!(res))
         }
+        "advisor_review" => {
+            let project_id = req_str(args, "project_id")?;
+            let mode = opt_str(args, "mode").unwrap_or("review");
+            let report = match mode {
+                "triage_inbox" => state.advisor.triage_inbox(project_id).await,
+                "contradictions" => {
+                    let task_id = req_str(args, "task_id")?;
+                    state
+                        .advisor
+                        .check_contradictions(project_id, task_id)
+                        .await
+                }
+                "resume_brief" => {
+                    let task_id = req_str(args, "task_id")?;
+                    state.advisor.resume_brief(project_id, task_id).await
+                }
+                _ => {
+                    let task_id = req_str(args, "task_id")?;
+                    state
+                        .advisor
+                        .devils_advocate_review(project_id, task_id)
+                        .await
+                }
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
 }
@@ -701,6 +728,19 @@ fn tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "query": { "type": "string" },
                     "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "advisor_review",
+            "description": "Sollicite le conseiller cognitif en lecture seule (advisory_only: true, aucun droit de bypass).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["review", "resume_brief", "contradictions", "triage_inbox"] }
                 }
             }
         }
