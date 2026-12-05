@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
 
-ARG RUST_VERSION=1-bookworm
+# Image Rust épinglée (version + digest multi-arch reproductible — D009/D015).
+ARG RUST_IMAGE=rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 # D014 : feature `onnx-embed` désactivée par défaut pour conserver une image minimale.
 ARG CARGO_FEATURES=""
 
-FROM rust:${RUST_VERSION} AS dev
+FROM ${RUST_IMAGE} AS dev
 WORKDIR /app
 RUN rustup component add clippy rustfmt
 ENV CARGO_TERM_COLOR=always
@@ -24,7 +25,7 @@ RUN if [ -n "${CARGO_FEATURES}" ]; then \
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git \
+    && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --home-dir /home/trimtab --uid 10001 trimtab
 
@@ -32,8 +33,8 @@ WORKDIR /app
 COPY --from=builder /app/target/release/trimtab /usr/local/bin/trimtab
 COPY packs /config/packs
 
-RUN mkdir -p /data /models /tmp/trimtab-work \
-    && chown -R trimtab:trimtab /data /models /config /tmp/trimtab-work
+RUN mkdir -p /data /models /vault /run/secrets /tmp/trimtab-work \
+    && chown -R trimtab:trimtab /data /models /config /vault /tmp/trimtab-work
 
 USER trimtab
 EXPOSE 7420
@@ -43,7 +44,9 @@ ENV TRIMTAB_BIND="0.0.0.0:7420" \
     TRIMTAB_PACKS_DIR="/config/packs" \
     TRIMTAB_WORK_DIR="/tmp/trimtab-work" \
     TRIMTAB_QDRANT_URL="http://qdrant:6333" \
-    TRIMTAB_LLM_MODE="off"
+    TRIMTAB_LLM_MODE="off" \
+    TRIMTAB_REPLICATION_POLL_SECS="30" \
+    TRIMTAB_VAULT_ROOT="/vault"
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -fsS http://127.0.0.1:7420/healthz >/dev/null || exit 1

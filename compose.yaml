@@ -1,44 +1,59 @@
+x-trimtab-common: &trimtab-common
+  build:
+    context: .
+    target: runtime
+    args:
+      CARGO_FEATURES: "${TRIMTAB_CARGO_FEATURES:-}"
+  restart: unless-stopped
+  ports:
+    - "127.0.0.1:${TRIMTAB_PORT:-7420}:7420"
+  environment:
+    TRIMTAB_BIND: "0.0.0.0:7420"
+    TRIMTAB_DB_PATH: "/data/trimtab.db"
+    TRIMTAB_PACKS_DIR: "/config/packs"
+    TRIMTAB_WORK_DIR: "/tmp/trimtab-work"
+    TRIMTAB_QDRANT_URL: "${TRIMTAB_QDRANT_URL:-http://qdrant:6333}"
+    TRIMTAB_LLM_MODE: "${TRIMTAB_LLM_MODE:-off}"
+    TRIMTAB_REPLICATION_POLL_SECS: "${TRIMTAB_REPLICATION_POLL_SECS:-30}"
+    TRIMTAB_VAULT_ROOT: "${TRIMTAB_VAULT_ROOT:-/vault}"
+    TRIMTAB_OIDC_ISSUER: "${TRIMTAB_OIDC_ISSUER:-}"
+    TRIMTAB_OIDC_JWKS_URL: "${TRIMTAB_OIDC_JWKS_URL:-}"
+    TRIMTAB_OIDC_CLIENT_ID: "${TRIMTAB_OIDC_CLIENT_ID:-}"
+    TRIMTAB_OIDC_AUDIENCE: "${TRIMTAB_OIDC_AUDIENCE:-}"
+    TRIMTAB_OIDC_SCOPES: "${TRIMTAB_OIDC_SCOPES:-openid profile email}"
+    TRIMTAB_OIDC_ROLE_CLAIM: "${TRIMTAB_OIDC_ROLE_CLAIM:-roles}"
+    TRIMTAB_OIDC_HUMAN_ROLE: "${TRIMTAB_OIDC_HUMAN_ROLE:-human}"
+    TRIMTAB_OIDC_AGENT_ROLE: "${TRIMTAB_OIDC_AGENT_ROLE:-agent}"
+    RUST_LOG: "${RUST_LOG:-trimtab=info}"
+  volumes:
+    - trimtab_data:/data
+    - trimtab_models:/models
+    - "${TRIMTAB_PACKS_DIR:-./packs}:/config/packs:ro"
+    # Montages optionnels en lecture seule : renseignez TRIMTAB_SECRETS_DIR et/ou TRIMTAB_VAULT_DIR dans .env.
+    - "${TRIMTAB_SECRETS_DIR:-trimtab_secrets}:/run/secrets:ro"
+    - "${TRIMTAB_VAULT_DIR:-trimtab_vault}:/vault:ro"
+  # D012 : espace éphémère en mémoire/temporaire pour fetch -> travail -> clean (zéro bind-mount dépôt).
+  tmpfs:
+    - /tmp/trimtab-work:uid=10001,gid=10001
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
 services:
+  # Mode par défaut : Trimtab + Qdrant embarqué (aucun container_name figé -> isolable via `docker compose -p`).
   trimtab:
-    build:
-      context: .
-      target: runtime
-      args:
-        CARGO_FEATURES: "${TRIMTAB_CARGO_FEATURES:-}"
-    container_name: trimtab
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${TRIMTAB_PORT:-7420}:7420"
-    environment:
-      TRIMTAB_BIND: "0.0.0.0:7420"
-      TRIMTAB_DB_PATH: "/data/trimtab.db"
-      TRIMTAB_PACKS_DIR: "/config/packs"
-      TRIMTAB_WORK_DIR: "/tmp/trimtab-work"
-      TRIMTAB_QDRANT_URL: "${TRIMTAB_QDRANT_URL:-http://qdrant:6333}"
-      TRIMTAB_LLM_MODE: "${TRIMTAB_LLM_MODE:-off}"
-      TRIMTAB_OIDC_ISSUER: "${TRIMTAB_OIDC_ISSUER:-}"
-      TRIMTAB_OIDC_JWKS_URL: "${TRIMTAB_OIDC_JWKS_URL:-}"
-      TRIMTAB_OIDC_AUDIENCE: "${TRIMTAB_OIDC_AUDIENCE:-}"
-      TRIMTAB_OIDC_ROLE_CLAIM: "${TRIMTAB_OIDC_ROLE_CLAIM:-roles}"
-      TRIMTAB_OIDC_HUMAN_ROLE: "${TRIMTAB_OIDC_HUMAN_ROLE:-human}"
-      TRIMTAB_OIDC_AGENT_ROLE: "${TRIMTAB_OIDC_AGENT_ROLE:-agent}"
-      RUST_LOG: "${RUST_LOG:-trimtab=info}"
-    volumes:
-      - trimtab_data:/data
-      - trimtab_models:/models
-      - "${TRIMTAB_PACKS_DIR:-./packs}:/config/packs:ro"
-    # D012 : espace éphémère en mémoire/temporaire pour fetch -> travail -> clean (zéro bind-mount dépôt).
-    tmpfs:
-      - /tmp/trimtab-work:uid=10001,gid=10001
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    <<: *trimtab-common
     depends_on:
       qdrant:
         condition: service_healthy
 
+  # Profil Qdrant externe : démarre uniquement Trimtab raccordé à un Qdrant déjà déployé (sans 2e conteneur Qdrant).
+  # Usage : TRIMTAB_QDRANT_URL=http://mon-qdrant:6333 docker compose --profile external-qdrant up -d trimtab-external-qdrant
+  trimtab-external-qdrant:
+    <<: *trimtab-common
+    profiles: ["external-qdrant"]
+
   qdrant:
     image: qdrant/qdrant:v1.13.6
-    container_name: trimtab-qdrant
     restart: unless-stopped
     ports:
       - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
@@ -70,6 +85,8 @@ services:
 volumes:
   trimtab_data:
   trimtab_models:
+  trimtab_secrets:
+  trimtab_vault:
   qdrant_storage:
   cargo_registry:
   cargo_git:

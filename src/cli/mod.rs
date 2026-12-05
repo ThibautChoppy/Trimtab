@@ -1,8 +1,10 @@
 pub mod advisor;
 pub mod bootstrap;
+pub mod doctor;
 pub mod forge;
 pub mod graph;
 pub mod handlers;
+pub mod init;
 pub mod memory;
 
 use std::net::SocketAddr;
@@ -17,12 +19,14 @@ use tracing::info;
 use crate::advisor::AdvisorEngine;
 use crate::api::{router, AppState};
 use crate::cli::advisor::{handle_advisor_cmd, AdvisorSubcommand};
+use crate::cli::doctor::{handle_doctor_cmd, DoctorArgs};
 use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
 use crate::cli::handlers::{
     handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd,
     reject_cli_human_bypass_if_oidc, InboxSubcommand, TaskSubcommand, WaitSubcommand,
 };
+use crate::cli::init::{handle_init_cmd, InitArgs};
 use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
@@ -159,6 +163,10 @@ pub enum Command {
         #[arg(long)]
         write_dir: Option<PathBuf>,
     },
+    /// Initialise `.env`, un pack projet `packs/<projet>/` et un guide Zitadel/OpenBao prêt à copier.
+    Init(InitArgs),
+    /// Exécute un auto-diagnostic complet (SQLite WAL, packs, Qdrant, inférence, OIDC/JWKS, secrets, Git/SSH).
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -225,6 +233,8 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             target,
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
+        Command::Init(args) => handle_init_cmd(args),
+        Command::Doctor(args) => handle_doctor_cmd(&config, args).await,
         Command::Task { sub } => {
             if let TaskSubcommand::Evidence { as_human: true, .. } = &sub {
                 reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;
