@@ -10,6 +10,10 @@ use reqwest::Client;
 use rusqlite::{params, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{interval, MissedTickBehavior};
+use tracing::{debug, info, warn};
 
 use crate::codegraph::{CodeGraphEngine, ReindexRequest};
 use crate::domain::{
@@ -234,8 +238,22 @@ impl ForgeEngine {
             };
 
             self.mark_job_running(project_id, job.id, &repo.id)?;
-            let outcome =
-                replicate_ref_ephemeral(&self.work_dir, project_id, repo, mirror, &job.ref_name)?;
+            let work_dir = self.work_dir.clone();
+            let proj_owned = project_id.to_string();
+            let repo_owned = repo.clone();
+            let mirror_owned = mirror.clone();
+            let ref_owned = job.ref_name.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                replicate_ref_ephemeral(
+                    &work_dir,
+                    &proj_owned,
+                    &repo_owned,
+                    &mirror_owned,
+                    &ref_owned,
+                )
+            })
+            .await
+            .map_err(|e| ForgeError::Io(std::io::Error::other(e.to_string())))??;
             report.processed += 1;
 
             match outcome {
@@ -301,6 +319,57 @@ impl ForgeEngine {
         }
 
         Ok(report)
+    }
+
+    /// Liste de manière ultra-légère les projets disposant d'au moins un job de réplication échu (D015).
+    pub fn projects_with_due_jobs(&self, limit: usize) -> Result<Vec<String>, ForgeError> {
+        let cap = clamp_limit(limit);
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT DISTINCT project_id
+                     FROM replication_jobs
+                     WHERE status = 'pending'
+                        OR (
+                            status = 'failed'
+                            AND finished_at IS NULL
+                            AND next_retry_at IS NOT NULL
+                            AND next_retry_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                        )
+                     ORDER BY project_id ASC
+                     LIMIT ?1",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map([cap], |r| r.get::<_, String>(0))
+                .map_err(StorageError::from)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Dépile les jobs de réplication échus pour tous les projets actifs.
+    pub async fn process_all_due_jobs(&self, max_jobs_per_project: usize) -> Vec<JobProcessReport> {
+        let Ok(project_ids) = self.projects_with_due_jobs(50) else {
+            return Vec::new();
+        };
+        let mut reports = Vec::with_capacity(project_ids.len());
+        for project_id in project_ids {
+            match self
+                .process_pending_jobs(&project_id, max_jobs_per_project)
+                .await
+            {
+                Ok(rep) if rep.processed > 0 => reports.push(rep),
+                Ok(_) => {}
+                Err(err) => {
+                    warn!(project_id = %project_id, error = %err, "échec traitement jobs de réplication");
+                }
+            }
+        }
+        reports
     }
 
     pub fn list_sync_states(
@@ -570,7 +639,15 @@ impl ForgeEngine {
                             dedupe_key, status, attempts, next_retry_at, last_error, created_at, finished_at
                      FROM replication_jobs
                      WHERE project_id = ?1
-                       AND (status = 'pending' OR (status = 'failed' AND (next_retry_at IS NULL OR next_retry_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))))
+                       AND (
+                           status = 'pending'
+                           OR (
+                               status = 'failed'
+                               AND finished_at IS NULL
+                               AND next_retry_at IS NOT NULL
+                               AND next_retry_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                           )
+                       )
                      ORDER BY id ASC
                      LIMIT ?2",
                 )
@@ -734,10 +811,13 @@ impl ForgeEngine {
         let next_attempt = job.attempts + 1;
         let max_att_i64 = i64::from(max_attempts.max(1));
         let backoff_secs = 30i64.saturating_mul(1i64 << next_attempt.clamp(0, 6));
-        let retry_expr = if next_attempt < max_att_i64 {
-            format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+{backoff_secs} seconds')")
+        let (retry_expr, finished_expr) = if next_attempt < max_att_i64 {
+            (
+                format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+{backoff_secs} seconds')"),
+                "NULL",
+            )
         } else {
-            "NULL".to_string()
+            ("NULL".to_string(), "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
         };
 
         self.db.with_conn(|conn| {
@@ -746,7 +826,7 @@ impl ForgeEngine {
                 .map_err(StorageError::from)?;
             let sql = format!(
                 "UPDATE replication_jobs
-                 SET status = 'failed', last_error = ?1, next_retry_at = {retry_expr}
+                 SET status = 'failed', last_error = ?1, next_retry_at = {retry_expr}, finished_at = {finished_expr}
                  WHERE id = ?2"
             );
             tx.execute(&sql, params![err_msg, job.id])
@@ -789,6 +869,46 @@ impl ForgeEngine {
             .get(project_id)
             .ok_or_else(|| ForgeError::ProjectNotFound(project_id.to_string()))
     }
+}
+
+/// Lance un worker Tokio léger dépilant périodiquement les jobs `pending` et retries échus
+/// (`TRIMTAB_REPLICATION_POLL_SECS`, arrêt propre sur signal shutdown — D015).
+pub fn spawn_replication_worker(
+    forge: ForgeEngine,
+    poll_interval: Duration,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = interval(poll_interval.max(Duration::from_millis(50)));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        info!(
+            poll_secs = poll_interval.as_secs(),
+            "worker de réplication démarré"
+        );
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let reports = forge.process_all_due_jobs(10).await;
+                    for rep in reports {
+                        debug!(
+                            project_id = %rep.project_id,
+                            processed = rep.processed,
+                            succeeded = rep.succeeded,
+                            blocked_diverged = rep.blocked_diverged,
+                            failed = rep.failed,
+                            "tick worker réplication traité"
+                        );
+                    }
+                }
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        info!("arrêt propre du worker de réplication");
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 struct SyncStateUpsert<'a> {

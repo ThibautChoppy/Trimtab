@@ -511,3 +511,146 @@ async fn metrics_endpoint_exposes_prometheus_004_series() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replication_worker_processes_due_retries_and_shuts_down_cleanly() {
+    use std::process::Command;
+    use std::time::Duration;
+    use trimtab::forge::spawn_replication_worker;
+
+    let tmp = tempdir().expect("tempdir");
+    let src_bare = tmp.path().join("src.git");
+    let src_work = tmp.path().join("src-work");
+    let mir_bare = tmp.path().join("mir.git");
+    std::fs::create_dir_all(&src_bare).expect("mkdir");
+    std::fs::create_dir_all(&src_work).expect("mkdir");
+
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&src_bare, &["init", "--bare"]);
+    run_git(&src_work, &["init", "-b", "main"]);
+    run_git(&src_work, &["config", "user.email", "t@trimtab.local"]);
+    run_git(&src_work, &["config", "user.name", "Trimtab"]);
+    std::fs::write(src_work.join("main.rs"), "fn main() {}\n").expect("write");
+    run_git(&src_work, &["add", "."]);
+    run_git(&src_work, &["commit", "-m", "init"]);
+    run_git(
+        &src_work,
+        &["remote", "add", "origin", &src_bare.to_string_lossy()],
+    );
+    run_git(&src_work, &["push", "origin", "main"]);
+
+    let packs_dir = tmp.path().join("packs");
+    let proj_dir = packs_dir.join("default");
+    std::fs::create_dir_all(&proj_dir).expect("mkdir");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(
+        manifest_dir.join("packs/default/protocols.yaml"),
+        proj_dir.join("protocols.yaml"),
+    )
+    .expect("proto");
+    std::fs::copy(
+        manifest_dir.join("packs/default/rules.yaml"),
+        proj_dir.join("rules.yaml"),
+    )
+    .expect("rules");
+    std::fs::write(
+        proj_dir.join("pack.yaml"),
+        "version: 1\nid: default-v1\nproject_id: default\nname: Demo\nfiles:\n  protocols: protocols.yaml\n  rules: rules.yaml\n  repos: repos.yaml\n",
+    )
+    .expect("pack");
+    std::fs::write(
+        proj_dir.join("repos.yaml"),
+        format!(
+            "version: 1\nrepositories:\n  - id: app\n    source:\n      provider: generic_git\n      clone_url: \"file://{}\"\n      repo: \"org/app\"\n    mirrors:\n      - id: m1\n        provider: generic_git\n        clone_url: \"file://{}\"\n        repo: \"backup/app\"\n        triggers: [push]\n        branches: [\"main\"]\n        retry_max_attempts: 3\n",
+            src_bare.display(),
+            mir_bare.display()
+        ),
+    )
+    .expect("repos");
+
+    let packs = Arc::new(PackRegistry::load_from_path(&packs_dir).expect("load"));
+    let db_path = tmp.path().join("trimtab.db");
+    let db = Database::open(&db_path).expect("db");
+    db.sync_projects(&packs).expect("sync");
+    let config = Arc::new(AppConfig {
+        bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        db_path: db_path.clone(),
+        packs_dir,
+        work_dir: tmp.path().join("work"),
+        qdrant_url: "http://127.0.0.1:1".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: OidcConfig::default(),
+    });
+    let state = AppState::new(config, db, packs).expect("state");
+
+    // 1. Miroir absent -> le premier traitement échoue en erreur transitoire et planifie un retry
+    state
+        .forge
+        .enqueue_manual_sync(
+            &ActorContext::agent("bot", "s1"),
+            "default",
+            "app",
+            "refs/heads/main",
+            "abc",
+        )
+        .expect("enqueue");
+    let first = state
+        .forge
+        .process_pending_jobs("default", 10)
+        .await
+        .expect("process");
+    assert_eq!(first.failed, 1);
+
+    // 2. Le miroir redevient disponible et le retry est rendu échu (`next_retry_at` dans le passé)
+    std::fs::create_dir_all(&mir_bare).expect("mkdir mir");
+    run_git(&mir_bare, &["init", "--bare"]);
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).expect("conn");
+        raw_conn
+            .execute(
+                "UPDATE replication_jobs SET next_retry_at = '2020-01-01T00:00:00.000Z' WHERE project_id = 'default'",
+                [],
+            )
+            .expect("backdate retry");
+    }
+
+    // 3. Le worker Tokio dépile automatiquement le retry et s'arrête proprement au signal shutdown
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let handle = spawn_replication_worker(state.forge.clone(), Duration::from_millis(50), rx);
+
+    let mut synced = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let states = state
+            .forge
+            .list_sync_states("default", 10)
+            .expect("list states");
+        if states.first().is_some_and(|s| s.sync_status == "synced") {
+            synced = true;
+            break;
+        }
+    }
+    assert!(
+        synced,
+        "le worker Tokio doit avoir réessayé et synchronisé le job"
+    );
+
+    let _ = tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("arrêt propre dans les 2s")
+        .expect("join ok");
+}

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use adapters::{adapter_for, compute_hmac_sha256_hex, ForgeAdapter, NormalizedForgeEvent};
-pub use replicator::{ForgeEngine, JobProcessReport, WebhookIngestReport};
+pub use replicator::{
+    spawn_replication_worker, ForgeEngine, JobProcessReport, WebhookIngestReport,
+};
 pub use transport::{apply_git_http_auth, git_http_basic_auth_header, sanitize_git_stderr};
 
 static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);

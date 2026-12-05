@@ -8,6 +8,7 @@ pub mod memory;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -26,7 +27,7 @@ use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
 use crate::domain::{ActorContext, ProtocolEngine};
-use crate::forge::ForgeEngine;
+use crate::forge::{spawn_replication_worker, ForgeEngine};
 use crate::pack::PackRegistry;
 use crate::security::OidcConfig;
 use crate::storage::Database;
@@ -55,6 +56,10 @@ pub struct Cli {
 
     #[arg(long, env = "TRIMTAB_LLM_MODE", default_value = "off")]
     pub llm_mode: String,
+
+    /// Période en secondes du worker Tokio de retries de réplication (0 = désactivé).
+    #[arg(long, env = "TRIMTAB_REPLICATION_POLL_SECS", default_value_t = 30)]
+    pub replication_poll_secs: u64,
 
     #[arg(long, env = "TRIMTAB_OIDC_ISSUER")]
     pub oidc_issuer: Option<String>,
@@ -260,7 +265,7 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let e = init_engines(&config)?;
             handle_advisor_cmd(&e.advisor, sub).await
         }
-        Command::Serve => run_serve(config).await,
+        Command::Serve => run_serve(config, cli.replication_poll_secs).await,
     }
 }
 
@@ -367,30 +372,77 @@ fn run_status(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-async fn run_serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_serve(
+    config: AppConfig,
+    replication_poll_secs: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
     let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
-    let db = Database::open(&config.db_path)?;
+    let db_path = config.db_path.clone();
+    let db = Database::open(&db_path)?;
     db.sync_projects(&packs)?;
     let bind = config.bind;
     let oidc_enabled = config.oidc.enabled;
 
-    let state = AppState::new(Arc::new(config), db, Arc::clone(&packs))?;
+    let state = AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let worker_handle = if replication_poll_secs > 0 {
+        Some(spawn_replication_worker(
+            state.forge.clone(),
+            Duration::from_secs(replication_poll_secs),
+            shutdown_rx,
+        ))
+    } else {
+        None
+    };
+
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(
         bind = %bind,
         projects_count = packs.len(),
         oidc_enabled = oidc_enabled,
+        replication_poll_secs = replication_poll_secs,
         "serveur Trimtab démarré"
     );
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await?;
+
+    if let Some(handle) = worker_handle {
+        let _ = handle.await;
+    }
+    let _ = db.wal_checkpoint_truncate(&db_path);
+    info!("fermeture propre SQLite WAL terminée");
     Ok(())
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("signal d'arrêt reçu, fermeture propre de Trimtab");
+    #[cfg(unix)]
+    {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = ctrl_c => { info!("signal SIGINT (Ctrl+C) reçu, fermeture propre de Trimtab"); }
+            _ = terminate => { info!("signal SIGTERM reçu, fermeture propre de Trimtab"); }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        info!("signal d'arrêt reçu, fermeture propre de Trimtab");
+    }
 }
