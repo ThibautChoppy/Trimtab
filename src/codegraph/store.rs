@@ -15,7 +15,7 @@ use crate::codegraph::{
     ImpactReport, ReindexReport, SymbolKind,
 };
 use crate::domain::ActorContext;
-use crate::forge::EphemeralWorkspace;
+use crate::forge::{apply_git_http_auth, sanitize_git_stderr, EphemeralWorkspace, GitProviderKind};
 use crate::pack::{qdrant_collection_alias, PackStore};
 use crate::security::resolve_secret;
 use crate::storage::protocol::{clamp_limit, insert_audit, AuditEntry};
@@ -82,8 +82,14 @@ impl CodeGraphEngine {
             _ => None,
         };
 
+        let provider = self
+            .packs
+            .get(&req.project_id)
+            .and_then(|p| p.repos.find_by_id(&req.repo_id).map(|r| r.source.provider));
+
         shallow_clone_into(
             &req.clone_url,
+            provider,
             req.branch.as_deref(),
             token.as_deref(),
             ws.path(),
@@ -751,18 +757,13 @@ fn resolve_internal_edge_targets(
 
 fn shallow_clone_into(
     clone_url: &str,
+    provider: Option<GitProviderKind>,
     branch: Option<&str>,
     token: Option<&str>,
     dest: &Path,
 ) -> Result<(), CodeGraphError> {
     let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(tok) = token {
-        if !tok.is_empty() {
-            cmd.arg("-c")
-                .arg(format!("http.extraHeader=AUTHORIZATION: bearer {tok}"));
-        }
-    }
+    apply_git_http_auth(&mut cmd, clone_url, provider, token);
     cmd.arg("clone").arg("--depth").arg("1").arg("--no-tags");
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("--branch").arg(br);
@@ -771,9 +772,8 @@ fn shallow_clone_into(
 
     let output = cmd.output()?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // Ne jamais exposer un éventuel secret dans le message d'erreur (D010/D015).
-        let sanitized = stderr.lines().take(3).collect::<Vec<_>>().join(" | ");
+        // Ne jamais exposer un éventuel secret (brut ou base64) dans le message d'erreur (D010/D015).
+        let sanitized = sanitize_git_stderr(&output.stderr, &[token], 3);
         return Err(CodeGraphError::GitFetch(sanitized));
     }
     Ok(())

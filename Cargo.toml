@@ -13,6 +13,7 @@ onnx-embed = ["dep:tract-onnx"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
 hmac = "0.12"
@@ -40,7 +41,6 @@ tree-sitter-rust = "0.23"
 tree-sitter-typescript = "0.23"
 
 [dev-dependencies]
-base64 = "0.22"
 http-body-util = "0.1"
 ring = "0.17"
 tempfile = "3"
