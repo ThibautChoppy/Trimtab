@@ -5,6 +5,7 @@ pub mod forge_handlers;
 pub mod graph_handlers;
 pub mod handlers;
 pub mod memory_handlers;
+pub mod metrics_handlers;
 pub mod openapi;
 
 use std::sync::Arc;
@@ -127,6 +128,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/callback", get(index_html))
         .route("/auth/config", get(auth_config))
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics_handlers::prometheus_metrics))
         .route("/openapi.json", get(serve_openapi))
         .route("/mcp", post(handle_mcp_http))
         .route("/v1/projects", get(handlers::list_projects))

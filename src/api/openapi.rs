@@ -11,6 +11,14 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/metrics",
+        &[(
+            "get",
+            "Métriques Prometheus / VictoriaMetrics (format texte 0.0.4)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/auth/config",
         &[(
             "get",

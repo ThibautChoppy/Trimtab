@@ -394,3 +394,120 @@ async fn cli_blocks_as_human_direct_sqlite_when_oidc_enabled() {
         .expect("list waits")
         .is_empty());
 }
+
+#[tokio::test]
+async fn metrics_endpoint_exposes_prometheus_004_series() {
+    use trimtab::domain::{CaptureInboxCmd, CreateTaskCmd, OpenWaitCmd, RigourProfile, WaitKind};
+
+    let tmp = tempdir().expect("tempdir");
+    let packs = setup_default_pack(tmp.path());
+    let db_path = tmp.path().join("trimtab.db");
+    let db = Database::open(&db_path).expect("db");
+    db.sync_projects(&packs).expect("sync");
+
+    let config = Arc::new(AppConfig {
+        bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        db_path,
+        packs_dir: tmp.path().join("packs"),
+        work_dir: tmp.path().join("work"),
+        qdrant_url: "http://127.0.0.1:1".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: OidcConfig::default(),
+    });
+    let state = AppState::new(config, db, packs).expect("state");
+    let actor = ActorContext::agent("bot", "s1");
+
+    let _ = state
+        .engine
+        .create_task(
+            &actor,
+            CreateTaskCmd {
+                project_id: "default".to_string(),
+                title: "Tâche métrique".to_string(),
+                description: String::new(),
+                profile: RigourProfile::Leger,
+                domains: vec![],
+                parent_task_id: None,
+                git_branch: None,
+                base_commit: None,
+                next_action: None,
+            },
+        )
+        .expect("task");
+    let _ = state
+        .engine
+        .open_wait(
+            &actor,
+            OpenWaitCmd {
+                project_id: "default".to_string(),
+                task_id: None,
+                kind: WaitKind::Validation,
+                blocking: true,
+                prompt: "Bloquant".to_string(),
+                options_json: None,
+            },
+        )
+        .expect("wait");
+    let _ = state
+        .engine
+        .capture_inbox(
+            &actor,
+            CaptureInboxCmd {
+                project_id: "default".to_string(),
+                title: "Idée".to_string(),
+                body: String::new(),
+                source: "test".to_string(),
+            },
+        )
+        .expect("inbox");
+
+    let app = router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(ct, "text/plain; version=0.0.4; charset=utf-8");
+
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf8");
+
+    for expected in [
+        "trimtab_up 1",
+        "trimtab_tasks_total{project=\"default\",state=\"triage\"} 1",
+        "trimtab_waits_open{project=\"default\",blocking=\"true\"} 1",
+        "trimtab_waits_open{project=\"default\",blocking=\"false\"} 0",
+        "trimtab_inbox_open{project=\"default\"} 1",
+        "trimtab_code_files{project=\"default\"} 0",
+        "trimtab_code_symbols{project=\"default\"} 0",
+        "trimtab_code_edges{project=\"default\"} 0",
+        "# TYPE trimtab_replication_jobs gauge",
+        "# TYPE trimtab_repo_sync_status gauge",
+        "trimtab_qdrant_reachable 0",
+        "trimtab_sqlite_db_bytes ",
+        "trimtab_sqlite_wal_bytes ",
+    ] {
+        assert!(
+            body.contains(expected),
+            "métrique attendue manquante '{expected}' dans :\n{body}"
+        );
+    }
+}

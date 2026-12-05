@@ -59,6 +59,21 @@ pub struct WalCheckpointReport {
     pub db_size_bytes: u64,
     pub wal_size_bytes: u64,
 }
+
+/// Instantané agrégé des compteurs SQLite pour l'endpoint `/metrics` Prometheus (D015).
+#[derive(Debug, Clone, Default)]
+pub struct PrometheusSnapshot {
+    pub tasks_by_project_state: Vec<(String, String, i64)>,
+    pub waits_open_by_project_blocking: BTreeMap<(String, bool), i64>,
+    pub inbox_open_by_project: BTreeMap<String, i64>,
+    pub code_files_by_project: BTreeMap<String, i64>,
+    pub code_symbols_by_project: BTreeMap<String, i64>,
+    pub code_edges_by_project: BTreeMap<String, i64>,
+    pub replication_jobs_by_project_status: Vec<(String, String, i64)>,
+    pub repo_sync_states: Vec<(String, String, String)>,
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+}
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -236,6 +251,116 @@ impl Database {
         })
     }
 
+    /// Collecte en une passe les compteurs agrégés pour `/metrics` Prometheus (requêtes indexées, D015).
+    pub fn prometheus_snapshot(&self, db_path: &Path) -> Result<PrometheusSnapshot, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut snap = PrometheusSnapshot::default();
+
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, state, COUNT(1)
+                 FROM tasks
+                 GROUP BY project_id, state
+                 ORDER BY project_id, state",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                snap.tasks_by_project_state.push(row?);
+            }
+        }
+
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, blocking, COUNT(1)
+                 FROM user_waits
+                 WHERE status = 'open'
+                 GROUP BY project_id, blocking",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (proj, blocking, cnt) = row?;
+                snap.waits_open_by_project_blocking
+                    .insert((proj, blocking), cnt);
+            }
+        }
+
+        fill_project_counts(
+            &conn,
+            "SELECT project_id, COUNT(1) FROM inbox_items WHERE status IN ('new', 'triaged') GROUP BY project_id",
+            &mut snap.inbox_open_by_project,
+        )?;
+        fill_project_counts(
+            &conn,
+            "SELECT project_id, COUNT(1) FROM code_files GROUP BY project_id",
+            &mut snap.code_files_by_project,
+        )?;
+        fill_project_counts(
+            &conn,
+            "SELECT project_id, COUNT(1) FROM code_symbols GROUP BY project_id",
+            &mut snap.code_symbols_by_project,
+        )?;
+        fill_project_counts(
+            &conn,
+            "SELECT project_id, COUNT(1) FROM code_edges GROUP BY project_id",
+            &mut snap.code_edges_by_project,
+        )?;
+
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, status, COUNT(1)
+                 FROM replication_jobs
+                 GROUP BY project_id, status
+                 ORDER BY project_id, status",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                snap.replication_jobs_by_project_status.push(row?);
+            }
+        }
+
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, repo_id, sync_status
+                 FROM repo_sync_state
+                 ORDER BY project_id, repo_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                snap.repo_sync_states.push(row?);
+            }
+        }
+
+        drop(conn);
+        let (db_size_bytes, wal_size_bytes) = file_and_wal_sizes(db_path);
+        snap.db_size_bytes = db_size_bytes;
+        snap.wal_size_bytes = wal_size_bytes;
+        Ok(snap)
+    }
+
     /// Force un checkpoint SQLite WAL (`TRUNCATE`) pour compacter le journal sur disque.
     pub fn wal_checkpoint_truncate(
         &self,
@@ -288,6 +413,20 @@ impl Database {
         let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         f(&mut conn)
     }
+}
+
+fn fill_project_counts(
+    conn: &Connection,
+    sql: &str,
+    dest: &mut BTreeMap<String, i64>,
+) -> Result<(), StorageError> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (proj, cnt) = row?;
+        dest.insert(proj, cnt);
+    }
+    Ok(())
 }
 
 fn file_and_wal_sizes(db_path: &Path) -> (u64, u64) {

@@ -328,7 +328,7 @@ fn profile_summary(p: &crate::pack::ResolvedModelProfile) -> Value {
     })
 }
 
-async fn probe_qdrant(qdrant_url: &str) -> bool {
+pub(crate) async fn probe_qdrant(qdrant_url: &str) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_millis(1_200))
         .build()
