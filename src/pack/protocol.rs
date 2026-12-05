@@ -172,6 +172,18 @@ impl ProtocolSpec {
     pub fn gate(&self, gate_id: &str) -> Option<&GateDef> {
         self.gates.get(gate_id)
     }
+
+    /// Matrice sérialisable `profil -> transition -> [gate_ids]` pour l'inspecteur Admin.
+    pub fn profiles_matrix(&self) -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
+        let mut out: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+        for ((profile, from, to), gates) in &self.transition_gates {
+            let key = format!("{}->{}", from.as_str(), to.as_str());
+            out.entry(profile.as_str().to_string())
+                .or_default()
+                .insert(key, gates.clone());
+        }
+        out
+    }
 }
 
 fn parse_transition_key(key: &str) -> Result<(TaskState, TaskState), PackError> {

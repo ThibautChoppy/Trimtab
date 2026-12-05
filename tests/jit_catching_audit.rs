@@ -380,6 +380,18 @@ async fn admin_api_enforces_human_role_hot_reloads_packs_and_runs_jit_advisor() 
         pack_info.get("project_id").and_then(Value::as_str),
         Some("alpha")
     );
+    assert!(pack_info
+        .get("protocol")
+        .and_then(|p| p.get("gates"))
+        .and_then(Value::as_array)
+        .is_some_and(|g| !g.is_empty()));
+    assert!(pack_info
+        .get("protocol")
+        .and_then(|p| p.get("profiles"))
+        .and_then(|p| p.get("standard"))
+        .and_then(|p| p.get("required_gates"))
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty()));
 
     let (st, boot) = req_json(
         &app,

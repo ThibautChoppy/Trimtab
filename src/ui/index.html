@@ -895,7 +895,7 @@ async function inspectTask(taskId, includeAdvisor = false) {
           <strong>Règles actives Just-In-Time (${(jit.rules || []).length})</strong>
           ${(jit.rules || []).length ? jit.rules.map(r => `
             <div style="border-top:1px solid var(--line);padding-top:6px">
-              <div class="row"><span class="badge accent mono">${esc(r.id)}</span><strong>${esc(r.title)}</strong></div>
+              <div class="row"><span class="badge accent mono">${esc(r.id)}</span><span class="badge ${r.level === "must" ? "warn" : ""}">${esc(r.level)}</span></div>
               <div class="meta" style="margin-top:3px">${esc(r.instruction)}</div>
             </div>`).join("") : '<div class="meta">Aucune règle filtrée à cette étape.</div>'}
         </div>

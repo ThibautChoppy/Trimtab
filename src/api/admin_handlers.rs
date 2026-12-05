@@ -140,13 +140,28 @@ pub async fn inspect_project_pack(
         .project_metrics(&project_id)
         .map_err(map_storage_error)?;
 
+    let protocol_json = pack.protocol.as_ref().map(|proto| {
+        let gates_list: Vec<&crate::pack::GateDef> = proto.gates.values().collect();
+        let profiles_map: serde_json::Map<String, Value> = proto
+            .profiles_matrix()
+            .into_iter()
+            .map(|(prof, req)| (prof, json!({ "required_gates": req })))
+            .collect();
+        json!({
+            "id": proto.id,
+            "states": proto.states,
+            "gates": gates_list,
+            "profiles": Value::Object(profiles_map)
+        })
+    });
+
     Ok(Json(json!({
         "project_id": pack.project_id,
         "qdrant_prefix": pack.qdrant_prefix,
         "sha256": pack.sha256,
         "yaml_files": pack.yaml_files,
         "manifest": pack.manifest,
-        "protocol": pack.protocol,
+        "protocol": protocol_json,
         "rules": pack.rules,
         "inference": {
             "code_embeddings": profile_summary(&pack.inference.code_embeddings),
