@@ -19,8 +19,8 @@ use crate::cli::advisor::{handle_advisor_cmd, AdvisorSubcommand};
 use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
 use crate::cli::handlers::{
-    handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd, InboxSubcommand,
-    TaskSubcommand, WaitSubcommand,
+    handle_bootstrap_cmd, handle_inbox_cmd, handle_task_cmd, handle_wait_cmd,
+    reject_cli_human_bypass_if_oidc, InboxSubcommand, TaskSubcommand, WaitSubcommand,
 };
 use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
@@ -221,12 +221,24 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             write_dir,
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
         Command::Task { sub } => {
+            if let TaskSubcommand::Evidence { as_human: true, .. } = &sub {
+                reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;
+            }
             let e = init_engines(&config)?;
-            handle_task_cmd(&e.protocol, &e.codegraph, &cli_actor, sub)
+            handle_task_cmd(
+                &e.protocol,
+                &e.codegraph,
+                &cli_actor,
+                config.oidc.enabled,
+                sub,
+            )
         }
         Command::Wait { sub } => {
+            if let WaitSubcommand::Resolve { as_human: true, .. } = &sub {
+                reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;
+            }
             let e = init_engines(&config)?;
-            handle_wait_cmd(&e.protocol, &cli_actor, sub)
+            handle_wait_cmd(&e.protocol, &cli_actor, config.oidc.enabled, sub)
         }
         Command::Inbox { sub } => {
             let e = init_engines(&config)?;

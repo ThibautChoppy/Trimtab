@@ -219,10 +219,22 @@ pub enum InboxSubcommand {
     },
 }
 
+/// Garde-fou D010 : lorsque OIDC est actif (`TRIMTAB_OIDC_ISSUER`), l'option `--as-human`
+/// en écriture SQLite directe est strictement refusée afin d'imposer l'API HTTP avec jeton OIDC vérifié.
+pub fn reject_cli_human_bypass_if_oidc(oidc_enabled: bool, as_human: bool) -> Result<(), String> {
+    if oidc_enabled && as_human {
+        return Err(
+            "action refusée (D010) : --as-human en accès SQLite direct est interdit lorsque TRIMTAB_OIDC_ISSUER est actif ; utilisez l'API HTTP avec un jeton Bearer OIDC vérifié".to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub fn handle_task_cmd(
     engine: &ProtocolEngine,
     codegraph: &CodeGraphEngine,
     actor: &ActorContext,
+    oidc_enabled: bool,
     sub: TaskSubcommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match sub {
@@ -429,6 +441,7 @@ pub fn handle_task_cmd(
             as_human,
             json,
         } => {
+            reject_cli_human_bypass_if_oidc(oidc_enabled, as_human)?;
             let effective = if as_human {
                 ActorContext::human(&actor.actor)
             } else {
@@ -494,6 +507,7 @@ pub fn handle_task_cmd(
 pub fn handle_wait_cmd(
     engine: &ProtocolEngine,
     actor: &ActorContext,
+    oidc_enabled: bool,
     sub: WaitSubcommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match sub {
@@ -553,6 +567,7 @@ pub fn handle_wait_cmd(
             as_human,
             json,
         } => {
+            reject_cli_human_bypass_if_oidc(oidc_enabled, as_human)?;
             let effective = if as_human {
                 ActorContext::human(&actor.actor)
             } else {

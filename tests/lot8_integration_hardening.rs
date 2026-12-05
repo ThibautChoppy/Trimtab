@@ -285,3 +285,112 @@ async fn oidc_auth_config_discovers_pkce_endpoints_and_callback_serves_ui() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn cli_blocks_as_human_direct_sqlite_when_oidc_enabled() {
+    use clap::Parser;
+    use trimtab::cli::{run, Cli};
+    use trimtab::domain::{OpenWaitCmd, ProtocolEngine, WaitKind};
+
+    let tmp = tempdir().expect("tempdir");
+    let packs = setup_default_pack(tmp.path());
+    let db_path = tmp.path().join("trimtab.db");
+    let packs_dir = tmp.path().join("packs");
+    let db = Database::open(&db_path).expect("db");
+    db.sync_projects(&packs).expect("sync");
+
+    let engine = ProtocolEngine::new(db.clone(), packs);
+    let wait = engine
+        .open_wait(
+            &ActorContext::agent("bot", "s1"),
+            OpenWaitCmd {
+                project_id: "default".to_string(),
+                task_id: None,
+                kind: WaitKind::Validation,
+                blocking: true,
+                prompt: "Validation humaine requise".to_string(),
+                options_json: None,
+            },
+        )
+        .expect("open wait");
+
+    // 1. Avec --oidc-issuer actif : `wait resolve --as-human` est strictement refusé (D010)
+    let cli_wait = Cli::try_parse_from([
+        "trimtab",
+        "--db-path",
+        &db_path.display().to_string(),
+        "--packs-dir",
+        &packs_dir.display().to_string(),
+        "--oidc-issuer",
+        "https://auth.example.com",
+        "wait",
+        "resolve",
+        "--project",
+        "default",
+        &wait.id,
+        "--as-human",
+        "--note",
+        "tentative contournement",
+    ])
+    .expect("parse wait cli");
+    let err = run(cli_wait)
+        .await
+        .expect_err("doit refuser --as-human en mode OIDC");
+    assert!(
+        err.to_string().contains("D010") && err.to_string().contains("OIDC"),
+        "message d'erreur attendu explicite D010/OIDC : {err}"
+    );
+
+    // L'attente bloquante doit être restée ouverte dans SQLite !
+    let still_open = engine
+        .list_open_waits("default", None, 10)
+        .expect("list waits");
+    assert_eq!(still_open.len(), 1);
+    assert_eq!(still_open[0].id, wait.id);
+
+    // 2. Avec --oidc-issuer actif : `task evidence --as-human` est également refusé (D010)
+    let cli_ev = Cli::try_parse_from([
+        "trimtab",
+        "--db-path",
+        &db_path.display().to_string(),
+        "--packs-dir",
+        &packs_dir.display().to_string(),
+        "--oidc-issuer",
+        "https://auth.example.com",
+        "task",
+        "evidence",
+        "--project",
+        "default",
+        "default-T-0001",
+        "--gate",
+        "plan_valide",
+        "--as-human",
+    ])
+    .expect("parse evidence cli");
+    assert!(run(cli_ev).await.is_err());
+
+    // 3. Sans OIDC (mode local) : `wait resolve --as-human` reste fonctionnel
+    let cli_local = Cli::try_parse_from([
+        "trimtab",
+        "--db-path",
+        &db_path.display().to_string(),
+        "--packs-dir",
+        &packs_dir.display().to_string(),
+        "wait",
+        "resolve",
+        "--project",
+        "default",
+        &wait.id,
+        "--as-human",
+        "--note",
+        "validé localement",
+    ])
+    .expect("parse local wait cli");
+    run(cli_local)
+        .await
+        .expect("résolution locale --as-human autorisée sans OIDC");
+    assert!(engine
+        .list_open_waits("default", None, 10)
+        .expect("list waits")
+        .is_empty());
+}
