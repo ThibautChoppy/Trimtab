@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use reqwest::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -50,9 +50,19 @@ pub enum OidcError {
     InvalidToken,
 }
 
+/// Points de terminaison publics découverts via `.well-known/openid-configuration`
+/// pour le flux OIDC Authorization Code + PKCE de l'interface web (zéro secret).
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct OidcPublicEndpoints {
+    pub authorization_endpoint: Option<String>,
+    pub token_endpoint: Option<String>,
+    pub end_session_endpoint: Option<String>,
+}
+
 #[derive(Debug, Default)]
 struct JwksCacheState {
     resolved_jwks_url: Option<String>,
+    public_endpoints: Option<OidcPublicEndpoints>,
     jwks: Option<JwkSet>,
     fetched_at: Option<Instant>,
     last_refresh_attempt: Option<Instant>,
@@ -95,6 +105,37 @@ impl OidcVerifier {
 
     pub fn config(&self) -> &OidcConfig {
         &self.config
+    }
+
+    /// Résout et met en cache les endpoints publics OIDC (`.well-known/openid-configuration`)
+    /// pour le flux PKCE navigateur. Repli silencieux si l'IdP est momentanément injoignable.
+    pub async fn discover_public_endpoints(&self) -> OidcPublicEndpoints {
+        if !self.config.enabled {
+            return OidcPublicEndpoints::default();
+        }
+        {
+            let guard = self.cache.read().await;
+            if let Some(ep) = &guard.public_endpoints {
+                return ep.clone();
+            }
+        }
+        let Ok(doc) = self.fetch_discovery_doc().await else {
+            return OidcPublicEndpoints::default();
+        };
+        let endpoints = OidcPublicEndpoints {
+            authorization_endpoint: clean_opt(doc.authorization_endpoint),
+            token_endpoint: clean_opt(doc.token_endpoint),
+            end_session_endpoint: clean_opt(doc.end_session_endpoint),
+        };
+        let mut guard = self.cache.write().await;
+        if guard.resolved_jwks_url.is_none() {
+            let trimmed = doc.jwks_uri.trim();
+            if !trimmed.is_empty() {
+                guard.resolved_jwks_url = Some(trimmed.to_string());
+            }
+        }
+        guard.public_endpoints = Some(endpoints.clone());
+        endpoints
     }
 
     /// Valide cryptographiquement un jeton Bearer JWT via le JWKS du fournisseur OIDC.
@@ -184,8 +225,11 @@ impl OidcVerifier {
         let jwks_url = match &guard.resolved_jwks_url {
             Some(url) => url.clone(),
             None => {
-                let url = self.discover_jwks_url().await?;
+                let (url, maybe_ep) = self.discover_jwks_url().await?;
                 guard.resolved_jwks_url = Some(url.clone());
+                if guard.public_endpoints.is_none() {
+                    guard.public_endpoints = maybe_ep;
+                }
                 url
             }
         };
@@ -212,7 +256,7 @@ impl OidcVerifier {
         Ok(jwks)
     }
 
-    async fn discover_jwks_url(&self) -> Result<String, OidcError> {
+    async fn discover_jwks_url(&self) -> Result<(String, Option<OidcPublicEndpoints>), OidcError> {
         if let Some(explicit) = self
             .config
             .jwks_url
@@ -220,9 +264,25 @@ impl OidcVerifier {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            return Ok(explicit.to_string());
+            return Ok((explicit.to_string(), None));
         }
 
+        let doc = self.fetch_discovery_doc().await?;
+        let trimmed = doc.jwks_uri.trim();
+        if trimmed.is_empty() {
+            return Err(OidcError::InvalidJwks(
+                "champ jwks_uri vide dans openid-configuration".to_string(),
+            ));
+        }
+        let endpoints = OidcPublicEndpoints {
+            authorization_endpoint: clean_opt(doc.authorization_endpoint),
+            token_endpoint: clean_opt(doc.token_endpoint),
+            end_session_endpoint: clean_opt(doc.end_session_endpoint),
+        };
+        Ok((trimmed.to_string(), Some(endpoints)))
+    }
+
+    async fn fetch_discovery_doc(&self) -> Result<OidcDiscoveryDoc, OidcError> {
         let issuer = self
             .config
             .issuer_url
@@ -251,23 +311,27 @@ impl OidcVerifier {
                 resp.status().as_u16()
             )));
         }
-        let doc: OidcDiscoveryDoc = resp
-            .json()
+        resp.json::<OidcDiscoveryDoc>()
             .await
-            .map_err(|e| OidcError::InvalidJwks(e.to_string()))?;
-        let trimmed = doc.jwks_uri.trim();
-        if trimmed.is_empty() {
-            return Err(OidcError::InvalidJwks(
-                "champ jwks_uri vide dans openid-configuration".to_string(),
-            ));
-        }
-        Ok(trimmed.to_string())
+            .map_err(|e| OidcError::InvalidJwks(e.to_string()))
     }
+}
+
+fn clean_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[derive(Debug, Deserialize)]
 struct OidcDiscoveryDoc {
     jwks_uri: String,
+    #[serde(default)]
+    authorization_endpoint: Option<String>,
+    #[serde(default)]
+    token_endpoint: Option<String>,
+    #[serde(default)]
+    end_session_endpoint: Option<String>,
 }
 
 fn is_allowed_asymmetric_alg(alg: Algorithm) -> bool {

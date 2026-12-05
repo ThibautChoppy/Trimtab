@@ -159,6 +159,7 @@ async fn verifies_zitadel_oidc_jwks_roles_and_key_rotation() {
         role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
         human_role_value: "human".to_string(),
         agent_role_value: "agent".to_string(),
+        ..OidcConfig::default()
     };
     let config = Arc::new(AppConfig {
         bind: "127.0.0.1:0".parse::<SocketAddr>().expect("addr"),

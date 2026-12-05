@@ -106,9 +106,26 @@ pub struct HealthResponse {
     pub onnx_feature_enabled: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct AuthConfigResponse {
+    pub oidc_enabled: bool,
+    pub issuer_url: Option<String>,
+    pub client_id: Option<String>,
+    pub scopes: String,
+    pub role_claim: String,
+    pub human_role_value: String,
+    pub agent_role_value: String,
+    pub redirect_uri_path: &'static str,
+    pub authorization_endpoint: Option<String>,
+    pub token_endpoint: Option<String>,
+    pub end_session_endpoint: Option<String>,
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/auth/callback", get(index_html))
+        .route("/auth/config", get(auth_config))
         .route("/healthz", get(healthz))
         .route("/openapi.json", get(serve_openapi))
         .route("/mcp", post(handle_mcp_http))
@@ -261,6 +278,24 @@ pub fn router(state: AppState) -> Router {
 
 async fn serve_openapi() -> Json<Value> {
     Json(openapi::openapi_document())
+}
+
+async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> {
+    let oidc = &state.config.oidc;
+    let endpoints = state.oidc.discover_public_endpoints().await;
+    Json(AuthConfigResponse {
+        oidc_enabled: oidc.enabled,
+        issuer_url: oidc.issuer_url.clone(),
+        client_id: oidc.client_id.clone(),
+        scopes: oidc.effective_scopes(),
+        role_claim: oidc.role_claim.clone(),
+        human_role_value: oidc.human_role_value.clone(),
+        agent_role_value: oidc.agent_role_value.clone(),
+        redirect_uri_path: "/auth/callback",
+        authorization_endpoint: endpoints.authorization_endpoint,
+        token_endpoint: endpoints.token_endpoint,
+        end_session_endpoint: endpoints.end_session_endpoint,
+    })
 }
 
 async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {

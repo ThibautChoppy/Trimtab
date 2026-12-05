@@ -62,8 +62,18 @@ pub struct Cli {
     #[arg(long, env = "TRIMTAB_OIDC_JWKS_URL")]
     pub oidc_jwks_url: Option<String>,
 
+    #[arg(long, env = "TRIMTAB_OIDC_CLIENT_ID")]
+    pub oidc_client_id: Option<String>,
+
     #[arg(long, env = "TRIMTAB_OIDC_AUDIENCE")]
     pub oidc_audience: Option<String>,
+
+    #[arg(
+        long,
+        env = "TRIMTAB_OIDC_SCOPES",
+        default_value = "openid profile email"
+    )]
+    pub oidc_scopes: String,
 
     #[arg(long, env = "TRIMTAB_OIDC_ROLE_CLAIM", default_value = "roles")]
     pub oidc_role_claim: String,
@@ -187,7 +197,9 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             enabled: oidc_enabled,
             issuer_url: cli.oidc_issuer,
             jwks_url: cli.oidc_jwks_url,
+            client_id: cli.oidc_client_id.filter(|s| !s.trim().is_empty()),
             audience: cli.oidc_audience,
+            scopes: cli.oidc_scopes,
             role_claim: cli.oidc_role_claim,
             human_role_value: cli.oidc_human_role,
             agent_role_value: cli.oidc_agent_role,

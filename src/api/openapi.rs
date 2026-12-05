@@ -11,6 +11,19 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/auth/config",
+        &[(
+            "get",
+            "Configuration publique OIDC PKCE pour l'interface web (zéro secret)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/auth/callback",
+        &[("get", "Callback SPA OIDC Authorization Code + PKCE")],
+    );
+    add_ops(
+        &mut paths,
         "/openapi.json",
         &[("get", "Spécification OpenAPI 3.1")],
     );

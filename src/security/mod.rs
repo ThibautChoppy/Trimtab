@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use oidc::{OidcError, OidcVerifier, VerifiedOidcIdentity};
+pub use oidc::{OidcError, OidcPublicEndpoints, OidcVerifier, VerifiedOidcIdentity};
 
 /// Rôles strictement séparés pour le contrôle d'accès OIDC / API / MCP (D010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,16 +49,42 @@ impl ActorRole {
     }
 }
 
-/// Configuration OIDC standard (JWT / JWKS, compatible Zitadel et tout fournisseur OIDC, D010).
+/// Configuration OIDC standard (JWT / JWKS + PKCE UI, compatible Zitadel et tout fournisseur OIDC, D010).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OidcConfig {
     pub enabled: bool,
     pub issuer_url: Option<String>,
     pub jwks_url: Option<String>,
+    pub client_id: Option<String>,
     pub audience: Option<String>,
+    pub scopes: String,
     pub role_claim: String,
     pub human_role_value: String,
     pub agent_role_value: String,
+}
+
+impl OidcConfig {
+    /// Retourne les scopes OIDC effectifs pour le flux PKCE navigateur.
+    /// Ajoute automatiquement le scope de rôles Zitadel lorsque `role_claim` le requiert.
+    pub fn effective_scopes(&self) -> String {
+        let base = self.scopes.trim();
+        let mut scopes = if base.is_empty() {
+            "openid profile email".to_string()
+        } else {
+            base.to_string()
+        };
+        if self
+            .role_claim
+            .trim()
+            .starts_with("urn:zitadel:iam:org:project:roles")
+            && !scopes
+                .split_whitespace()
+                .any(|s| s == "urn:zitadel:iam:org:project:roles")
+        {
+            scopes.push_str(" urn:zitadel:iam:org:project:roles");
+        }
+        scopes
+    }
 }
 
 impl Default for OidcConfig {
@@ -67,7 +93,9 @@ impl Default for OidcConfig {
             enabled: false,
             issuer_url: None,
             jwks_url: None,
+            client_id: None,
             audience: None,
+            scopes: "openid profile email".to_string(),
             role_claim: "roles".to_string(),
             human_role_value: "human".to_string(),
             agent_role_value: "agent".to_string(),

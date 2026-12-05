@@ -5,20 +5,27 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
-use axum::Router;
+use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
 use tempfile::tempdir;
+use tower::ServiceExt;
 
+use trimtab::api::{router, AppState};
 use trimtab::codegraph::{CodeGraphEngine, ReindexRequest};
+use trimtab::config::AppConfig;
 use trimtab::domain::ActorContext;
 use trimtab::forge::transport::replicate_ref_ephemeral;
 use trimtab::forge::GitProviderKind;
 use trimtab::pack::repos::{ForgeEndpointDef, MirrorDef, RepoCodegraphDef, RepoDef};
 use trimtab::pack::PackRegistry;
+use trimtab::security::OidcConfig;
 use trimtab::storage::Database;
 
 fn setup_default_pack(root: &Path) -> Arc<PackRegistry> {
@@ -167,4 +174,114 @@ async fn git_https_uses_basic_auth_and_never_bearer_or_leaks_secret() {
             .all(|h| !h.to_ascii_lowercase().starts_with("bearer")),
         "aucun en-tête bearer ne doit être envoyé à Git Smart HTTP : {seen:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oidc_auth_config_discovers_pkce_endpoints_and_callback_serves_ui() {
+    let idp_listener =
+        tokio::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind idp");
+    let idp_addr = idp_listener.local_addr().expect("idp addr");
+    let issuer = format!("http://{idp_addr}");
+    let issuer_cl = issuer.clone();
+
+    let idp_app = Router::new().route(
+        "/.well-known/openid-configuration",
+        get(move || {
+            let iss = issuer_cl.clone();
+            async move {
+                Json(json!({
+                    "issuer": iss,
+                    "jwks_uri": format!("{iss}/oauth/v2/keys"),
+                    "authorization_endpoint": format!("{iss}/oauth/v2/authorize"),
+                    "token_endpoint": format!("{iss}/oauth/v2/token"),
+                    "end_session_endpoint": format!("{iss}/oidc/v1/end_session")
+                }))
+            }
+        }),
+    );
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(idp_listener, idp_app).await;
+    });
+
+    let tmp = tempdir().expect("tempdir");
+    let packs = setup_default_pack(tmp.path());
+    let db = Database::open(&tmp.path().join("trimtab.db")).expect("db");
+    db.sync_projects(&packs).expect("sync");
+
+    let oidc_cfg = OidcConfig {
+        enabled: true,
+        issuer_url: Some(issuer.clone()),
+        client_id: Some("trimtab-spa-client".to_string()),
+        role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
+        ..OidcConfig::default()
+    };
+    let config = Arc::new(AppConfig {
+        bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        db_path: tmp.path().join("trimtab.db"),
+        packs_dir: tmp.path().join("packs"),
+        work_dir: tmp.path().join("work"),
+        qdrant_url: "http://127.0.0.1:6333".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: oidc_cfg,
+    });
+    let state = AppState::new(config, db, packs).expect("state");
+    let app = router(state);
+
+    // 1. /auth/config est public et découvre les endpoints PKCE + ajoute automatiquement le scope Zitadel
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/config")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.expect("b").to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(body["oidc_enabled"], true);
+    assert_eq!(body["client_id"], "trimtab-spa-client");
+    assert_eq!(body["redirect_uri_path"], "/auth/callback");
+    assert_eq!(
+        body["authorization_endpoint"],
+        format!("{issuer}/oauth/v2/authorize")
+    );
+    assert_eq!(body["token_endpoint"], format!("{issuer}/oauth/v2/token"));
+    assert!(
+        body["scopes"]
+            .as_str()
+            .unwrap_or("")
+            .contains("urn:zitadel:iam:org:project:roles"),
+        "le scope Zitadel doit être ajouté automatiquement : {body}"
+    );
+
+    // 2. /auth/callback sert la SPA contenant le flux PKCE et l'écran de connexion sans 401
+    let cb = app
+        .oneshot(
+            Request::builder()
+                .uri("/auth/callback?code=abc&state=xyz")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(cb.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        cb.into_body()
+            .collect()
+            .await
+            .expect("b")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf8");
+    assert!(html.contains("btnOidcLogin"));
+    assert!(html.contains("code_challenge_method"));
+    assert!(html.contains("handleOidcCallbackIfPresent"));
+
+    srv.abort();
 }
