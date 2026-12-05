@@ -1,18 +1,23 @@
 use clap::Subcommand;
 
-use crate::codegraph::{CodeGraphEngine, ReindexRequest};
+use crate::codegraph::{CodeGraphEngine, ReindexRepoCmd};
 use crate::domain::ActorContext;
 
 #[derive(Debug, Subcommand)]
 pub enum GraphSubcommand {
-    /// Clone éphémère (`fetch -> travail -> clean`) et indexe incrémentalement un dépôt.
+    /// Clone éphémère (`fetch -> travail -> clean`) et indexe incrémentalement un ou tous les dépôts.
     Reindex {
         #[arg(long, default_value = "default")]
         project: String,
+        /// Identifiant du dépôt (résolu depuis repos.yaml si `--url` est omis).
         #[arg(long)]
-        repo: String,
+        repo: Option<String>,
+        /// URL de clone explicite (optionnelle si le dépôt est déclaré dans repos.yaml).
         #[arg(long)]
-        url: String,
+        url: Option<String>,
+        /// Ré-indexe tous les dépôts du projet ayant `codegraph.enabled: true` dans repos.yaml.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         branch: Option<String>,
         #[arg(long)]
@@ -86,15 +91,30 @@ pub fn handle_graph_cmd(
             project,
             repo,
             url,
+            all,
             branch,
             token_env,
             json,
         } => {
-            let report = codegraph.reindex_remote(
+            if all {
+                let batch = codegraph.reindex_all_enabled(actor, &project)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&batch)?);
+                } else {
+                    println!(
+                        "Graphe {} (batch --all) : {}/{} dépôt(s) indexé(s), {} erreur(s)",
+                        batch.project_id, batch.succeeded, batch.total_repos, batch.failed
+                    );
+                }
+                return Ok(());
+            }
+            let repo_id = repo
+                .ok_or("spécifiez --repo <id> (résolu dans repos.yaml ou avec --url) ou --all")?;
+            let report = codegraph.reindex_configured_repo(
                 actor,
-                &ReindexRequest {
+                ReindexRepoCmd {
                     project_id: project,
-                    repo_id: repo,
+                    repo_id,
                     clone_url: url,
                     branch,
                     auth_token_env: token_env,

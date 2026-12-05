@@ -11,8 +11,9 @@ pub enum MemorySubcommand {
     IndexVault {
         #[arg(long, default_value = "default")]
         project: String,
+        /// Chemin du vault (optionnel si `vault_dir` est défini dans `pack.yaml`).
         #[arg(long)]
-        vault_dir: PathBuf,
+        vault_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -48,7 +49,9 @@ pub async fn handle_memory_cmd(
             vault_dir,
             json,
         } => {
-            let report = memory.index_vault(actor, &project, &vault_dir).await?;
+            let report = memory
+                .index_vault_resolved(actor, &project, vault_dir.as_deref())
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

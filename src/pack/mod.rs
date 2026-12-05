@@ -57,6 +57,9 @@ pub struct PackManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Chemin optionnel du vault documentaire du projet (relatif au dossier pack ou sous `TRIMTAB_VAULT_ROOT`, défaut `/vault`).
+    #[serde(default)]
+    pub vault_dir: Option<String>,
     #[serde(default)]
     pub files: PackFiles,
 }
@@ -81,6 +84,8 @@ pub struct LoadedPack {
     pub manifest: PackManifest,
     pub sha256: String,
     pub yaml_files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_dir: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProtocolSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +192,44 @@ fn resolve_safe_pack_file(dir: &Path, rel: &str) -> Result<PathBuf, PackError> {
     Ok(dir.join(rel_path))
 }
 
+/// Valide un champ `vault_dir` de `pack.yaml` contre tout path-traversal (`..`, nul, chemins absolus hors racine autorisée).
+/// - Chemin relatif (ex. `vault`, `docs/vault`) : résolu strictement sous le dossier du pack.
+/// - Chemin absolu (ex. `/vault`, `/vault/mon-projet`) : autorisé uniquement sous `TRIMTAB_VAULT_ROOT` (défaut `/vault`).
+pub fn resolve_safe_vault_dir(pack_dir: &Path, raw: &str) -> Result<PathBuf, PackError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(PackError::InvalidManifest(
+            "chemin vault_dir vide ou invalide".to_string(),
+        ));
+    }
+    let candidate = Path::new(trimmed);
+    for comp in candidate.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(PackError::InvalidManifest(format!(
+                "path-traversal interdit dans vault_dir : '{trimmed}'"
+            )));
+        }
+    }
+
+    if candidate.is_absolute() {
+        let allowed_root_str = std::env::var("TRIMTAB_VAULT_ROOT")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/vault".to_string());
+        let allowed_root = Path::new(&allowed_root_str);
+        if !candidate.starts_with(allowed_root) {
+            return Err(PackError::InvalidManifest(format!(
+                "chemin absolu vault_dir interdit hors de '{}' : '{trimmed}'",
+                allowed_root.display()
+            )));
+        }
+        return Ok(candidate.to_path_buf());
+    }
+
+    resolve_safe_pack_file(pack_dir, trimmed)
+}
+
 /// Calcule le préfixe de collections Qdrant isolé par projet (D011).
 pub fn qdrant_prefix_for_project(project_id: &str) -> String {
     let sanitized: String = project_id
@@ -249,6 +292,16 @@ impl LoadedPack {
             .unwrap_or(fallback_project);
         let qdrant_prefix = qdrant_prefix_for_project(&project_id);
 
+        let vault_dir = match manifest
+            .vault_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(resolve_safe_vault_dir(dir, raw)?),
+            None => None,
+        };
+
         let protocol = match &manifest.files.protocols {
             Some(rel) => Some(ProtocolSpec::load_from_file(&resolve_safe_pack_file(
                 dir, rel,
@@ -306,6 +359,7 @@ impl LoadedPack {
             manifest,
             sha256: hex::encode(hasher.finalize()),
             yaml_files,
+            vault_dir,
             protocol,
             rules,
             inference,

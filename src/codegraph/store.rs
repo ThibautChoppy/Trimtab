@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 
 use crate::codegraph::parser::parse_source;
 use crate::codegraph::{
-    CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind, GraphRelation,
-    ImpactReport, ReindexReport, SymbolKind,
+    BatchReindexReport, CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind,
+    GraphRelation, ImpactReport, ReindexReport, RepoReindexError, SymbolKind,
 };
 use crate::domain::ActorContext;
 use crate::forge::{apply_git_http_auth, sanitize_git_stderr, EphemeralWorkspace, GitProviderKind};
@@ -42,6 +42,16 @@ pub struct ReindexRequest {
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(default)]
+    pub auth_token_env: Option<String>,
+}
+
+/// Commande ergonomique de ré-indexation résolvant automatiquement `repos.yaml` si `clone_url` est omis.
+#[derive(Debug, Clone)]
+pub struct ReindexRepoCmd {
+    pub project_id: String,
+    pub repo_id: String,
+    pub clone_url: Option<String>,
+    pub branch: Option<String>,
     pub auth_token_env: Option<String>,
 }
 
@@ -97,6 +107,114 @@ impl CodeGraphEngine {
         let head = read_head_commit(ws.path());
         self.reindex_directory(actor, &req.project_id, &req.repo_id, ws.path(), head)
         // `ws` est nettoyé automatiquement ici via `Drop`, succès comme erreur (D012).
+    }
+
+    /// Ré-indexe un dépôt en résolvant automatiquement `clone_url`, `branch` et `token_env`
+    /// depuis `repos.yaml` lorsque `cmd.clone_url` n'est pas fourni.
+    pub fn reindex_configured_repo(
+        &self,
+        actor: &ActorContext,
+        cmd: ReindexRepoCmd,
+    ) -> Result<ReindexReport, CodeGraphError> {
+        let trimmed_repo = cmd.repo_id.trim();
+        if trimmed_repo.is_empty() {
+            return Err(CodeGraphError::InvalidInput(
+                "repo_id est obligatoire".to_string(),
+            ));
+        }
+        let pack = self
+            .packs
+            .get(&cmd.project_id)
+            .ok_or_else(|| CodeGraphError::ProjectNotFound(cmd.project_id.clone()))?;
+
+        let explicit_url = cmd
+            .clone_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+
+        let (clone_url, branch, auth_token_env) = match explicit_url {
+            Some(url) => {
+                let configured = pack.repos.find_by_id(trimmed_repo);
+                (
+                    url,
+                    cmd.branch
+                        .or_else(|| configured.and_then(|r| r.codegraph.branch.clone())),
+                    cmd.auth_token_env
+                        .or_else(|| configured.and_then(|r| r.source.token_env.clone())),
+                )
+            }
+            None => {
+                let repo = pack.repos.find_by_id(trimmed_repo).ok_or_else(|| {
+                    CodeGraphError::InvalidInput(format!(
+                        "dépôt '{trimmed_repo}' introuvable dans repos.yaml du projet '{}' (fournissez clone_url ou déclarez-le dans repos.yaml)",
+                        cmd.project_id
+                    ))
+                })?;
+                (
+                    repo.source.clone_url.clone(),
+                    cmd.branch.or_else(|| repo.codegraph.branch.clone()),
+                    cmd.auth_token_env.or_else(|| repo.source.token_env.clone()),
+                )
+            }
+        };
+
+        self.reindex_remote(
+            actor,
+            &ReindexRequest {
+                project_id: cmd.project_id,
+                repo_id: trimmed_repo.to_string(),
+                clone_url,
+                branch,
+                auth_token_env,
+            },
+        )
+    }
+
+    /// Ré-indexe en lot tous les dépôts du projet ayant `codegraph.enabled: true` dans `repos.yaml`.
+    pub fn reindex_all_enabled(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+    ) -> Result<BatchReindexReport, CodeGraphError> {
+        let pack = self
+            .packs
+            .get(project_id)
+            .ok_or_else(|| CodeGraphError::ProjectNotFound(project_id.to_string()))?;
+
+        let enabled_repos: Vec<_> = pack
+            .repos
+            .repositories
+            .iter()
+            .filter(|r| r.codegraph.enabled)
+            .collect();
+
+        let mut reports = Vec::with_capacity(enabled_repos.len());
+        let mut errors = Vec::new();
+        for repo in &enabled_repos {
+            let req = ReindexRequest {
+                project_id: project_id.to_string(),
+                repo_id: repo.id.clone(),
+                clone_url: repo.source.clone_url.clone(),
+                branch: repo.codegraph.branch.clone(),
+                auth_token_env: repo.source.token_env.clone(),
+            };
+            match self.reindex_remote(actor, &req) {
+                Ok(rep) => reports.push(rep),
+                Err(err) => errors.push(RepoReindexError {
+                    repo_id: repo.id.clone(),
+                    error: err.to_string(),
+                }),
+            }
+        }
+
+        Ok(BatchReindexReport {
+            project_id: project_id.to_string(),
+            total_repos: enabled_repos.len(),
+            succeeded: reports.len(),
+            failed: errors.len(),
+            reports,
+            errors,
+        })
     }
 
     /// Indexe incrémentalement un répertoire déjà présent (appelé par `reindex_remote` et tests).

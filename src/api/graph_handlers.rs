@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
-use crate::codegraph::{CodeGraphError, ReindexRequest};
+use crate::codegraph::{CodeGraphError, ReindexRepoCmd};
 
 pub fn map_codegraph_error(err: CodeGraphError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -26,9 +26,15 @@ pub fn map_codegraph_error(err: CodeGraphError) -> ApiErrorResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct ReindexBody {
-    pub repo_id: String,
-    pub clone_url: String,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub clone_url: Option<String>,
+    #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default)]
     pub auth_token_env: Option<String>,
 }
 
@@ -79,19 +85,40 @@ pub async fn reindex_repo(
     Json(body): Json<ReindexBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    let report = state
-        .codegraph
-        .reindex_remote(
+    let cg = state.codegraph.clone();
+
+    if body.all {
+        let report =
+            tokio::task::spawn_blocking(move || cg.reindex_all_enabled(&actor, &project_id))
+                .await
+                .map_err(|e| {
+                    map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string())))
+                })?
+                .map_err(map_codegraph_error)?;
+        return Ok(Json(json!(report)));
+    }
+
+    let Some(repo_id) = body.repo_id.filter(|s| !s.trim().is_empty()) else {
+        return Err(map_codegraph_error(CodeGraphError::InvalidInput(
+            "fournissez 'repo_id' ou 'all: true'".to_string(),
+        )));
+    };
+
+    let report = tokio::task::spawn_blocking(move || {
+        cg.reindex_configured_repo(
             &actor,
-            &ReindexRequest {
+            ReindexRepoCmd {
                 project_id,
-                repo_id: body.repo_id,
+                repo_id,
                 clone_url: body.clone_url,
                 branch: body.branch,
                 auth_token_env: body.auth_token_env,
             },
         )
-        .map_err(map_codegraph_error)?;
+    })
+    .await
+    .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
+    .map_err(map_codegraph_error)?;
     Ok(Json(json!(report)))
 }
 

@@ -15,6 +15,9 @@ pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
         MemoryError::ProjectNotFound(_) | MemoryError::MissingVaultDir(_) => {
             (StatusCode::NOT_FOUND, "not_found")
         }
+        MemoryError::VaultDirNotConfigured(_) | MemoryError::InvalidVaultPath(_) => {
+            (StatusCode::BAD_REQUEST, "invalid_vault_dir")
+        }
         MemoryError::Inference(_) => (StatusCode::BAD_REQUEST, "inference_error"),
         MemoryError::Qdrant(_) => (StatusCode::BAD_GATEWAY, "qdrant_error"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "memory_error"),
@@ -28,9 +31,10 @@ pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
     )
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct IndexVaultBody {
-    pub vault_dir: PathBuf,
+    #[serde(default)]
+    pub vault_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,12 +57,13 @@ pub async fn index_vault(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<String>,
-    Json(body): Json<IndexVaultBody>,
+    body: Option<Json<IndexVaultBody>>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
+    let requested = body.and_then(|Json(b)| b.vault_dir);
     let report = state
         .memory
-        .index_vault(&actor, &project_id, &body.vault_dir)
+        .index_vault_resolved(&actor, &project_id, requested.as_deref())
         .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(report)))

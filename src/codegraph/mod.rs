@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use memory::{CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, VaultIndexReport};
-pub use store::{CodeGraphEngine, ReindexRequest};
+pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest};
 
 /// Langages gérés par l'indexeur AST `tree-sitter` (D007, D014).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -245,6 +245,24 @@ pub struct ReindexReport {
     pub files_removed: usize,
     pub symbols_indexed: usize,
     pub edges_indexed: usize,
+}
+
+/// Erreur par dépôt lors d'une ré-indexation batch (`all: true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoReindexError {
+    pub repo_id: String,
+    pub error: String,
+}
+
+/// Rapport consolidé d'une ré-indexation multi-dépôts (`all: true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchReindexReport {
+    pub project_id: String,
+    pub total_repos: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub reports: Vec<ReindexReport>,
+    pub errors: Vec<RepoReindexError>,
 }
 
 /// Rapport d'analyse d'impact borné (symboles dépendants + tests à relancer).

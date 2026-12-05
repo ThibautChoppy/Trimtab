@@ -182,6 +182,42 @@ async fn execute_tool(
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "items": items }))
         }
+        "graph_reindex" => {
+            let project_id = req_str(args, "project_id")?.to_string();
+            let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let cg = state.codegraph.clone();
+            let actor_owned = actor.clone();
+            if all {
+                let batch = tokio::task::spawn_blocking(move || {
+                    cg.reindex_all_enabled(&actor_owned, &project_id)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                Ok(json!(batch))
+            } else {
+                let repo_id = req_str(args, "repo_id")?.to_string();
+                let clone_url = opt_str(args, "clone_url").map(str::to_string);
+                let branch = opt_str(args, "branch").map(str::to_string);
+                let token_env = opt_str(args, "auth_token_env").map(str::to_string);
+                let report = tokio::task::spawn_blocking(move || {
+                    cg.reindex_configured_repo(
+                        &actor_owned,
+                        crate::codegraph::ReindexRepoCmd {
+                            project_id,
+                            repo_id,
+                            clone_url,
+                            branch,
+                            auth_token_env: token_env,
+                        },
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                Ok(json!(report))
+            }
+        }
         "graph_search" => {
             let project_id = req_str(args, "project_id")?;
             let query = req_str(args, "query")?;
@@ -659,6 +695,22 @@ pub(crate) fn tools_catalog() -> Value {
                 "required": ["project_id"],
                 "properties": {
                     "project_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "graph_reindex",
+            "description": "Ré-indexe le graphe AST d'un dépôt déclaré dans repos.yaml (`repo_id`) ou de tous les dépôts activés (`all: true`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "repo_id": { "type": "string" },
+                    "all": { "type": "boolean" },
+                    "clone_url": { "type": "string" },
+                    "branch": { "type": "string" },
+                    "auth_token_env": { "type": "string" }
                 }
             }
         },

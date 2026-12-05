@@ -654,3 +654,229 @@ async fn replication_worker_processes_due_retries_and_shuts_down_cleanly() {
         .expect("arrêt propre dans les 2s")
         .expect("join ok");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graph_reindex_supports_repo_id_from_repos_yaml_and_all_batch_and_vault_dir_guard() {
+    use std::process::Command;
+
+    let tmp = tempdir().expect("tempdir");
+
+    let make_repo = |name: &str, code: &str| -> std::path::PathBuf {
+        let bare = tmp.path().join(format!("{name}.git"));
+        let work = tmp.path().join(format!("{name}-work"));
+        std::fs::create_dir_all(&bare).expect("mkdir");
+        std::fs::create_dir_all(&work).expect("mkdir");
+        for (dir, args) in [
+            (&bare, vec!["init", "--bare", "-b", "main"]),
+            (&work, vec!["init", "-b", "main"]),
+            (&work, vec!["config", "user.email", "t@trimtab.local"]),
+            (&work, vec!["config", "user.name", "Trimtab"]),
+        ] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(&args)
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        }
+        std::fs::write(work.join("lib.rs"), code).expect("write");
+        let bare_str = bare.to_string_lossy().into_owned();
+        for args in [
+            vec!["add", "."],
+            vec!["commit", "-m", "init"],
+            vec!["remote", "add", "origin", bare_str.as_str()],
+            vec!["push", "origin", "main"],
+        ] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&work)
+                .args(&args)
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        }
+        bare
+    };
+
+    let r1 = make_repo("repo1", "pub fn alpha_service() -> i32 { 1 }\n");
+    let r2 = make_repo("repo2", "pub fn beta_service() -> i32 { 2 }\n");
+    let r3 = make_repo("repo3", "pub fn disabled_service() -> i32 { 3 }\n");
+
+    let packs_dir = tmp.path().join("packs");
+    let proj_dir = packs_dir.join("multi");
+    std::fs::create_dir_all(proj_dir.join("my-vault")).expect("mkdir vault");
+    std::fs::write(
+        proj_dir.join("my-vault/00-Accueil.md"),
+        "# Accueil\nNote de test\n",
+    )
+    .expect("write note");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(
+        manifest_dir.join("packs/default/protocols.yaml"),
+        proj_dir.join("protocols.yaml"),
+    )
+    .expect("proto");
+    std::fs::copy(
+        manifest_dir.join("packs/default/rules.yaml"),
+        proj_dir.join("rules.yaml"),
+    )
+    .expect("rules");
+    std::fs::write(
+        proj_dir.join("pack.yaml"),
+        "version: 1\nid: multi-v1\nproject_id: multi\nname: Multi\nvault_dir: my-vault\nfiles:\n  protocols: protocols.yaml\n  rules: rules.yaml\n  repos: repos.yaml\n",
+    )
+    .expect("pack");
+    std::fs::write(
+        proj_dir.join("repos.yaml"),
+        format!(
+            r#"version: 1
+repositories:
+  - id: repo-one
+    source:
+      provider: generic_git
+      clone_url: "file://{}"
+      repo: "org/repo-one"
+    codegraph:
+      enabled: true
+      branch: main
+  - id: repo-two
+    source:
+      provider: generic_git
+      clone_url: "file://{}"
+      repo: "org/repo-two"
+    codegraph:
+      enabled: true
+  - id: repo-disabled
+    source:
+      provider: generic_git
+      clone_url: "file://{}"
+      repo: "org/repo-disabled"
+    codegraph:
+      enabled: false
+"#,
+            r1.display(),
+            r2.display(),
+            r3.display()
+        ),
+    )
+    .expect("repos");
+
+    let packs = Arc::new(PackRegistry::load_from_path(&packs_dir).expect("load"));
+    assert_eq!(
+        packs.get("multi").expect("pack").vault_dir.as_deref(),
+        Some(proj_dir.join("my-vault").as_path())
+    );
+
+    let db_path = tmp.path().join("trimtab.db");
+    let db = Database::open(&db_path).expect("db");
+    db.sync_projects(&packs).expect("sync");
+    let config = Arc::new(AppConfig {
+        bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        db_path,
+        packs_dir: packs_dir.clone(),
+        work_dir: tmp.path().join("work"),
+        qdrant_url: "http://127.0.0.1:1".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: OidcConfig::default(),
+    });
+    let state = AppState::new(config, db, packs).expect("state");
+    let app = router(state.clone());
+
+    // 1. POST /graph/reindex avec uniquement {"repo_id": "repo-one"} -> lit repos.yaml
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/projects/multi/graph/reindex")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "repo_id": "repo-one" }).to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let b1: Value =
+        serde_json::from_slice(&resp1.into_body().collect().await.expect("b").to_bytes())
+            .expect("json");
+    assert_eq!(b1["repo_id"], "repo-one");
+    assert_eq!(b1["files_indexed"], 1);
+
+    // 2. POST /graph/reindex avec {"all": true} -> indexe repo-one et repo-two, ignore repo-disabled
+    let resp_all = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/projects/multi/graph/reindex")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "all": true }).to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_all.status(), StatusCode::OK);
+    let ball: Value =
+        serde_json::from_slice(&resp_all.into_body().collect().await.expect("b").to_bytes())
+            .expect("json");
+    assert_eq!(ball["total_repos"], 2);
+    assert_eq!(ball["succeeded"], 2);
+    assert_eq!(ball["failed"], 0);
+
+    let syms = state
+        .codegraph
+        .search_symbols("multi", "service", None, 20)
+        .expect("search");
+    assert!(syms.iter().any(|s| s.name == "alpha_service"));
+    assert!(syms.iter().any(|s| s.name == "beta_service"));
+    assert!(!syms.iter().any(|s| s.name == "disabled_service"));
+
+    // 3. POST /memory/index-vault avec corps vide `{}` résout `vault_dir` de `pack.yaml`
+    // (et échoue proprement sur `inference_error` puisque embeddings=off, pas `missing_vault_dir`!)
+    let resp_v = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/projects/multi/memory/index-vault")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp_v.status(), StatusCode::BAD_REQUEST);
+    let bv: Value =
+        serde_json::from_slice(&resp_v.into_body().collect().await.expect("b").to_bytes())
+            .expect("json");
+    assert_eq!(bv["error"], "inference_error");
+
+    // 4. Anti-path-traversal sur `vault_dir` dans `pack.yaml` (`..` et chemin absolu hors `/vault`)
+    let bad_pack_dir = tmp.path().join("bad-pack");
+    std::fs::create_dir_all(&bad_pack_dir).expect("mkdir");
+    std::fs::write(
+        bad_pack_dir.join("pack.yaml"),
+        "version: 1\nid: bad-v1\nname: Bad\nvault_dir: \"../outside\"\n",
+    )
+    .expect("write");
+    assert!(trimtab::pack::LoadedPack::load_from_dir(&bad_pack_dir).is_err());
+
+    std::fs::write(
+        bad_pack_dir.join("pack.yaml"),
+        "version: 1\nid: bad-v2\nname: Bad2\nvault_dir: \"/etc/passwd\"\n",
+    )
+    .expect("write");
+    assert!(trimtab::pack::LoadedPack::load_from_dir(&bad_pack_dir).is_err());
+
+    // Chemin absolu autorisé sous `/vault`
+    std::fs::write(
+        bad_pack_dir.join("pack.yaml"),
+        "version: 1\nid: ok-v3\nname: OkVault\nvault_dir: \"/vault/mon-projet\"\n",
+    )
+    .expect("write");
+    let ok_loaded = trimtab::pack::LoadedPack::load_from_dir(&bad_pack_dir).expect("ok /vault");
+    assert_eq!(
+        ok_loaded.vault_dir.as_deref(),
+        Some(Path::new("/vault/mon-projet"))
+    );
+}

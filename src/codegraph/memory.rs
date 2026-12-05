@@ -2,7 +2,7 @@
 //! et recherche hybride Qdrant + graphe SQLite (D003, D004, D006, D011).
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
@@ -38,6 +38,10 @@ pub enum MemoryError {
     ProjectNotFound(String),
     #[error("répertoire vault introuvable : {0}")]
     MissingVaultDir(PathBuf),
+    #[error("aucun vault_dir configuré pour le projet '{0}' (renseignez vault_dir dans pack.yaml ou dans la requête)")]
+    VaultDirNotConfigured(String),
+    #[error("chemin vault_dir invalide ou interdit (anti-path-traversal) : {0}")]
+    InvalidVaultPath(String),
     #[error("erreur d'inférence embeddings : {0}")]
     Inference(#[from] InferenceError),
     #[error("erreur Qdrant : {0}")]
@@ -109,6 +113,42 @@ impl MemoryEngine {
             codegraph,
             qdrant,
         })
+    }
+
+    /// Résout le répertoire vault à indexer : utilise `requested` si fourni, sinon `pack.vault_dir`.
+    /// Rejette tout composant `..` (anti-path-traversal).
+    pub fn resolve_vault_dir(
+        &self,
+        project_id: &str,
+        requested: Option<&Path>,
+    ) -> Result<PathBuf, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let candidate = match requested {
+            Some(path) if !path.as_os_str().is_empty() => {
+                for comp in path.components() {
+                    if matches!(comp, Component::ParentDir) {
+                        return Err(MemoryError::InvalidVaultPath(path.display().to_string()));
+                    }
+                }
+                path.to_path_buf()
+            }
+            _ => pack
+                .vault_dir
+                .clone()
+                .ok_or_else(|| MemoryError::VaultDirNotConfigured(project_id.to_string()))?,
+        };
+        Ok(candidate)
+    }
+
+    /// Variante ergonomique utilisant `pack.yaml:vault_dir` par défaut lorsque `requested` est `None`.
+    pub async fn index_vault_resolved(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        requested: Option<&Path>,
+    ) -> Result<VaultIndexReport, MemoryError> {
+        let resolved = self.resolve_vault_dir(project_id, requested)?;
+        self.index_vault(actor, project_id, &resolved).await
     }
 
     /// Indexe un vault Obsidian dans Qdrant (hors `90-Archives/` et `99-Pieces-jointes/`, D004)
