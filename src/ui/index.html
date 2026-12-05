@@ -1,96 +1,683 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trimtab — Poste de pilotage</title>
+<title>Trimtab — Poste de pilotage &amp; Administration</title>
 <style>
-:root{--bg:#0f1419;--panel:#161d26;--line:#263241;--text:#e6edf3;--muted:#8b9bb0;--accent:#4ea1ff;--warn:#f59e0b;--ok:#22c55e;--danger:#ef4444}
+:root{
+  --bg:#090d14;--bg2:#0e1520;--panel:#121b28;--panel2:#172233;--line:#223147;--line2:#2e425e;
+  --text:#e8eef7;--muted:#889bb5;--soft:#5e7390;
+  --accent:#38bdf8;--accent2:#6366f1;--accent-bg:rgba(56,189,248,.12);
+  --ok:#22c55e;--ok-bg:rgba(34,197,94,.13);
+  --warn:#f59e0b;--warn-bg:rgba(245,158,11,.14);
+  --danger:#ef4444;--danger-bg:rgba(239,68,68,.14);
+  --shadow:0 10px 30px rgba(0,0,0,.35);--r:10px;--r-sm:7px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+[data-theme="light"]{
+  --bg:#f4f7fb;--bg2:#ebf0f7;--panel:#ffffff;--panel2:#f8fafd;--line:#dce4ef;--line2:#c5d2e3;
+  --text:#0f172a;--muted:#526581;--soft:#7b8ea8;
+  --accent:#0284c7;--accent2:#4f46e5;--accent-bg:rgba(2,132,199,.1);
+  --ok:#16a34a;--ok-bg:rgba(22,163,74,.11);
+  --warn:#d97706;--warn-bg:rgba(217,119,6,.12);
+  --danger:#dc2626;--danger-bg:rgba(220,38,38,.12);
+  --shadow:0 8px 24px rgba(15,23,42,.07);
+}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-header h1{margin:0;font-size:16px;letter-spacing:.3px}
-.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-select,input,button{background:#0b1015;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
-button{cursor:pointer;background:#1d2a3a}
-button:hover{border-color:var(--accent)}
-button.primary{background:#1d4ed8;border-color:#2563eb}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;padding:16px;max-width:1400px;margin:0 auto}
-section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px}
-section h2{margin:0;font-size:14px;display:flex;justify-content:space-between;align-items:center}
-.card{background:#0d131a;border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px}
-.card.blocking{border-left:3px solid var(--warn)}
-.meta{font-size:12px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
-.badge{padding:2px 6px;border-radius:4px;background:#1f2937;font-size:11px}
-.badge.warn{background:#451a03;color:#fbbf24}
-.badge.ok{background:#052e16;color:#4ade80}
-.row{display:flex;gap:6px;flex-wrap:wrap}
-.empty{color:var(--muted);font-style:italic;font-size:13px}
-pre{background:#090d12;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:280px;font-size:12px;margin:0}
+html,body{height:100%}
+body{margin:0;font-family:var(--sans);background:var(--bg);color:var(--text);font-size:13.5px;line-height:1.45;display:flex;overflow:hidden}
 a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Sidebar */
+.sidebar{width:236px;flex:0 0 236px;background:var(--bg2);border-right:1px solid var(--line);display:flex;flex-direction:column;height:100vh;transition:transform .2s}
+.brand{display:flex;align-items:center;gap:10px;padding:16px 16px 14px;border-bottom:1px solid var(--line)}
+.brand-logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;color:#fff;box-shadow:0 4px 14px rgba(56,189,248,.28)}
+.brand-title{font-weight:700;font-size:15px;letter-spacing:.2px}
+.brand-sub{font-size:11px;color:var(--muted)}
+.nav{padding:10px 8px;flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
+.nav-section{font-size:10.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--soft);padding:10px 10px 4px;font-weight:600}
+.nav-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--r-sm);color:var(--muted);cursor:pointer;border:1px solid transparent;background:transparent;font:inherit;width:100%;text-align:left;transition:background .12s,color .12s}
+.nav-item:hover{background:var(--panel);color:var(--text)}
+.nav-item.active{background:var(--accent-bg);color:var(--accent);border-color:rgba(56,189,248,.25);font-weight:600}
+.nav-left{display:flex;align-items:center;gap:9px;min-width:0}
+.nav-left svg{width:15px;height:15px;flex:0 0 15px;opacity:.9}
+.nav-pill{font-size:11px;padding:1px 6px;border-radius:99px;background:var(--panel2);color:var(--muted);font-variant-numeric:tabular-nums}
+.nav-pill.warn{background:var(--warn-bg);color:var(--warn);font-weight:600}
+.sidebar-foot{padding:10px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.off{background:var(--danger);box-shadow:none}
+
+/* Main shell */
+.shell{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
+.topbar{height:54px;flex:0 0 54px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 18px}
+.topbar-left{display:flex;align-items:center;gap:10px;min-width:0}
+.page-title{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.content{flex:1;overflow-y:auto;padding:18px 20px 32px}
+.view{display:none;max-width:1440px;margin:0 auto;animation:fade .15s ease}
+.view.active{display:block}
+@keyframes fade{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+/* Controls & Inputs */
+select,input,textarea,button{font-family:inherit;font-size:13px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--bg2);color:var(--text);padding:6px 10px;outline:none;transition:border-color .12s,background .12s}
+select:focus,input:focus,textarea:focus{border-color:var(--accent)}
+textarea{resize:vertical;min-height:64px;width:100%}
+button{cursor:pointer;background:var(--panel2);font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+button:hover{border-color:var(--accent);background:var(--panel)}
+button.primary{background:linear-gradient(135deg,#0284c7,#4f46e5);border-color:transparent;color:#fff}
+button.primary:hover{filter:brightness(1.09)}
+button.ok{background:var(--ok-bg);border-color:rgba(34,197,94,.35);color:var(--ok)}
+button.warn{background:var(--warn-bg);border-color:rgba(245,158,11,.35);color:var(--warn)}
+button.danger{background:var(--danger-bg);border-color:rgba(239,68,68,.35);color:var(--danger)}
+button.sm{padding:4px 8px;font-size:12px}
+button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+button.ghost:hover{background:var(--panel2);color:var(--text)}
+
+/* Layout grids & cards */
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:4px;box-shadow:var(--shadow)}
+.kpi-label{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+.kpi-val{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.kpi-sub{font-size:11.5px;color:var(--soft)}
+.kpi.warn{border-color:rgba(245,158,11,.4)}
+.kpi.warn .kpi-val{color:var(--warn)}
+
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:15px;display:flex;flex-direction:column;gap:12px;box-shadow:var(--shadow)}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.panel-title{margin:0;font-size:14px;font-weight:650;display:flex;align-items:center;gap:8px}
+.item-card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r-sm);padding:11px 12px;display:flex;flex-direction:column;gap:7px;transition:border-color .12s}
+.item-card:hover{border-color:var(--line2)}
+.item-card.blocking{border-left:3px solid var(--warn)}
+.item-card.danger{border-left:3px solid var(--danger)}
+.item-card.selected{border-color:var(--accent);background:var(--accent-bg)}
+
+/* Badges */
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:99px;font-size:11px;font-weight:600;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.badge.accent{background:var(--accent-bg);color:var(--accent);border-color:rgba(56,189,248,.3)}
+.badge.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(34,197,94,.3)}
+.badge.warn{background:var(--warn-bg);color:var(--warn);border-color:rgba(245,158,11,.35)}
+.badge.danger{background:var(--danger-bg);color:var(--danger);border-color:rgba(239,68,68,.35)}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.meta{font-size:12px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.empty{color:var(--soft);font-style:italic;padding:12px 4px;font-size:13px}
+.mono{font-family:var(--mono);font-size:12px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:11px;overflow:auto;max-height:360px;font-family:var(--mono);font-size:12px;margin:0;white-space:pre-wrap;word-break:break-word}
+
+/* Kanban */
+.kanban{display:grid;grid-template-columns:repeat(6,minmax(215px,1fr));gap:10px;overflow-x:auto;padding-bottom:6px}
+.col{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r);padding:10px;display:flex;flex-direction:column;gap:8px;min-height:240px}
+.col-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);padding-bottom:6px;border-bottom:1px solid var(--line)}
+
+/* Tables & Tabs */
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);font-weight:600;background:var(--bg2)}
+tr:hover td{background:rgba(56,189,248,.04)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px;flex-wrap:wrap}
+.tab{padding:5px 11px;border-radius:var(--r-sm);background:transparent;border:1px solid transparent;color:var(--muted);font-size:12.5px;cursor:pointer}
+.tab.active{background:var(--accent-bg);color:var(--accent);border-color:rgba(56,189,248,.28);font-weight:600}
+
+/* SVG Graph Canvas */
+.graph-canvas{width:100%;height:260px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
+.graph-node{cursor:pointer}
+.graph-node:hover rect{stroke:var(--accent);stroke-width:2}
+
+/* Modal & Toast */
+.modal-backdrop{position:fixed;inset:0;background:rgba(4,8,15,.68);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal-backdrop.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:12px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;padding:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:11.5px;color:var(--muted);font-weight:600}
+.toasts{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:80;max-width:360px}
+.toast{background:var(--panel);border:1px solid var(--line2);border-left:3px solid var(--accent);border-radius:var(--r-sm);padding:10px 13px;font-size:12.5px;box-shadow:var(--shadow);animation:fade .15s ease}
+.toast.ok{border-left-color:var(--ok)}
+.toast.err{border-left-color:var(--danger)}
+.banner-info{background:var(--accent-bg);border:1px solid rgba(56,189,248,.3);border-radius:var(--r-sm);padding:9px 12px;font-size:12.5px;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.menu-btn{display:none}
+@media(max-width:900px){
+  .sidebar{position:fixed;left:0;top:0;z-index:40;transform:translateX(-100%)}
+  .sidebar.open{transform:none}
+  .menu-btn{display:inline-flex}
+  .grid-2{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>Trimtab <span class="badge">v0.1</span></h1>
-  <div class="controls">
-    <label>Projet <select id="projectSelect"></select></label>
-    <input id="humanActor" value="thibaut" size="10" title="Identité humaine locale">
-    <button onclick="refreshAll()">Actualiser</button>
-    <a href="/openapi.json" target="_blank">OpenAPI</a>
-  </div>
-</header>
-<main>
-  <section>
-    <h2>Boîte d'attentes utilisateur <span id="waitsCount" class="badge warn">0</span></h2>
-    <div id="waitsList" class="empty">Chargement…</div>
-  </section>
-  <section>
-    <h2>Tâches actives <span id="activeCount" class="badge">0</span></h2>
-    <div id="activeList" class="empty">Chargement…</div>
-  </section>
-  <section>
-    <h2>Tâches suspendues (Push/Pop) <span id="suspendedCount" class="badge">0</span></h2>
-    <div id="suspendedList" class="empty">Chargement…</div>
-  </section>
-  <section>
-    <h2>Inbox <span id="inboxCount" class="badge">0</span></h2>
-    <div class="row">
-      <input id="inboxTitle" placeholder="Capturer une idée ou demande…" style="flex:1">
-      <button class="primary" onclick="captureInbox()">Ajouter</button>
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M12 7l6 5-6 5"/><path d="M6 10v4"/></svg>
     </div>
-    <div id="inboxList" class="empty">Chargement…</div>
-  </section>
-  <section>
-    <h2>Dépôts &amp; Réplication <span id="reposCount" class="badge">0</span></h2>
-    <div id="reposList" class="empty">Chargement…</div>
-  </section>
-  <section style="grid-column:1/-1">
-    <h2>Paquet JSON Just-In-Time <span id="jitTitle" class="meta">Cliquez sur une tâche</span></h2>
-    <pre id="jitPreview">{}</pre>
-  </section>
-</main>
+    <div>
+      <div class="brand-title">Trimtab</div>
+      <div class="brand-sub" id="versionTag">Moteur v0.1</div>
+    </div>
+  </div>
+  <nav class="nav" id="sidebarNav">
+    <div class="nav-section">Pilotage</div>
+    <button class="nav-item active" data-view="dashboard">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>Tableau de bord</span>
+    </button>
+    <button class="nav-item" data-view="tasks">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Tâches &amp; Protocole</span>
+      <span class="nav-pill" id="navTasksCount">0</span>
+    </button>
+    <button class="nav-item" data-view="waits">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>Attentes &amp; Inbox</span>
+      <span class="nav-pill warn" id="navWaitsCount">0</span>
+    </button>
+
+    <div class="nav-section">Intelligence &amp; Code</div>
+    <button class="nav-item" data-view="graph">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5L11 15.5M15.5 7.5L13 15.5"/></svg>Graphe &amp; Mémoire</span>
+      <span class="nav-pill" id="navSymbolsCount">0</span>
+    </button>
+    <button class="nav-item" data-view="repos">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Dépôts &amp; Forges</span>
+      <span class="nav-pill" id="navReposCount">0</span>
+    </button>
+    <button class="nav-item" data-view="advisor">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 1 7 7c0 2.8-1.5 5-3.5 6.2L15 19H9l-.5-3.8C6.5 14 5 11.8 5 9a7 7 0 0 1 7-7z"/><path d="M9 22h6"/></svg>Conseiller &amp; JiT Tests</span>
+    </button>
+
+    <div class="nav-section">Gouvernance</div>
+    <button class="nav-item" data-view="audit">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>Journal d'Audit</span>
+    </button>
+    <button class="nav-item" data-view="admin">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Administration</span>
+    </button>
+  </nav>
+  <div class="sidebar-foot">
+    <span><span class="dot" id="healthDot"></span><span id="healthText">En ligne</span></span>
+    <a href="/openapi.json" target="_blank" title="Contrat OpenAPI 3.1">OpenAPI</a>
+  </div>
+</aside>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="menu-btn sm" id="menuToggle" title="Menu">☰</button>
+      <div class="page-title" id="pageTitle">Tableau de bord</div>
+    </div>
+    <div class="topbar-right">
+      <select id="projectSelect" title="Projet actif (multi-projets D011)"></select>
+      <select id="roleSelect" title="Rôle local (D010 : human vs agent)">
+        <option value="human">Rôle : human</option>
+        <option value="agent">Rôle : agent</option>
+      </select>
+      <input id="actorInput" value="thibaut" style="width:105px" title="Identité locale (X-Trimtab-Actor)">
+      <input id="bearerInput" type="password" placeholder="Bearer JWT (OIDC)" style="width:140px;display:none" title="Jeton Bearer OIDC">
+      <button class="sm" id="btnRefresh" title="Actualiser (R)">↻ Actualiser</button>
+      <button class="sm ghost" id="btnTheme" title="Basculer thème Clair/Sombre">◐</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- 1. DASHBOARD -->
+    <section class="view active" id="view-dashboard">
+      <div class="kpi-grid" id="dashKpis"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Attentes utilisateur prioritaires <span class="badge warn" id="dashWaitsBadge">0</span></h2>
+            <button class="sm" data-goto="waits">Tout voir →</button>
+          </div>
+          <div id="dashWaitsList" class="empty">Chargement…</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Tâches en cours &amp; suspendues</h2>
+            <div class="row">
+              <button class="sm primary" id="btnQuickNewTask">+ Tâche</button>
+              <button class="sm" data-goto="tasks">Board →</button>
+            </div>
+          </div>
+          <div id="dashTasksList" class="empty">Chargement…</div>
+        </div>
+      </div>
+      <div style="height:14px"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Capture rapide Inbox</h2>
+            <button class="sm" data-goto="waits">Ouvrir Inbox →</button>
+          </div>
+          <div class="row">
+            <input id="dashInboxTitle" placeholder="Idée, bug annexe, décision à noter…" style="flex:1">
+            <button class="primary" id="btnDashInboxAdd">Capturer</button>
+          </div>
+          <div id="dashInboxList" class="empty">Chargement…</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Derniers événements d'audit</h2>
+            <button class="sm" data-goto="audit">Journal complet →</button>
+          </div>
+          <div id="dashAuditList" class="empty">Chargement…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. TASKS & PROTOCOL -->
+    <section class="view" id="view-tasks">
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-head">
+          <div class="row">
+            <h2 class="panel-title">Cycle de vie à portes</h2>
+            <select id="taskProfileFilter">
+              <option value="">Tous les profils</option>
+              <option value="leger">leger</option>
+              <option value="standard">standard</option>
+              <option value="critique">critique</option>
+            </select>
+            <input id="taskSearchInput" placeholder="Filtrer par titre ou ID…" style="width:200px">
+          </div>
+          <div class="row">
+            <button class="primary" id="btnNewTask">+ Nouvelle tâche</button>
+          </div>
+        </div>
+        <div class="kanban" id="kanbanBoard"></div>
+      </div>
+
+      <div class="panel" id="taskInspectorPanel">
+        <div class="panel-head">
+          <h2 class="panel-title">Inspecteur de tâche &amp; Paquet Just-In-Time <span class="badge accent" id="inspTaskBadge">Aucune sélection</span></h2>
+          <div class="row" id="inspActions"></div>
+        </div>
+        <div id="taskInspectorBody" class="empty">Cliquez sur une tâche du tableau pour inspecter ses portes, enregistrer une preuve, déclencher une transition ou lancer une urgence Push/Pop.</div>
+      </div>
+    </section>
+
+    <!-- 3. WAITS & INBOX -->
+    <section class="view" id="view-waits">
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Boîte d'attentes utilisateur (D010) <span class="badge warn" id="waitsViewBadge">0</span></h2>
+            <button class="sm primary" id="btnOpenWaitModal">+ Ouvrir une attente</button>
+          </div>
+          <div id="waitsViewList" class="empty">Chargement…</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Inbox de capture <span class="badge" id="inboxViewBadge">0</span></h2>
+            <button class="sm" id="btnInboxTriageAdvisor">✦ Triage Conseiller</button>
+          </div>
+          <div class="row">
+            <input id="inboxTitleInput" placeholder="Titre court…" style="flex:1">
+            <input id="inboxBodyInput" placeholder="Détails optionnels…" style="flex:1">
+            <button class="primary" id="btnAddInbox">Ajouter</button>
+          </div>
+          <div id="inboxViewList" class="empty">Chargement…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. GRAPH & MEMORY -->
+    <section class="view" id="view-graph">
+      <div class="grid-2" style="margin-bottom:14px">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Explorateur AST (9 langages — SQLite WAL)</h2>
+            <span class="badge accent" id="graphStatsBadge">0 symboles</span>
+          </div>
+          <div class="row">
+            <input id="graphQueryInput" placeholder="Rechercher un symbole (ex. OidcVerifier, extract_actor)…" style="flex:1">
+            <button class="primary" id="btnGraphSearch">Rechercher</button>
+          </div>
+          <div id="graphResultsList" style="max-height:300px;overflow-y:auto" class="empty">Saisissez un nom de symbole ou cliquez sur Rechercher.</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Visualisation Relations &amp; Impact <span class="badge" id="graphFocusBadge">—</span></h2>
+            <div class="row">
+              <select id="impactDepthSelect" title="Profondeur BFS">
+                <option value="1">Profondeur 1</option>
+                <option value="2" selected>Profondeur 2</option>
+                <option value="3">Profondeur 3</option>
+              </select>
+            </div>
+          </div>
+          <svg class="graph-canvas" id="graphSvg" viewBox="0 0 680 260" aria-label="Graphe de relations"></svg>
+          <div id="graphImpactBox" class="empty">Sélectionnez un symbole à gauche pour explorer ses appelants, appelés et tests à relancer.</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Recherche Hybride Mémoire (Qdrant + SQLite)</h2>
+          </div>
+          <div class="row">
+            <input id="memQueryInput" placeholder="Question ou concept (vault Obsidian + code)…" style="flex:1">
+            <button class="primary" id="btnMemSearch">Interroger</button>
+          </div>
+          <div id="memSearchResult" class="empty">Fonctionne avec Qdrant ou en repli gracieux SQLite si les embeddings sont en mode off.</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Ré-indexation Git éphémère (D012)</h2>
+          </div>
+          <div class="grid-2" style="gap:8px">
+            <input id="reindexRepoId" placeholder="repo_id (ex. trimtab-main)">
+            <input id="reindexBranch" placeholder="branche (optionnel, ex. main)">
+          </div>
+          <div class="row">
+            <input id="reindexUrl" placeholder="URL Git (https://... ou bundle/miroir)" style="flex:1">
+            <input id="reindexTokenEnv" placeholder="token_env (optionnel)" style="width:165px">
+            <button class="primary" id="btnTriggerReindex">Indexer</button>
+          </div>
+          <div id="reindexOutput" class="meta">Clone temporaire dans /tmp/trimtab-work nettoyé automatiquement au Drop.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. REPOS & FORGES -->
+    <section class="view" id="view-repos">
+      <div class="grid-2" style="margin-bottom:14px">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Dépôts déclarés (`repos.yaml`)</h2>
+            <button class="sm" id="btnProcessJobs">▶ Traiter la file de jobs</button>
+          </div>
+          <div id="reposCatalogList" class="empty">Chargement…</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Déclencher une réplication ciblée</h2>
+          </div>
+          <div class="row">
+            <input id="syncRepoId" placeholder="repo_id" style="width:150px">
+            <input id="syncRefName" value="refs/heads/main" placeholder="ref_name" style="flex:1">
+            <input id="syncCommitSha" placeholder="commit SHA" style="flex:1">
+            <button class="primary" id="btnManualSync">Synchroniser</button>
+          </div>
+          <div class="meta">Garde-fou D013 : aucun force-push automatique. En cas de divergence miroir, une attente humaine bloquante est ouverte.</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2 class="panel-title">États de synchronisation</h2></div>
+          <div id="reposSyncStates" class="empty">Aucun état enregistré.</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2 class="panel-title">File de jobs (`replication_jobs`)</h2></div>
+          <div id="reposJobsList" class="empty">Aucun job dans la file.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. ADVISOR & JIT CATCHING TESTS -->
+    <section class="view" id="view-advisor">
+      <div class="banner-info" style="margin-bottom:14px">
+        <span><strong>Pilier 3 — Conseiller Cognitif strictement lecture seule</strong> (<span class="mono">advisory_only: true</span>) : zéro mutation d'état, zéro contournement des portes. Inclut les <strong>Catching Just-in-Time Tests</strong> (paradigme Meta 2026).</span>
+        <span class="badge accent" id="advisorModeBadge">mode: off</span>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div class="row">
+            <label class="meta">Tâche cible :</label>
+            <select id="advisorTaskSelect" style="min-width:240px"></select>
+          </div>
+          <div class="row">
+            <button class="primary" data-advisor="jit-tests">⚡ JiT Catching Tests</button>
+            <button data-advisor="review">Avocat du diable</button>
+            <button data-advisor="contradictions">Contradictions Vault</button>
+            <button data-advisor="resume-brief">Brief de reprise</button>
+            <button data-advisor="triage-inbox">Triage Inbox</button>
+          </div>
+        </div>
+        <div class="between">
+          <div class="meta" id="advisorMeta">Sélectionnez une action pour exécuter le conseiller.</div>
+          <button class="sm" id="btnCopyAdvisor">Copier le rapport</button>
+        </div>
+        <pre id="advisorOutput">En attente d'invocation…</pre>
+      </div>
+    </section>
+
+    <!-- 7. AUDIT -->
+    <section class="view" id="view-audit">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Journal d'audit immuable</h2>
+          <div class="row">
+            <input id="auditFilterInput" placeholder="Filtrer par action, acteur, entité…" style="width:240px">
+            <button class="sm" id="btnAuditRefresh">Actualiser</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Date</th><th>Action</th><th>Entité</th><th>Acteur</th><th>Rôle</th><th>Détails</th></tr></thead>
+            <tbody id="auditTableBody"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. ADMINISTRATION -->
+    <section class="view" id="view-admin">
+      <div class="banner-info" style="margin-bottom:14px">
+        <span><strong>Console d'Administration Trimtab</strong> — Supervision moteur, SQLite WAL, sécurité OIDC/Zitadel, inspection complète des packs déclaratifs et génération Bootstrap/MCP. Les actions de maintenance exigent le rôle <strong>human</strong> (D010).</span>
+        <div class="row">
+          <button class="primary sm" id="btnAdminReloadPacks">↻ Recharger les packs à chaud</button>
+          <button class="warn sm" id="btnAdminWalCheckpoint">⛁ Checkpoint SQLite WAL</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="adminKpis"></div>
+
+      <div class="grid-2" style="margin-bottom:14px">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Moteur &amp; Capacités compilées</h2>
+            <span class="badge ok" id="adminQdrantBadge">Qdrant</span>
+          </div>
+          <div id="adminEngineTable"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Sécurité OIDC / Zitadel &amp; Permissions (D010)</h2>
+            <span class="badge" id="adminOidcBadge">Mode local</span>
+          </div>
+          <div id="adminSecurityBox"></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px">
+        <div class="panel-head">
+          <h2 class="panel-title">Inspecteur du Pack actif : <span class="badge accent" id="adminPackTitle">—</span></h2>
+          <div class="tabs" id="adminPackTabs">
+            <button class="tab active" data-ptab="protocol">Protocole &amp; Portes</button>
+            <button class="tab" data-ptab="rules">Règles atomiques</button>
+            <button class="tab" data-ptab="inference">Inférence (D006)</button>
+            <button class="tab" data-ptab="repos">Dépôts (D008)</button>
+            <button class="tab" data-ptab="tables">Tables SQLite</button>
+          </div>
+        </div>
+        <div id="adminPackContent" class="empty">Chargement du pack…</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Kit Bootstrap `AGENTS.md` généré</h2>
+            <button class="sm" id="btnCopyAgentsMd">Copier AGENTS.md</button>
+          </div>
+          <pre id="adminAgentsMd">Chargement…</pre>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Configuration MCP HTTP &amp; Outils (<span id="adminMcpCount">0</span>)</h2>
+            <button class="sm" id="btnCopyMcpCfg">Copier Config MCP</button>
+          </div>
+          <pre id="adminMcpCfg">Chargement…</pre>
+          <div id="adminMcpToolsList" class="row" style="max-height:140px;overflow-y:auto"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- MODAL -->
+<div class="modal-backdrop" id="modalBackdrop">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="between">
+      <h3 id="modalTitle" style="margin:0;font-size:15px">Action</h3>
+      <button class="sm ghost" id="modalClose">✕</button>
+    </div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
 <script>
 const $ = id => document.getElementById(id);
-let currentProject = "default";
+const state = {
+  project: "default",
+  view: "dashboard",
+  adminPackTab: "protocol",
+  projects: [],
+  tasks: [],
+  waits: [],
+  inbox: [],
+  audit: [],
+  reposStatus: { sync_states: [], jobs: [] },
+  overview: null,
+  packDetail: null,
+  bootstrapKit: null,
+  selectedTaskId: null,
+  selectedTaskJit: null,
+  graphSymbols: [],
+  selectedSymbol: null,
+  oidcEnabled: false
+};
 
-function humanHeaders() {
-  return {
-    "Content-Type": "application/json",
-    "X-Trimtab-Actor": $("humanActor").value || "human",
-    "X-Trimtab-Role": "human"
-  };
+const VIEW_TITLES = {
+  dashboard: "Tableau de bord",
+  tasks: "Tâches & Protocole à portes",
+  waits: "Attentes utilisateur & Inbox",
+  graph: "Graphe de code AST & Mémoire Qdrant",
+  repos: "Dépôts & Réplication événementielle",
+  advisor: "Conseiller Cognitif & JiT Catching Tests",
+  audit: "Journal d'Audit immuable",
+  admin: "Administration du moteur Trimtab"
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+}
+
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n < 1024) return `${n} o`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} Ko`;
+  return `${(n / 1048576).toFixed(2)} Mo`;
+}
+
+function fmtUptime(s) {
+  const n = Number(s || 0);
+  const h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), sec = n % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+}
+
+function toast(msg, type = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function authHeaders() {
+  const h = { "Content-Type": "application/json" };
+  const bearer = $("bearerInput").value.trim();
+  if (bearer) {
+    h["Authorization"] = `Bearer ${bearer}`;
+  } else {
+    h["X-Trimtab-Actor"] = $("actorInput").value.trim() || "thibaut";
+    h["X-Trimtab-Role"] = $("roleSelect").value || "human";
+    h["X-Trimtab-Session"] = `ui-${h["X-Trimtab-Actor"]}`;
+  }
+  return h;
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.message || res.statusText);
+  const headers = Object.assign({}, authHeaders(), opts.headers || {});
+  const res = await fetch(path, { ...opts, headers });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
   return data;
+}
+
+function openModal(title, html, onSubmit) {
+  $("modalTitle").textContent = title;
+  $("modalBody").innerHTML = html;
+  $("modalBackdrop").classList.add("open");
+  const form = $("modalBody").querySelector("form");
+  if (form && onSubmit) {
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      try {
+        await onSubmit(new FormData(form));
+        closeModal();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  }
+}
+
+function closeModal() {
+  $("modalBackdrop").classList.remove("open");
+  $("modalBody").innerHTML = "";
+}
+
+function setView(viewName) {
+  state.view = viewName;
+  $("pageTitle").textContent = VIEW_TITLES[viewName] || "Trimtab";
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${viewName}`));
+  document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === viewName));
+  $("sidebar").classList.remove("open");
+  if (viewName === "admin") loadAdminData().catch(e => toast(e.message, "err"));
+  if (viewName === "graph" && !state.graphSymbols.length) runGraphSearch("").catch(() => {});
+}
+
+async function init() {
+  const savedTheme = localStorage.getItem("trimtab-theme");
+  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+
+  try {
+    const h = await fetch("/healthz").then(r => r.json());
+    $("versionTag").textContent = `Moteur v${h.version} • WAL`;
+    state.oidcEnabled = Boolean(h.oidc_enabled);
+    if (state.oidcEnabled) {
+      $("bearerInput").style.display = "inline-block";
+      $("roleSelect").style.display = "none";
+      $("actorInput").style.display = "none";
+    }
+    $("healthDot").className = h.status === "ok" ? "dot" : "dot off";
+    $("healthText").textContent = h.status === "ok" ? `WAL • ${h.projects_count} projet(s)` : "Dégradé";
+  } catch {
+    $("healthDot").className = "dot off";
+    $("healthText").textContent = "Hors ligne";
+  }
+
+  await loadProjects();
+  await refreshAll();
 }
 
 async function loadProjects() {
   const projects = await api("/v1/projects");
+  state.projects = projects;
   const sel = $("projectSelect");
   sel.innerHTML = "";
   for (const p of projects) {
@@ -99,137 +686,981 @@ async function loadProjects() {
     opt.textContent = `${p.project_id} (${p.pack_id})`;
     sel.appendChild(opt);
   }
-  if (projects.length > 0) currentProject = projects[0].project_id;
-  sel.onchange = () => { currentProject = sel.value; refreshAll(); };
-}
-
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const preferred = projects.find(p => p.project_id === "trimtab") || projects[0];
+  if (preferred) {
+    state.project = preferred.project_id;
+    sel.value = state.project;
+  }
 }
 
 async function refreshAll() {
-  const p = encodeURIComponent(currentProject);
-  const [waitsRes, tasksRes, inboxRes, reposRes] = await Promise.all([
-    api(`/v1/projects/${p}/waits?limit=50`),
-    api(`/v1/projects/${p}/tasks?limit=100`),
-    api(`/v1/projects/${p}/inbox?limit=50`),
-    api(`/v1/projects/${p}/repos/status?limit=30`)
-  ]);
-  renderWaits(waitsRes.waits || []);
-  renderTasks(tasksRes.tasks || []);
-  renderInbox(inboxRes.items || []);
-  renderRepos(reposRes.sync_states || []);
+  const p = encodeURIComponent(state.project);
+  try {
+    const [tasksRes, waitsRes, inboxRes, reposRes, auditRes, overviewRes, packRes] = await Promise.all([
+      api(`/v1/projects/${p}/tasks?limit=150`),
+      api(`/v1/projects/${p}/waits?limit=80`),
+      api(`/v1/projects/${p}/inbox?limit=80`),
+      api(`/v1/projects/${p}/repos/status?limit=40`),
+      api(`/v1/projects/${p}/audit?limit=80`),
+      api("/v1/admin/overview"),
+      api(`/v1/admin/projects/${p}/pack`)
+    ]);
+    state.tasks = tasksRes.tasks || [];
+    state.waits = waitsRes.waits || [];
+    state.inbox = inboxRes.items || [];
+    state.reposStatus = reposRes;
+    state.audit = auditRes.events || [];
+    state.overview = overviewRes;
+    state.packDetail = packRes;
+
+    renderAll();
+    if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
+      await inspectTask(state.selectedTaskId, false);
+    }
+    if (state.view === "admin") await loadBootstrapKit();
+  } catch (err) {
+    toast(`Erreur chargement : ${err.message}`, "err");
+  }
 }
 
-function renderRepos(states) {
-  $("reposCount").textContent = states.length;
-  if (!states.length) { $("reposList").innerHTML = '<div class="empty">Aucun dépôt synchronisé.</div>'; return; }
-  $("reposList").innerHTML = states.map(s => `
-    <div class="card ${s.sync_status === "diverged" ? "blocking" : ""}">
-      <div><strong>${esc(s.repo_id)}</strong> <span class="badge ${s.sync_status === "synced" ? "ok" : "warn"}">${esc(s.sync_status)}</span></div>
-      <div class="meta"><span>${esc(s.local_provider)} → ${esc(s.mirror_target)}</span>${s.last_synced_sha ? `<span>sha: ${esc(s.last_synced_sha.slice(0,8))}</span>` : ""}</div>
-      ${s.blocking_wait_id ? `<div class="meta">Attente bloquante : <strong>${esc(s.blocking_wait_id)}</strong></div>` : ""}
-    </div>`).join("");
+function renderAll() {
+  const activeTasks = state.tasks.filter(t => !["suspendue", "clos"].includes(t.state));
+  const openInbox = state.inbox.filter(i => i.status === "new" || i.status === "triaged");
+  const metrics = state.packDetail?.metrics || {};
+
+  $("navTasksCount").textContent = activeTasks.length;
+  $("navWaitsCount").textContent = state.waits.length;
+  $("navWaitsCount").className = state.waits.length ? "nav-pill warn" : "nav-pill";
+  $("navSymbolsCount").textContent = metrics.code_symbols ?? 0;
+  $("navReposCount").textContent = (state.packDetail?.repos?.repositories || []).length;
+  $("graphStatsBadge").textContent = `${metrics.code_symbols ?? 0} symboles • ${metrics.code_edges ?? 0} arêtes`;
+
+  renderDashboard(metrics, activeTasks, openInbox);
+  renderKanban();
+  renderWaitsAndInbox(openInbox);
+  renderRepos();
+  renderAdvisorSelector();
+  renderAudit();
+  renderAdmin();
 }
 
-function renderWaits(waits) {
-  $("waitsCount").textContent = waits.length;
-  if (!waits.length) { $("waitsList").innerHTML = '<div class="empty">Aucune attente ouverte.</div>'; return; }
-  $("waitsList").innerHTML = waits.map(w => `
-    <div class="card ${w.blocking ? "blocking" : ""}">
-      <div><strong>${esc(w.id)}</strong> <span class="badge warn">${esc(w.kind)}</span> ${w.task_id ? `<span class="badge">${esc(w.task_id)}</span>` : ""}</div>
-      <div>${esc(w.prompt)}</div>
-      <div class="row">
-        <input id="note-${esc(w.id)}" placeholder="Note de résolution…" style="flex:1">
-        <button class="primary" onclick="resolveWait('${esc(w.id)}')">Résoudre (humain)</button>
+function renderDashboard(m, activeTasks, openInbox) {
+  const blocking = m.waits_blocking_open ?? state.waits.filter(w => w.blocking).length;
+  const st = state.overview?.storage;
+  const qOk = state.overview?.engine?.qdrant_reachable;
+  $("dashKpis").innerHTML = `
+    <div class="kpi ${blocking > 0 ? "warn" : ""}">
+      <div class="kpi-label">Attentes bloquantes</div>
+      <div class="kpi-val">${blocking}</div>
+      <div class="kpi-sub">${state.waits.length} attente(s) ouverte(s)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Tâches actives</div>
+      <div class="kpi-val">${activeTasks.length}</div>
+      <div class="kpi-sub">${m.tasks_suspended ?? 0} suspendue(s) • ${m.tasks_closed ?? 0} close(s)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Inbox ouverte</div>
+      <div class="kpi-val">${openInbox.length}</div>
+      <div class="kpi-sub">Capture rapide sans bruit</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Graphe AST (9 langages)</div>
+      <div class="kpi-val">${m.code_symbols ?? 0}</div>
+      <div class="kpi-sub">${m.code_files ?? 0} fichiers • ${m.code_edges ?? 0} arêtes</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">SQLite WAL</div>
+      <div class="kpi-val">${st ? fmtBytes(st.db_size_bytes) : "—"}</div>
+      <div class="kpi-sub">WAL: ${st ? fmtBytes(st.wal_size_bytes) : "—"} • Qdrant: ${qOk ? "OK" : "Off"}</div>
+    </div>`;
+
+  $("dashWaitsBadge").textContent = state.waits.length;
+  $("dashWaitsList").innerHTML = state.waits.length
+    ? state.waits.slice(0, 4).map(waitCardHtml).join("")
+    : '<div class="empty">Aucune attente ouverte — voie libre.</div>';
+
+  const recentTasks = state.tasks.filter(t => t.state !== "clos").slice(0, 5);
+  $("dashTasksList").innerHTML = recentTasks.length
+    ? recentTasks.map(t => `
+      <div class="item-card" data-open-task="${esc(t.id)}" style="cursor:pointer">
+        <div class="between"><strong>${esc(t.id)} — ${esc(t.title)}</strong><span class="badge accent">${esc(t.state)}</span></div>
+        <div class="meta"><span class="badge">${esc(t.profile)}</span><span>v${t.version}</span>${t.next_action ? `<span>→ ${esc(t.next_action)}</span>` : ""}</div>
+      </div>`).join("")
+    : '<div class="empty">Aucune tâche active dans ce projet.</div>';
+
+  $("dashInboxList").innerHTML = openInbox.length
+    ? openInbox.slice(0, 4).map(i => `
+      <div class="item-card">
+        <div class="between"><strong>${esc(i.id)} — ${esc(i.title)}</strong>
+          <button class="sm primary" data-promote-inbox="${esc(i.id)}">Promouvoir</button>
+        </div>
+      </div>`).join("")
+    : '<div class="empty">Inbox vide.</div>';
+
+  $("dashAuditList").innerHTML = state.audit.length
+    ? state.audit.slice(0, 5).map(e => `
+      <div class="item-card">
+        <div class="between"><span class="badge accent">${esc(e.action)}</span><span class="meta">${esc((e.created_at || "").slice(0, 19).replace("T", " "))}</span></div>
+        <div class="meta"><span>${esc(e.entity_type)}:${esc(e.entity_id)}</span><span>par <strong>${esc(e.actor)}</strong> (${esc(e.actor_role)})</span></div>
+      </div>`).join("")
+    : '<div class="empty">Aucun événement d\'audit.</div>';
+}
+
+function renderKanban() {
+  const cols = [
+    ["triage", "Triage"],
+    ["plan", "Plan"],
+    ["execution", "Exécution"],
+    ["verification", "Vérification"],
+    ["suspendue", "Suspendue / Attente"],
+    ["clos", "Clos"]
+  ];
+  const prof = $("taskProfileFilter").value;
+  const q = $("taskSearchInput").value.trim().toLowerCase();
+  const filtered = state.tasks.filter(t => {
+    if (prof && t.profile !== prof) return false;
+    if (q && !`${t.id} ${t.title} ${t.description}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  $("kanbanBoard").innerHTML = cols.map(([key, label]) => {
+    const list = filtered.filter(t => key === "suspendue"
+      ? (t.state === "suspendue" || t.state === "en_attente_utilisateur")
+      : t.state === key);
+    return `<div class="col">
+      <div class="col-head"><span>${esc(label)}</span><span class="badge">${list.length}</span></div>
+      ${list.length ? list.map(t => `
+        <div class="item-card ${state.selectedTaskId === t.id ? "selected" : ""}" data-select-task="${esc(t.id)}" style="cursor:pointer">
+          <div class="between"><strong class="mono">${esc(t.id)}</strong><span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(t.profile)}</span></div>
+          <div style="font-weight:600">${esc(t.title)}</div>
+          <div class="meta"><span>v${t.version}</span>${t.owner_session ? `<span>@${esc(t.owner_session)}</span>` : ""}${t.parent_task_id ? `<span>↑${esc(t.parent_task_id)}</span>` : ""}</div>
+        </div>`).join("") : '<div class="empty">—</div>'}
+    </div>`;
+  }).join("");
+}
+
+async function inspectTask(taskId, includeAdvisor = false) {
+  state.selectedTaskId = taskId;
+  renderKanban();
+  const p = encodeURIComponent(state.project);
+  const url = `/v1/projects/${p}/tasks/${encodeURIComponent(taskId)}/context${includeAdvisor ? "?include_advisor=true" : ""}`;
+  const jit = await api(url);
+  state.selectedTaskJit = jit;
+  const t = jit.task;
+  $("inspTaskBadge").textContent = `${t.id} • ${t.state} • v${t.version}`;
+
+  const NEXT_MAP = { triage: "plan", plan: "execution", execution: "verification", verification: "clos" };
+  const nextState = NEXT_MAP[t.state] || null;
+  const gatesNext = jit.gates_next?.gates || [];
+  const blockingWaits = jit.blocking_waits || [];
+
+  $("inspActions").innerHTML = `
+    <button class="sm" id="btnClaimTask">Revendiquer</button>
+    ${t.owner_session ? '<button class="sm" id="btnReleaseTask">Libérer</button>' : ""}
+    <button class="sm" id="btnAmendTask">Amender</button>
+    <button class="sm" id="btnRecordEvidence">+ Preuve gate</button>
+    ${nextState ? `<button class="sm ok" id="btnTransitionNext" data-target="${nextState}">→ Passer en ${nextState}</button>` : ""}
+    ${t.state === "suspendue" ? `<button class="sm ok" id="btnResumeTask" data-target="${esc(t.previous_state || "execution")}">▶ Reprendre</button>` : ""}
+    ${!["clos", "suspendue"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">⚡ Urgence Push/Pop</button>' : ""}
+    <button class="sm" id="btnRunJitFromTask">✦ JiT Catching Tests</button>
+    <button class="sm" id="btnCopyJitJson">Copier JSON</button>
+  `;
+
+  $("taskInspectorBody").innerHTML = `
+    <div class="grid-2">
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="item-card">
+          <div style="font-size:15px;font-weight:700">${esc(t.title)}</div>
+          <div class="meta">
+            <span class="badge accent">${esc(t.state)}</span>
+            <span class="badge">${esc(t.profile)}</span>
+            <span>version ${t.version}</span>
+            ${t.owner_session ? `<span>session: <strong>${esc(t.owner_session)}</strong></span>` : "<span>non revendiquée</span>"}
+            ${t.git_branch ? `<span>branche: <span class="mono">${esc(t.git_branch)}</span></span>` : ""}
+          </div>
+          ${t.description ? `<div>${esc(t.description)}</div>` : ""}
+          ${t.next_action ? `<div class="meta"><strong>Prochaine action :</strong> ${esc(t.next_action)}</div>` : ""}
+        </div>
+
+        <div class="item-card">
+          <div class="between"><strong>Portes pour la transition suivante</strong><span class="badge ${jit.gates_next?.ready ? "ok" : "warn"}">${jit.gates_next?.ready ? "Prêt" : "Bloqué / Portes requises"}</span></div>
+          ${gatesNext.length ? gatesNext.map(g => `
+            <div class="between"><span class="mono">${esc(g.gate_id)}</span><span class="badge ${g.status === "passed" ? "ok" : g.status === "failed" ? "danger" : "warn"}">${esc(g.status)}</span></div>
+          `).join("") : '<div class="meta">Aucune porte bloquante sur la prochaine transition.</div>'}
+          ${blockingWaits.length ? `<div class="badge danger">${blockingWaits.length} attente(s) humaine(s) bloquante(s) ouverte(s)</div>` : ""}
+        </div>
+
+        <div class="item-card">
+          <strong>Règles actives Just-In-Time (${(jit.rules || []).length})</strong>
+          ${(jit.rules || []).length ? jit.rules.map(r => `
+            <div style="border-top:1px solid var(--line);padding-top:6px">
+              <div class="row"><span class="badge accent mono">${esc(r.id)}</span><strong>${esc(r.title)}</strong></div>
+              <div class="meta" style="margin-top:3px">${esc(r.instruction)}</div>
+            </div>`).join("") : '<div class="meta">Aucune règle filtrée à cette étape.</div>'}
+        </div>
       </div>
-    </div>`).join("");
+
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="between">
+          <strong>Paquet JSON Just-In-Time complet</strong>
+          <button class="sm" id="btnReloadJitAdvisor">+ Enrichir avec Conseiller</button>
+        </div>
+        <pre>${esc(JSON.stringify(jit, null, 2))}</pre>
+      </div>
+    </div>`;
+
+  wireTaskInspectorButtons(t, gatesNext);
 }
 
-function renderTasks(tasks) {
-  const active = tasks.filter(t => !["suspendue","clos"].includes(t.state));
-  const suspended = tasks.filter(t => t.state === "suspendue");
-  $("activeCount").textContent = active.length;
-  $("suspendedCount").textContent = suspended.length;
-  $("activeList").innerHTML = active.length ? active.map(taskCard).join("") : '<div class="empty">Aucune tâche active.</div>';
-  $("suspendedList").innerHTML = suspended.length ? suspended.map(taskCard).join("") : '<div class="empty">Aucune tâche suspendue.</div>';
+function wireTaskInspectorButtons(task, gatesNext) {
+  const p = encodeURIComponent(state.project);
+  const tid = encodeURIComponent(task.id);
+  const byId = id => document.getElementById(id);
+
+  byId("btnClaimTask")?.addEventListener("click", async () => {
+    try {
+      const sess = `ui-${$("actorInput").value.trim() || "thibaut"}`;
+      await api(`/v1/projects/${p}/tasks/${tid}/claim`, {
+        method: "POST", body: JSON.stringify({ expected_version: task.version, session_id: sess })
+      });
+      toast(`Tâche ${task.id} revendiquée (${sess})`, "ok");
+      await refreshAll();
+    } catch (e) { toast(e.message, "err"); }
+  });
+
+  byId("btnReleaseTask")?.addEventListener("click", async () => {
+    try {
+      await api(`/v1/projects/${p}/tasks/${tid}/release`, {
+        method: "POST", body: JSON.stringify({ expected_version: task.version })
+      });
+      toast(`Verrou libéré sur ${task.id}`, "ok");
+      await refreshAll();
+    } catch (e) { toast(e.message, "err"); }
+  });
+
+  byId("btnTransitionNext")?.addEventListener("click", async ev => {
+    const target = ev.currentTarget.dataset.target;
+    try {
+      await api(`/v1/projects/${p}/tasks/${tid}/transition`, {
+        method: "POST", body: JSON.stringify({ expected_version: task.version, target_state: target })
+      });
+      toast(`${task.id} → ${target}`, "ok");
+      await refreshAll();
+    } catch (e) { toast(e.message, "err"); }
+  });
+
+  byId("btnResumeTask")?.addEventListener("click", async ev => {
+    const target = ev.currentTarget.dataset.target;
+    try {
+      await api(`/v1/projects/${p}/tasks/${tid}/transition`, {
+        method: "POST", body: JSON.stringify({ expected_version: task.version, target_state: target })
+      });
+      toast(`${task.id} reprise → ${target}`, "ok");
+      await refreshAll();
+    } catch (e) { toast(e.message, "err"); }
+  });
+
+  byId("btnRecordEvidence")?.addEventListener("click", () => {
+    const allGates = (state.packDetail?.protocol?.gates || []).map(g => g.id);
+    const gateOptions = Array.from(new Set([...gatesNext.map(g => g.gate_id), ...allGates]));
+    openModal(`Enregistrer une preuve — ${task.id}`, `<form style="display:flex;flex-direction:column;gap:10px">
+      <div class="field"><label>Porte (gate_id)</label>
+        <select name="gate_id">${gateOptions.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("")}</select>
+      </div>
+      <div class="grid-2" style="gap:8px">
+        <div class="field"><label>Type</label>
+          <select name="kind"><option value="test">test</option><option value="manual">manual</option><option value="ci">ci</option><option value="file">file</option><option value="probe">probe</option></select>
+        </div>
+        <div class="field"><label>Statut</label>
+          <select name="status"><option value="passed">passed</option><option value="failed">failed</option><option value="pending">pending</option></select>
+        </div>
+      </div>
+      <div class="field"><label>Résumé factuel</label><textarea name="summary" required placeholder="Ex: cargo test 55/55 verts dans trimtab-dev"></textarea></div>
+      <button class="primary" type="submit">Enregistrer la preuve</button>
+    </form>`, async fd => {
+      await api(`/v1/projects/${p}/tasks/${tid}/evidences`, {
+        method: "POST",
+        body: JSON.stringify({
+          gate_id: fd.get("gate_id"), kind: fd.get("kind"), status: fd.get("status"),
+          summary: fd.get("summary"), source: "ui"
+        })
+      });
+      toast("Preuve enregistrée", "ok");
+      await refreshAll();
+    });
+  });
+
+  byId("btnAmendTask")?.addEventListener("click", () => {
+    openModal(`Amender ${task.id}`, `<form style="display:flex;flex-direction:column;gap:10px">
+      <div class="field"><label>Complément de description</label><textarea name="description_append" placeholder="Précision ou exigence ajoutée…"></textarea></div>
+      <div class="field"><label>Prochaine action</label><input name="next_action" value="${esc(task.next_action || "")}"></div>
+      <button class="primary" type="submit">Appliquer l'amendement</button>
+    </form>`, async fd => {
+      await api(`/v1/projects/${p}/tasks/${tid}/amend`, {
+        method: "POST",
+        body: JSON.stringify({
+          expected_version: task.version,
+          description_append: fd.get("description_append") || null,
+          next_action: fd.get("next_action") || null
+        })
+      });
+      toast("Tâche amendée", "ok");
+      await refreshAll();
+    });
+  });
+
+  byId("btnPushUrgent")?.addEventListener("click", () => {
+    openModal(`Urgence Push/Pop depuis ${task.id}`, `<form style="display:flex;flex-direction:column;gap:10px">
+      <div class="meta">La tâche ${esc(task.id)} sera suspendue proprement et reprise automatiquement à la clôture de l'urgence.</div>
+      <div class="field"><label>Titre de l'urgence</label><input name="urgent_title" required placeholder="Ex: Corriger régression critique OIDC"></div>
+      <div class="field"><label>Profil</label><select name="urgent_profile"><option value="leger">leger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select></div>
+      <div class="field"><label>Prochaine action de reprise du parent</label><input name="parent_next_action" value="${esc(task.next_action || "")}" placeholder="Où reprendre après l'urgence"></div>
+      <button class="warn" type="submit">⚡ Suspendre &amp; lancer l'urgence</button>
+    </form>`, async fd => {
+      await api(`/v1/projects/${p}/tasks/${tid}/urgent`, {
+        method: "POST",
+        body: JSON.stringify({
+          parent_expected_version: task.version,
+          parent_next_action: fd.get("parent_next_action") || null,
+          urgent_title: fd.get("urgent_title"),
+          urgent_profile: fd.get("urgent_profile")
+        })
+      });
+      toast("Urgence créée (parent suspendu)", "ok");
+      await refreshAll();
+    });
+  });
+
+  byId("btnCopyJitJson")?.addEventListener("click", () => copyText(JSON.stringify(state.selectedTaskJit, null, 2), "Paquet JSON JIT copié"));
+  byId("btnReloadJitAdvisor")?.addEventListener("click", () => inspectTask(task.id, true).catch(e => toast(e.message, "err")));
+  byId("btnRunJitFromTask")?.addEventListener("click", () => {
+    setView("advisor");
+    $("advisorTaskSelect").value = task.id;
+    runAdvisor("jit-tests");
+  });
 }
 
-function taskCard(t) {
-  return `<div class="card">
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <strong>${esc(t.id)} — ${esc(t.title)}</strong>
-      <button onclick="loadJit('${esc(t.id)}')">Contexte JIT</button>
+function waitCardHtml(w) {
+  return `<div class="item-card ${w.blocking ? "blocking" : ""}">
+    <div class="between">
+      <div class="row"><strong class="mono">${esc(w.id)}</strong><span class="badge warn">${esc(w.kind)}</span>${w.blocking ? '<span class="badge danger">bloquante</span>' : ""}${w.task_id ? `<span class="badge accent mono">${esc(w.task_id)}</span>` : ""}</div>
     </div>
-    <div class="meta">
-      <span class="badge">${esc(t.state)}</span>
-      <span class="badge">${esc(t.profile)}</span>
-      <span>v${t.version}</span>
-      ${t.owner_session ? `<span>session: ${esc(t.owner_session)}</span>` : ""}
-      ${t.parent_task_id ? `<span>parent: ${esc(t.parent_task_id)}</span>` : ""}
+    <div>${esc(w.prompt)}</div>
+    <div class="row">
+      <input data-wait-note="${esc(w.id)}" placeholder="Décision / note humaine…" style="flex:1">
+      <input data-wait-gate="${esc(w.id)}" placeholder="gate_id (optionnel)" style="width:145px">
+      <button class="primary sm" data-resolve-wait="${esc(w.id)}">Résoudre (human)</button>
     </div>
-    ${t.next_action ? `<div class="meta">Prochaine action : ${esc(t.next_action)}</div>` : ""}
   </div>`;
 }
 
-function renderInbox(items) {
-  const open = items.filter(i => i.status === "new" || i.status === "triaged");
-  $("inboxCount").textContent = open.length;
-  if (!open.length) { $("inboxList").innerHTML = '<div class="empty">Inbox vide.</div>'; return; }
-  $("inboxList").innerHTML = open.map(i => `
-    <div class="card">
-      <div><strong>${esc(i.id)}</strong> — ${esc(i.title)}</div>
-      <div class="row">
-        <button class="primary" onclick="promoteInbox('${esc(i.id)}')">Promouvoir en tâche</button>
-        <button onclick="dismissInbox('${esc(i.id)}')">Écarter</button>
+function renderWaitsAndInbox(openInbox) {
+  $("waitsViewBadge").textContent = state.waits.length;
+  $("waitsViewList").innerHTML = state.waits.length
+    ? state.waits.map(waitCardHtml).join("")
+    : '<div class="empty">Aucune attente ouverte.</div>';
+
+  $("inboxViewBadge").textContent = openInbox.length;
+  $("inboxViewList").innerHTML = openInbox.length
+    ? openInbox.map(i => `
+      <div class="item-card">
+        <div class="between"><strong>${esc(i.id)} — ${esc(i.title)}</strong><span class="badge">${esc(i.source || "manual")}</span></div>
+        ${i.body ? `<div class="meta">${esc(i.body)}</div>` : ""}
+        <div class="row">
+          <select data-inbox-prof="${esc(i.id)}"><option value="leger">leger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
+          <button class="primary sm" data-promote-inbox="${esc(i.id)}">Promouvoir en tâche</button>
+          <button class="sm" data-dismiss-inbox="${esc(i.id)}">Écarter</button>
+        </div>
+      </div>`).join("")
+    : '<div class="empty">Inbox vide.</div>';
+}
+
+async function runGraphSearch(query) {
+  const p = encodeURIComponent(state.project);
+  const res = await api(`/v1/projects/${p}/graph/search?q=${encodeURIComponent(query)}&limit=40`);
+  state.graphSymbols = res.symbols || [];
+  $("graphResultsList").innerHTML = state.graphSymbols.length
+    ? state.graphSymbols.map((s, idx) => `
+      <div class="item-card ${state.selectedSymbol?.id === s.id ? "selected" : ""}" data-sym-idx="${idx}" style="cursor:pointer;margin-bottom:6px">
+        <div class="between"><strong class="mono">${esc(s.name)}</strong><div class="row"><span class="badge accent">${esc(s.kind)}</span><span class="badge">${esc(s.language)}</span></div></div>
+        <div class="meta mono">${esc(s.file_path)}:${s.start_line}-${s.end_line}</div>
+      </div>`).join("")
+    : '<div class="empty">Aucun symbole trouvé. Pensez à lancer une indexation Git éphémère ci-dessous.</div>';
+}
+
+async function inspectSymbol(sym) {
+  state.selectedSymbol = sym;
+  $("graphFocusBadge").textContent = `${sym.name} (${sym.language})`;
+  const p = encodeURIComponent(state.project);
+  const depth = $("impactDepthSelect").value || "2";
+  const [callersRes, calleesRes, impactRes] = await Promise.all([
+    api(`/v1/projects/${p}/graph/callers?symbol=${encodeURIComponent(sym.name)}&limit=12`),
+    api(`/v1/projects/${p}/graph/callees?symbol=${encodeURIComponent(sym.name)}&limit=12`),
+    api(`/v1/projects/${p}/graph/impact?target=${encodeURIComponent(sym.name)}&depth=${depth}&limit=30`)
+  ]);
+  const callers = callersRes.callers || [];
+  const callees = calleesRes.callees || [];
+  drawRelationSvg(sym, callers, callees);
+
+  const tests = impactRes.related_tests || [];
+  const impacted = impactRes.impacted_symbols || [];
+  $("graphImpactBox").innerHTML = `
+    <div class="item-card">
+      <div class="mono"><strong>${esc(sym.qualified_name)}</strong></div>
+      <div class="meta mono">${esc(sym.signature)}</div>
+      <div class="row" style="margin-top:4px">
+        <span class="badge accent">${callers.length} appelant(s)</span>
+        <span class="badge">${callees.length} appelé(s)</span>
+        <span class="badge warn">${impacted.length} impacté(s) (prof. ${depth})</span>
+        <span class="badge ok">${tests.length} test(s) lié(s)</span>
       </div>
-    </div>`).join("");
+      ${tests.length ? `<div class="meta"><strong>Tests à relancer :</strong> ${tests.slice(0, 6).map(t => `<span class="mono">${esc(t.name)}</span>`).join(", ")}</div>` : ""}
+    </div>`;
 }
 
-async function loadJit(taskId) {
-  const p = encodeURIComponent(currentProject);
-  const data = await api(`/v1/projects/${p}/tasks/${encodeURIComponent(taskId)}/context`);
-  $("jitTitle").textContent = `${taskId} (${data.task.state})`;
-  $("jitPreview").textContent = JSON.stringify(data, null, 2);
-}
+function drawRelationSvg(center, callers, callees) {
+  const svg = $("graphSvg");
+  const left = callers.slice(0, 5);
+  const right = callees.slice(0, 5);
+  const parts = [];
+  const yPos = (idx, total) => total <= 1 ? 130 : 34 + (idx * (192 / (total - 1)));
 
-async function resolveWait(waitId) {
-  const note = $(`note-${waitId}`)?.value || "Validé depuis la Micro-UI";
-  const p = encodeURIComponent(currentProject);
-  await api(`/v1/projects/${p}/waits/${encodeURIComponent(waitId)}/resolve`, {
-    method: "POST", headers: humanHeaders(), body: JSON.stringify({ resolution_note: note })
+  left.forEach((c, i) => {
+    const y = yPos(i, left.length);
+    const label = (c.symbol?.name || c.target_name || "?").slice(0, 22);
+    parts.push(`<line x1="185" y1="${y}" x2="255" y2="130" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>`);
+    parts.push(`<g class="graph-node" data-svg-sym="${esc(label)}"><rect x="14" y="${y - 14}" width="170" height="28" rx="6" fill="#172233" stroke="#2e425e"/><text x="24" y="${y + 4}" fill="#e8eef7" font-size="11" font-family="monospace">${esc(label)}</text></g>`);
   });
-  await refreshAll();
+  right.forEach((c, i) => {
+    const y = yPos(i, right.length);
+    const label = (c.symbol?.name || c.target_name || "?").slice(0, 22);
+    parts.push(`<line x1="425" y1="130" x2="495" y2="${y}" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1.5"/>`);
+    parts.push(`<g class="graph-node" data-svg-sym="${esc(label)}"><rect x="496" y="${y - 14}" width="170" height="28" rx="6" fill="#172233" stroke="#2e425e"/><text x="506" y="${y + 4}" fill="#e8eef7" font-size="11" font-family="monospace">${esc(label)}</text></g>`);
+  });
+  const cname = center.name.slice(0, 22);
+  parts.push(`<rect x="255" y="106" width="170" height="48" rx="9" fill="#0e2a47" stroke="#38bdf8" stroke-width="2"/>`);
+  parts.push(`<text x="340" y="128" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700" font-family="monospace">${esc(cname)}</text>`);
+  parts.push(`<text x="340" y="144" text-anchor="middle" fill="#889bb5" font-size="10">${esc(center.kind)} • ${esc(center.language)}</text>`);
+  svg.innerHTML = parts.join("");
 }
 
-async function captureInbox() {
-  const title = $("inboxTitle").value.trim();
+function renderRepos() {
+  const repos = state.packDetail?.repos?.repositories || [];
+  $("reposCatalogList").innerHTML = repos.length
+    ? repos.map(r => `
+      <div class="item-card">
+        <div class="between"><strong>${esc(r.id)}</strong><span class="badge accent">${esc(r.source.provider)}</span></div>
+        <div class="meta mono">${esc(r.source.repo)} • ${esc(r.source.clone_url)}</div>
+        <div class="meta">Miroirs : ${(r.mirrors || []).length ? r.mirrors.map(m => `${esc(m.id)} (${esc(m.provider)})`).join(", ") : "aucun"} • Codegraph: ${r.codegraph?.enabled ? "actif" : "inactif"}</div>
+      </div>`).join("")
+    : '<div class="empty">Aucun dépôt déclaré dans repos.yaml pour ce projet.</div>';
+
+  const states = state.reposStatus.sync_states || [];
+  $("reposSyncStates").innerHTML = states.length
+    ? states.map(s => `
+      <div class="item-card ${s.sync_status === "diverged" ? "danger" : ""}">
+        <div class="between"><strong>${esc(s.repo_id)}</strong><span class="badge ${s.sync_status === "synced" ? "ok" : s.sync_status === "diverged" ? "danger" : "warn"}">${esc(s.sync_status)}</span></div>
+        <div class="meta"><span>${esc(s.local_provider)} → ${esc(s.mirror_target)}</span>${s.last_synced_sha ? `<span class="mono">sha: ${esc(s.last_synced_sha.slice(0, 8))}</span>` : ""}</div>
+        ${s.blocking_wait_id ? `<div class="badge danger">Bloqué par attente humaine : ${esc(s.blocking_wait_id)}</div>` : ""}
+      </div>`).join("")
+    : '<div class="empty">Aucune réplication exécutée pour le moment.</div>';
+
+  const jobs = state.reposStatus.jobs || [];
+  $("reposJobsList").innerHTML = jobs.length
+    ? jobs.map(j => `
+      <div class="item-card">
+        <div class="between"><strong class="mono">${esc(j.repo_id)} → ${esc(j.mirror_target)}</strong><span class="badge ${j.status === "succeeded" ? "ok" : j.status === "blocked_diverged" ? "danger" : "warn"}">${esc(j.status)}</span></div>
+        <div class="meta"><span>ref: ${esc(j.ref_name)}</span><span>essais: ${j.attempts}/${j.max_attempts}</span>${j.last_error ? `<span>${esc(j.last_error)}</span>` : ""}</div>
+      </div>`).join("")
+    : '<div class="empty">File de jobs vide.</div>';
+}
+
+function renderAdvisorSelector() {
+  const sel = $("advisorTaskSelect");
+  const prev = sel.value;
+  sel.innerHTML = state.tasks.length
+    ? state.tasks.map(t => `<option value="${esc(t.id)}">${esc(t.id)} — ${esc(t.title)} (${esc(t.state)})</option>`).join("")
+    : '<option value="">(Aucune tâche dans ce projet)</option>';
+  if (prev && state.tasks.some(t => t.id === prev)) sel.value = prev;
+  const advProto = state.packDetail?.inference?.advisor?.protocol || "off";
+  $("advisorModeBadge").textContent = `conseiller: ${advProto}`;
+}
+
+async function runAdvisor(action) {
+  const p = encodeURIComponent(state.project);
+  const tid = $("advisorTaskSelect").value;
+  let path = "";
+  if (action === "triage-inbox") {
+    path = `/v1/projects/${p}/advisor/triage-inbox`;
+  } else {
+    if (!tid) { toast("Créez ou sélectionnez d'abord une tâche", "err"); return; }
+    path = `/v1/projects/${p}/advisor/tasks/${encodeURIComponent(tid)}/${action}`;
+  }
+  $("advisorOutput").textContent = "Analyse en cours…";
+  try {
+    const rep = await api(path, { method: "POST" });
+    $("advisorMeta").textContent = `Rôle: ${rep.role} • Modèle: ${rep.model} • advisory_only=${rep.advisory_only}`;
+    $("advisorOutput").textContent = rep.summary || JSON.stringify(rep, null, 2);
+    toast(`Rapport Conseiller (${rep.role}) prêt`, "ok");
+  } catch (e) {
+    $("advisorOutput").textContent = `Erreur : ${e.message}`;
+    toast(e.message, "err");
+  }
+}
+
+function renderAudit() {
+  const q = $("auditFilterInput").value.trim().toLowerCase();
+  const rows = state.audit.filter(e => !q || `${e.action} ${e.entity_type} ${e.entity_id} ${e.actor} ${e.details_json}`.toLowerCase().includes(q));
+  $("auditTableBody").innerHTML = rows.length
+    ? rows.map(e => `<tr>
+      <td class="mono">${esc((e.created_at || "").slice(0, 19).replace("T", " "))}</td>
+      <td><span class="badge accent">${esc(e.action)}</span></td>
+      <td class="mono">${esc(e.entity_type)}:${esc(e.entity_id)}</td>
+      <td>${esc(e.actor)}</td>
+      <td><span class="badge ${e.actor_role === "human" ? "ok" : ""}">${esc(e.actor_role)}</span></td>
+      <td class="mono" style="max-width:340px;word-break:break-word">${esc(e.details_json)}</td>
+    </tr>`).join("")
+    : '<tr><td colspan="6" class="empty">Aucun événement correspondant.</td></tr>';
+}
+
+async function loadAdminData() {
+  const p = encodeURIComponent(state.project);
+  const [ov, pk] = await Promise.all([
+    api("/v1/admin/overview"),
+    api(`/v1/admin/projects/${p}/pack`)
+  ]);
+  state.overview = ov;
+  state.packDetail = pk;
+  renderAdmin();
+  await loadBootstrapKit();
+}
+
+async function loadBootstrapKit() {
+  const apiUrl = location.origin;
+  const kit = await api(`/v1/admin/bootstrap?project_id=${encodeURIComponent(state.project)}&api_url=${encodeURIComponent(apiUrl)}`);
+  state.bootstrapKit = kit;
+  $("adminAgentsMd").textContent = kit.agents_md || "";
+  $("adminMcpCfg").textContent = kit.mcp_config_json || "";
+  $("adminMcpCount").textContent = kit.mcp_tools_count ?? 0;
+  $("adminMcpToolsList").innerHTML = (kit.mcp_tools || [])
+    .map(t => `<span class="badge mono" title="${esc(t.description)}">${esc(t.name)}</span>`).join("");
+}
+
+function renderAdmin() {
+  const ov = state.overview;
+  const pk = state.packDetail;
+  if (!ov) return;
+  const eng = ov.engine;
+  const st = ov.storage;
+  const sec = ov.security;
+
+  $("adminKpis").innerHTML = `
+    <div class="kpi"><div class="kpi-label">Uptime moteur</div><div class="kpi-val">${fmtUptime(eng.uptime_seconds)}</div><div class="kpi-sub">Trimtab v${esc(eng.version)}</div></div>
+    <div class="kpi"><div class="kpi-label">Projets actifs</div><div class="kpi-val">${(ov.projects || []).length}</div><div class="kpi-sub">${(ov.projects || []).map(p => esc(p.project_id)).join(", ")}</div></div>
+    <div class="kpi"><div class="kpi-label">Base SQLite WAL</div><div class="kpi-val">${fmtBytes(st.db_size_bytes)}</div><div class="kpi-sub">WAL: ${fmtBytes(st.wal_size_bytes)} • SQLite ${esc(st.sqlite_version)}</div></div>
+    <div class="kpi"><div class="kpi-label">Qdrant</div><div class="kpi-val" style="color:${eng.qdrant_reachable ? "var(--ok)" : "var(--warn)"}">${eng.qdrant_reachable ? "En ligne" : "Injoignable"}</div><div class="kpi-sub mono">${esc(eng.qdrant_url)}</div></div>
+    <div class="kpi"><div class="kpi-label">Session courante</div><div class="kpi-val">${esc(ov.viewer.role)}</div><div class="kpi-sub">${esc(ov.viewer.actor)} • admin=${ov.viewer.can_admin ? "oui" : "non"}</div></div>`;
+
+  $("adminQdrantBadge").className = eng.qdrant_reachable ? "badge ok" : "badge warn";
+  $("adminQdrantBadge").textContent = eng.qdrant_reachable ? "Qdrant OK" : "Qdrant Off";
+  $("adminEngineTable").innerHTML = `<table>
+    <tr><th>Écoute / Stockage</th><td class="mono">${esc(eng.bind)} • ${esc(eng.db_path)}</td></tr>
+    <tr><th>Packs / Espace éphémère</th><td class="mono">${esc(eng.packs_dir)} • ${esc(eng.work_dir)}</td></tr>
+    <tr><th>Feature onnx-embed</th><td><span class="badge ${eng.onnx_feature_enabled ? "ok" : ""}">${eng.onnx_feature_enabled ? "activée" : "désactivée (image minimale D014)"}</span></td></tr>
+    <tr><th>Grammaires AST (${eng.ast_languages.length})</th><td class="mono">${eng.ast_languages.map(esc).join(", ")}</td></tr>
+    <tr><th>Forges Git (${eng.git_providers.length})</th><td class="mono">${eng.git_providers.map(esc).join(", ")}</td></tr>
+  </table>`;
+
+  $("adminOidcBadge").className = sec.oidc_enabled ? "badge ok" : "badge warn";
+  $("adminOidcBadge").textContent = sec.oidc_enabled ? "OIDC / JWKS Actif" : "Mode local (dev)";
+  $("adminSecurityBox").innerHTML = `
+    <div class="meta" style="margin-bottom:8px">
+      <span>Issuer: <strong class="mono">${esc(sec.issuer_url || "non configuré")}</strong></span>
+      <span>Claim rôle: <strong class="mono">${esc(sec.role_claim)}</strong> (${esc(sec.human_role_value)} / ${esc(sec.agent_role_value)})</span>
+      <span>Secrets <span class="mono">*_FILE</span> prioritaires: <strong>oui</strong></span>
+    </div>
+    <table>
+      <thead><tr><th>Capacité</th><th>human</th><th>agent</th></tr></thead>
+      <tbody>${(sec.permissions_matrix || []).map(row => `
+        <tr><td>${esc(row.capability)}</td>
+        <td><span class="badge ${row.human ? "ok" : "danger"}">${row.human ? "autorisé" : "refusé"}</span></td>
+        <td><span class="badge ${row.agent ? "ok" : "danger"}">${row.agent ? "autorisé" : "refusé"}</span></td></tr>`).join("")}
+      </tbody>
+    </table>`;
+
+  if (pk) {
+    $("adminPackTitle").textContent = `${pk.project_id} • ${pk.manifest.id} (${pk.sha256.slice(0, 10)})`;
+    renderAdminPackTab(pk, st);
+  }
+}
+
+function renderAdminPackTab(pk, st) {
+  const tab = state.adminPackTab;
+  const box = $("adminPackContent");
+  if (tab === "protocol") {
+    const proto = pk.protocol;
+    if (!proto) { box.innerHTML = '<div class="empty">Aucun protocole configuré dans ce pack.</div>'; return; }
+    const profiles = proto.profiles || {};
+    const gates = proto.gates || [];
+    box.innerHTML = `
+      <div class="meta" style="margin-bottom:8px">États : ${proto.states.map(s => `<span class="badge mono">${esc(s)}</span>`).join(" ")}</div>
+      <div class="grid-2">
+        <div>
+          <table><thead><tr><th>Profil</th><th>Transitions &amp; Portes requises</th></tr></thead>
+          <tbody>${Object.entries(profiles).map(([pname, pdef]) => `<tr>
+            <td><span class="badge accent">${esc(pname)}</span></td>
+            <td>${Object.entries(pdef.required_gates || {}).map(([tr, gs]) => `<div><span class="mono">${esc(tr)}</span> : ${gs.map(g => `<span class="badge mono">${esc(g)}</span>`).join(" ")}</div>`).join("") || "—"}</td>
+          </tr>`).join("")}</tbody></table>
+        </div>
+        <div>
+          <table><thead><tr><th>Porte</th><th>Type</th><th>Description</th></tr></thead>
+          <tbody>${gates.map(g => `<tr><td class="mono">${esc(g.id)}</td><td><span class="badge">${esc(g.kind)}</span></td><td>${esc(g.description)}</td></tr>`).join("")}</tbody></table>
+        </div>
+      </div>`;
+  } else if (tab === "rules") {
+    const rules = pk.rules?.rules || [];
+    box.innerHTML = rules.length ? `<table>
+      <thead><tr><th>ID</th><th>Niveau</th><th>Portée</th><th>Instruction</th></tr></thead>
+      <tbody>${rules.map(r => `<tr>
+        <td class="mono"><strong>${esc(r.id)}</strong></td>
+        <td><span class="badge ${r.level === "must" ? "warn" : ""}">${esc(r.level)}</span></td>
+        <td class="mono">${esc((r.scope?.stages || []).join(","))}</td>
+        <td><strong>${esc(r.title)}</strong><div class="meta">${esc(r.instruction)}</div></td>
+      </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune règle définie.</div>';
+  } else if (tab === "inference") {
+    const inf = pk.inference || {};
+    box.innerHTML = `<table>
+      <thead><tr><th>Rôle</th><th>Protocole</th><th>Modèle</th><th>URL / Dossier</th><th>Empreinte</th></tr></thead>
+      <tbody>${Object.entries(inf).map(([role, p]) => `<tr>
+        <td class="mono"><strong>${esc(role)}</strong></td>
+        <td><span class="badge ${p.enabled ? "ok" : ""}">${esc(p.protocol)}</span></td>
+        <td class="mono">${esc(p.model || "—")}</td>
+        <td class="mono">${esc(p.base_url || p.model_dir || "—")}</td>
+        <td class="mono">${esc(p.model_fingerprint)}</td>
+      </tr>`).join("")}</tbody></table>`;
+  } else if (tab === "repos") {
+    const repos = pk.repos?.repositories || [];
+    box.innerHTML = repos.length ? `<table>
+      <thead><tr><th>ID</th><th>Source</th><th>Miroirs</th><th>Codegraph</th></tr></thead>
+      <tbody>${repos.map(r => `<tr>
+        <td class="mono"><strong>${esc(r.id)}</strong></td>
+        <td class="mono">${esc(r.source.provider)} • ${esc(r.source.repo)}</td>
+        <td>${(r.mirrors || []).length ? r.mirrors.map(m => `<span class="badge">${esc(m.id)} (${esc(m.provider)})</span>`).join(" ") : "—"}</td>
+        <td><span class="badge ${r.codegraph?.enabled ? "ok" : ""}">${r.codegraph?.enabled ? "actif" : "inactif"}</span></td>
+      </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucun dépôt déclaré.</div>';
+  } else if (tab === "tables") {
+    const counts = st?.table_counts || {};
+    box.innerHTML = `<div class="kpi-grid">${Object.entries(counts).map(([k, v]) => `
+      <div class="kpi" style="padding:10px"><div class="kpi-label mono">${esc(k)}</div><div class="kpi-val" style="font-size:19px">${v}</div></div>`).join("")}</div>`;
+  }
+}
+
+function openCreateTaskModal() {
+  openModal(`Nouvelle tâche (${state.project})`, `<form style="display:flex;flex-direction:column;gap:10px">
+    <div class="field"><label>Titre</label><input name="title" required placeholder="Ex: Durcir la validation OIDC"></div>
+    <div class="field"><label>Description</label><textarea name="description" placeholder="Contexte et critères d'acceptation…"></textarea></div>
+    <div class="grid-2" style="gap:8px">
+      <div class="field"><label>Profil de rigueur</label>
+        <select name="profile"><option value="leger">leger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
+      </div>
+      <div class="field"><label>Domaines (virgules)</label><input name="domains" placeholder="securite, api"></div>
+    </div>
+    <div class="grid-2" style="gap:8px">
+      <div class="field"><label>Branche Git (optionnel)</label><input name="git_branch" placeholder="feat/..."></div>
+      <div class="field"><label>Prochaine action</label><input name="next_action" placeholder="Première étape concrète"></div>
+    </div>
+    <button class="primary" type="submit">Créer la tâche</button>
+  </form>`, async fd => {
+    const p = encodeURIComponent(state.project);
+    const domains = String(fd.get("domains") || "").split(",").map(s => s.trim()).filter(Boolean);
+    const created = await api(`/v1/projects/${p}/tasks`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: fd.get("title"),
+        description: fd.get("description") || "",
+        profile: fd.get("profile"),
+        domains,
+        git_branch: fd.get("git_branch") || null,
+        next_action: fd.get("next_action") || null
+      })
+    });
+    toast(`Tâche ${created.id} créée`, "ok");
+    state.selectedTaskId = created.id;
+    await refreshAll();
+    setView("tasks");
+  });
+}
+
+function openCreateWaitModal() {
+  const opts = ['<option value="">(Générale, hors tâche)</option>', ...state.tasks.map(t => `<option value="${esc(t.id)}">${esc(t.id)} — ${esc(t.title)}</option>`)].join("");
+  openModal("Ouvrir une attente utilisateur", `<form style="display:flex;flex-direction:column;gap:10px">
+    <div class="grid-2" style="gap:8px">
+      <div class="field"><label>Type</label><select name="kind"><option value="validation">validation</option><option value="choix">choix</option><option value="secret">secret</option><option value="revue_visuelle">revue_visuelle</option></select></div>
+      <div class="field"><label>Tâche liée</label><select name="task_id">${opts}</select></div>
+    </div>
+    <div class="field"><label>Question / décision attendue</label><textarea name="prompt" required placeholder="Décision ou validation demandée à l'humain…"></textarea></div>
+    <label class="row" style="font-size:12.5px"><input type="checkbox" name="blocking" checked> Attente bloquante (empêche la clôture, résolution humaine obligatoire)</label>
+    <button class="primary" type="submit">Créer l'attente</button>
+  </form>`, async fd => {
+    const p = encodeURIComponent(state.project);
+    await api(`/v1/projects/${p}/waits`, {
+      method: "POST",
+      body: JSON.stringify({
+        task_id: fd.get("task_id") || null,
+        kind: fd.get("kind"),
+        blocking: fd.get("blocking") === "on",
+        prompt: fd.get("prompt")
+      })
+    });
+    toast("Attente utilisateur ouverte", "ok");
+    await refreshAll();
+  });
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label || "Copié dans le presse-papiers", "ok");
+  } catch {
+    toast("Copie bloquée par le navigateur", "err");
+  }
+}
+
+/* Global event listeners */
+$("sidebarNav").addEventListener("click", e => {
+  const btn = e.target.closest(".nav-item");
+  if (btn) setView(btn.dataset.view);
+});
+$("menuToggle").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+$("modalClose").addEventListener("click", closeModal);
+$("modalBackdrop").addEventListener("click", e => { if (e.target === $("modalBackdrop")) closeModal(); });
+$("btnRefresh").addEventListener("click", () => refreshAll().then(() => toast("Données actualisées", "ok")));
+$("btnTheme").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("trimtab-theme", next);
+});
+$("projectSelect").addEventListener("change", () => {
+  state.project = $("projectSelect").value;
+  state.selectedTaskId = null;
+  state.graphSymbols = [];
+  state.selectedSymbol = null;
+  refreshAll();
+});
+$("roleSelect").addEventListener("change", () => {
+  toast(`Rôle local actif : ${$("roleSelect").value}`, "info");
+  if (state.view === "admin") loadAdminData().catch(() => {});
+});
+$("btnNewTask").addEventListener("click", openCreateTaskModal);
+$("btnQuickNewTask").addEventListener("click", openCreateTaskModal);
+$("btnOpenWaitModal").addEventListener("click", openCreateWaitModal);
+$("taskProfileFilter").addEventListener("change", renderKanban);
+$("taskSearchInput").addEventListener("input", renderKanban);
+$("auditFilterInput").addEventListener("input", renderAudit);
+$("btnAuditRefresh").addEventListener("click", refreshAll);
+
+$("btnDashInboxAdd").addEventListener("click", async () => {
+  const title = $("dashInboxTitle").value.trim();
   if (!title) return;
-  const p = encodeURIComponent(currentProject);
-  await api(`/v1/projects/${p}/inbox`, {
-    method: "POST", headers: humanHeaders(), body: JSON.stringify({ title, body: "", source: "ui" })
-  });
-  $("inboxTitle").value = "";
-  await refreshAll();
-}
+  try {
+    await api(`/v1/projects/${encodeURIComponent(state.project)}/inbox`, {
+      method: "POST", body: JSON.stringify({ title, body: "", source: "ui" })
+    });
+    $("dashInboxTitle").value = "";
+    toast("Capturé dans l'Inbox", "ok");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+});
 
-async function promoteInbox(itemId) {
-  const p = encodeURIComponent(currentProject);
-  await api(`/v1/projects/${p}/inbox/${encodeURIComponent(itemId)}/promote`, {
-    method: "POST", headers: humanHeaders(), body: JSON.stringify({ profile: "standard", domains: [] })
-  });
-  await refreshAll();
-}
+$("btnAddInbox").addEventListener("click", async () => {
+  const title = $("inboxTitleInput").value.trim();
+  if (!title) return;
+  try {
+    await api(`/v1/projects/${encodeURIComponent(state.project)}/inbox`, {
+      method: "POST", body: JSON.stringify({ title, body: $("inboxBodyInput").value.trim(), source: "ui" })
+    });
+    $("inboxTitleInput").value = "";
+    $("inboxBodyInput").value = "";
+    toast("Élément ajouté à l'Inbox", "ok");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+});
 
-async function dismissInbox(itemId) {
-  const p = encodeURIComponent(currentProject);
-  await api(`/v1/projects/${p}/inbox/${encodeURIComponent(itemId)}/dismiss`, {
-    method: "POST", headers: humanHeaders()
-  });
-  await refreshAll();
-}
+$("btnInboxTriageAdvisor").addEventListener("click", () => { setView("advisor"); runAdvisor("triage-inbox"); });
 
-loadProjects().then(refreshAll).catch(e => { $("waitsList").textContent = e.message; });
+$("btnGraphSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim()).catch(e => toast(e.message, "err")));
+$("graphQueryInput").addEventListener("keydown", e => { if (e.key === "Enter") $("btnGraphSearch").click(); });
+$("impactDepthSelect").addEventListener("change", () => { if (state.selectedSymbol) inspectSymbol(state.selectedSymbol).catch(e => toast(e.message, "err")); });
+
+$("btnMemSearch").addEventListener("click", async () => {
+  const q = $("memQueryInput").value.trim();
+  if (!q) return;
+  try {
+    const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/memory/search?q=${encodeURIComponent(q)}&limit=8`);
+    $("memSearchResult").innerHTML = `
+      <div class="meta" style="margin-bottom:6px">Source: <span class="badge accent">${esc(res.source)}</span> • ${(res.vault_hits || []).length} note(s) vault • ${(res.symbols || []).length} symbole(s)</div>
+      ${(res.vault_hits || []).map(v => `<div class="item-card" style="margin-bottom:6px"><strong>${esc(v.path)}#${esc(v.heading)}</strong><div class="meta">${esc(v.excerpt)}</div></div>`).join("")}
+      ${(res.symbols || []).map(s => `<div class="item-card" style="margin-bottom:6px"><strong class="mono">${esc(s.qualified_name)}</strong><div class="meta mono">${esc(s.file_path)}:${s.start_line}</div></div>`).join("")}
+      ${!(res.vault_hits || []).length && !(res.symbols || []).length ? '<div class="empty">Aucun résultat.</div>' : ""}`;
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnTriggerReindex").addEventListener("click", async () => {
+  const repo_id = $("reindexRepoId").value.trim();
+  const clone_url = $("reindexUrl").value.trim();
+  if (!repo_id || !clone_url) { toast("repo_id et clone_url requis", "err"); return; }
+  $("reindexOutput").textContent = "Indexation éphémère en cours…";
+  try {
+    const rep = await api(`/v1/projects/${encodeURIComponent(state.project)}/graph/reindex`, {
+      method: "POST",
+      body: JSON.stringify({
+        repo_id, clone_url,
+        branch: $("reindexBranch").value.trim() || null,
+        auth_token_env: $("reindexTokenEnv").value.trim() || null
+      })
+    });
+    $("reindexOutput").textContent = `OK : ${rep.files_indexed} indexé(s), ${rep.files_skipped} inchangé(s), ${rep.symbols_indexed} symboles, ${rep.edges_indexed} arêtes.`;
+    toast("Graphe ré-indexé", "ok");
+    await refreshAll();
+  } catch (e) {
+    $("reindexOutput").textContent = `Erreur : ${e.message}`;
+    toast(e.message, "err");
+  }
+});
+
+$("btnManualSync").addEventListener("click", async () => {
+  const repoId = $("syncRepoId").value.trim();
+  const ref_name = $("syncRefName").value.trim();
+  const commit_sha = $("syncCommitSha").value.trim();
+  if (!repoId || !ref_name || !commit_sha) { toast("repo_id, ref_name et commit_sha requis", "err"); return; }
+  try {
+    const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/repos/${encodeURIComponent(repoId)}/sync`, {
+      method: "POST", body: JSON.stringify({ ref_name, commit_sha, auto_process: true })
+    });
+    toast(`${res.enqueued} job(s) mis en file`, "ok");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnProcessJobs").addEventListener("click", async () => {
+  try {
+    const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/repos/process-jobs`, {
+      method: "POST", body: JSON.stringify({ limit: 20 })
+    });
+    toast(`Jobs traités : ${res.processed} (succès: ${res.succeeded}, bloqués: ${res.blocked_diverged})`, "ok");
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnAdminReloadPacks").addEventListener("click", async () => {
+  try {
+    const res = await api("/v1/admin/packs/reload", { method: "POST" });
+    toast(`${res.projects_count} pack(s) rechargé(s) à chaud`, "ok");
+    await loadProjects();
+    await refreshAll();
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnAdminWalCheckpoint").addEventListener("click", async () => {
+  try {
+    const res = await api("/v1/admin/db/checkpoint", { method: "POST" });
+    const c = res.checkpoint;
+    toast(`WAL compacté (${c.checkpointed_frames}/${c.log_frames} frames, WAL=${fmtBytes(c.wal_size_bytes)})`, "ok");
+    await loadAdminData();
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("adminPackTabs").addEventListener("click", e => {
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  state.adminPackTab = btn.dataset.ptab;
+  document.querySelectorAll("#adminPackTabs .tab").forEach(t => t.classList.toggle("active", t === btn));
+  if (state.packDetail) renderAdminPackTab(state.packDetail, state.overview?.storage);
+});
+
+$("btnCopyAgentsMd").addEventListener("click", () => copyText($("adminAgentsMd").textContent, "AGENTS.md copié"));
+$("btnCopyMcpCfg").addEventListener("click", () => copyText($("adminMcpCfg").textContent, "Configuration MCP copiée"));
+$("btnCopyAdvisor").addEventListener("click", () => copyText($("advisorOutput").textContent, "Rapport Conseiller copié"));
+
+/* Delegated clicks for dynamic lists */
+document.addEventListener("click", async e => {
+  const gotoBtn = e.target.closest("[data-goto]");
+  if (gotoBtn) { setView(gotoBtn.dataset.goto); return; }
+
+  const openTask = e.target.closest("[data-open-task]");
+  if (openTask) { setView("tasks"); inspectTask(openTask.dataset.openTask).catch(err => toast(err.message, "err")); return; }
+
+  const selTask = e.target.closest("[data-select-task]");
+  if (selTask) { inspectTask(selTask.dataset.selectTask).catch(err => toast(err.message, "err")); return; }
+
+  const resWait = e.target.closest("[data-resolve-wait]");
+  if (resWait) {
+    const wid = resWait.dataset.resolveWait;
+    const note = document.querySelector(`[data-wait-note="${CSS.escape(wid)}"]`)?.value || "Validé depuis l'interface Trimtab";
+    const gate = document.querySelector(`[data-wait-gate="${CSS.escape(wid)}"]`)?.value?.trim() || null;
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/waits/${encodeURIComponent(wid)}/resolve`, {
+        method: "POST", body: JSON.stringify({ resolution_note: note, satisfies_gate_id: gate })
+      });
+      toast(`Attente ${wid} résolue`, "ok");
+      await refreshAll();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const promInbox = e.target.closest("[data-promote-inbox]");
+  if (promInbox) {
+    const iid = promInbox.dataset.promoteInbox;
+    const prof = document.querySelector(`[data-inbox-prof="${CSS.escape(iid)}"]`)?.value || "standard";
+    try {
+      const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/inbox/${encodeURIComponent(iid)}/promote`, {
+        method: "POST", body: JSON.stringify({ profile: prof, domains: [] })
+      });
+      toast(`Promu en tâche ${res.task.id}`, "ok");
+      await refreshAll();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const disInbox = e.target.closest("[data-dismiss-inbox]");
+  if (disInbox) {
+    const iid = disInbox.dataset.dismissInbox;
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/inbox/${encodeURIComponent(iid)}/dismiss`, { method: "POST" });
+      toast(`Item ${iid} écarté`, "ok");
+      await refreshAll();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const symCard = e.target.closest("[data-sym-idx]");
+  if (symCard) {
+    const sym = state.graphSymbols[Number(symCard.dataset.symIdx)];
+    if (sym) inspectSymbol(sym).catch(err => toast(err.message, "err"));
+    return;
+  }
+
+  const svgSym = e.target.closest("[data-svg-sym]");
+  if (svgSym) {
+    const q = svgSym.dataset.svgSym;
+    $("graphQueryInput").value = q;
+    runGraphSearch(q).then(() => { if (state.graphSymbols[0]) inspectSymbol(state.graphSymbols[0]); }).catch(err => toast(err.message, "err"));
+    return;
+  }
+
+  const advBtn = e.target.closest("[data-advisor]");
+  if (advBtn) { runAdvisor(advBtn.dataset.advisor); }
+});
+
+document.addEventListener("keydown", e => {
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+  if (e.key === "r" || e.key === "R") refreshAll().then(() => toast("Actualisé", "ok"));
+  if (e.key === "/") { e.preventDefault(); setView("graph"); $("graphQueryInput").focus(); }
+  if (e.key === "Escape") closeModal();
+});
+
+init();
 </script>
 </body>
 </html>
