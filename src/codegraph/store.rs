@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use rusqlite::{params, Row, Transaction, TransactionBehavior};
 use serde::Deserialize;
@@ -17,7 +16,7 @@ use crate::codegraph::{
 };
 use crate::domain::ActorContext;
 use crate::forge::EphemeralWorkspace;
-use crate::pack::{qdrant_collection_alias, PackRegistry};
+use crate::pack::{qdrant_collection_alias, PackStore};
 use crate::security::resolve_secret;
 use crate::storage::protocol::{clamp_limit, insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
@@ -50,15 +49,15 @@ pub struct ReindexRequest {
 #[derive(Clone)]
 pub struct CodeGraphEngine {
     db: Database,
-    packs: Arc<PackRegistry>,
+    packs: PackStore,
     work_dir: PathBuf,
 }
 
 impl CodeGraphEngine {
-    pub fn new(db: Database, packs: Arc<PackRegistry>, work_dir: PathBuf) -> Self {
+    pub fn new(db: Database, packs: impl Into<PackStore>, work_dir: PathBuf) -> Self {
         Self {
             db,
-            packs,
+            packs: packs.into(),
             work_dir,
         }
     }

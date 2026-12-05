@@ -242,6 +242,56 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/advisor/tasks/{task_id}/resume-brief",
         &[("post", "Conseiller lecture seule : synthèse de reprise")],
     );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/advisor/tasks/{task_id}/jit-tests",
+        &[(
+            "post",
+            "Conseiller lecture seule : Catching Just-in-Time Tests (paradigme Meta 2026)",
+        )],
+    );
+
+    // Administration (D010 : mutations réservées au rôle human)
+    add_ops(
+        &mut paths,
+        "/v1/admin/overview",
+        &[(
+            "get",
+            "Vue d'administration consolidée (moteur, SQLite WAL, Qdrant, OIDC, métriques projets)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/pack",
+        &[(
+            "get",
+            "Inspection complète du pack déclaratif actif d'un projet (zéro secret)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/packs/reload",
+        &[(
+            "post",
+            "Rechargement atomique à chaud des packs YAML depuis le disque (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/db/checkpoint",
+        &[(
+            "post",
+            "Compactage SQLite PRAGMA wal_checkpoint(TRUNCATE) (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/bootstrap",
+        &[(
+            "get",
+            "Génération en direct du kit bootstrap AGENTS.md + configuration MCP JSON",
+        )],
+    );
 
     json!({
         "openapi": "3.1.0",

@@ -35,6 +35,14 @@ pub enum AdvisorSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Génère un plan ciblé de Catching Just-in-Time Tests (paradigme Meta 2026, lecture seule).
+    JitTests {
+        #[arg(long, default_value = "default")]
+        project: String,
+        task_id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub async fn handle_advisor_cmd(
@@ -66,6 +74,16 @@ pub async fn handle_advisor_cmd(
             task_id,
             json,
         } => (advisor.resume_brief(&project, &task_id).await?, json),
+        AdvisorSubcommand::JitTests {
+            project,
+            task_id,
+            json,
+        } => (
+            advisor
+                .generate_jit_catching_tests(&project, &task_id)
+                .await?,
+            json,
+        ),
     };
 
     if json_out {

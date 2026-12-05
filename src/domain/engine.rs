@@ -10,7 +10,7 @@ use crate::domain::{
     ResolveWaitCmd, Task, TaskEvidence, TaskState, TransitionReadiness, TransitionTaskCmd,
     UserWait, WaitStatus,
 };
-use crate::pack::{GateKind, LoadedPack, PackRegistry, ProtocolSpec, RuleDef};
+use crate::pack::{GateKind, LoadedPack, PackStore, ProtocolSpec, RuleDef};
 use crate::security::ActorRole;
 use crate::storage::protocol::{
     clamp_limit, fetch_task, fetch_wait, insert_audit, latest_gate_status, map_audit_row,
@@ -23,12 +23,15 @@ use crate::storage::{Database, StorageError};
 #[derive(Clone)]
 pub struct ProtocolEngine {
     pub(crate) db: Database,
-    pub(crate) packs: Arc<PackRegistry>,
+    pub(crate) packs: PackStore,
 }
 
 impl ProtocolEngine {
-    pub fn new(db: Database, packs: Arc<PackRegistry>) -> Self {
-        Self { db, packs }
+    pub fn new(db: Database, packs: impl Into<PackStore>) -> Self {
+        Self {
+            db,
+            packs: packs.into(),
+        }
     }
 
     /// Crée une nouvelle tâche dans l'état initial `triage` (version = 1) et trace l'audit.
@@ -286,7 +289,8 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: RecordEvidenceCmd,
     ) -> Result<TaskEvidence, DomainError> {
-        let (pack, protocol) = self.require_protocol(&cmd.project_id)?;
+        let pack = self.require_pack(&cmd.project_id)?;
+        let protocol = protocol_of(&pack)?;
         let gate = protocol
             .gate(&cmd.gate_id)
             .ok_or_else(|| DomainError::GateNotDefined {
@@ -463,7 +467,7 @@ impl ProtocolEngine {
             )?;
 
             if let Some(task_id) = &wait.task_id {
-                self.after_wait_resolved_tx(&tx, actor, pack, task_id, &cmd)?;
+                self.after_wait_resolved_tx(&tx, actor, &pack, task_id, &cmd)?;
             }
 
             let refreshed = fetch_wait(&tx, &cmd.project_id, &cmd.wait_id)?.ok_or_else(|| {
@@ -550,7 +554,8 @@ impl ProtocolEngine {
         actor: &ActorContext,
         cmd: TransitionTaskCmd,
     ) -> Result<Task, DomainError> {
-        let (pack, protocol) = self.require_protocol(&cmd.project_id)?;
+        let pack = self.require_pack(&cmd.project_id)?;
+        let protocol = protocol_of(&pack)?;
 
         self.db.with_conn(|conn| {
             let tx = conn
@@ -657,7 +662,7 @@ impl ProtocolEngine {
             let refreshed = require_task_tx(&tx, &cmd.project_id, &cmd.task_id)?;
             if cmd.target_state == TaskState::Clos {
                 if let Some(parent_id) = &refreshed.parent_task_id {
-                    maybe_resume_parent_tx(&tx, actor, pack, &cmd.project_id, parent_id)?;
+                    maybe_resume_parent_tx(&tx, actor, &pack, &cmd.project_id, parent_id)?;
                 }
             }
             tx.commit().map_err(StorageError::from)?;
@@ -672,7 +677,8 @@ impl ProtocolEngine {
         task_id: &str,
         target_state: TaskState,
     ) -> Result<TransitionReadiness, DomainError> {
-        let (_, protocol) = self.require_protocol(project_id)?;
+        let pack = self.require_pack(project_id)?;
+        let protocol = protocol_of(&pack)?;
 
         self.db.with_conn(|conn| {
             let tx = conn.transaction().map_err(StorageError::from)?;
@@ -709,17 +715,15 @@ impl ProtocolEngine {
         })
     }
 
-    /// Retourne les règles atomiques applicables *Just-In-Time* à une tâche (empruntées).
-    pub fn matching_rules_for_task<'a>(
-        &'a self,
-        task: &'a Task,
-    ) -> Result<Vec<&'a RuleDef>, DomainError> {
+    /// Retourne les règles atomiques applicables *Just-In-Time* à une tâche.
+    pub fn matching_rules_for_task(&self, task: &Task) -> Result<Vec<RuleDef>, DomainError> {
         let pack = self.require_pack(&task.project_id)?;
         let Some(rules_spec) = pack.rules.as_ref() else {
             return Ok(Vec::new());
         };
         Ok(rules_spec
             .matching(task.state, task.profile, &task.domains)
+            .cloned()
             .collect())
     }
 
@@ -829,23 +833,17 @@ impl ProtocolEngine {
         })
     }
 
-    pub(crate) fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, DomainError> {
+    pub(crate) fn require_pack(&self, project_id: &str) -> Result<Arc<LoadedPack>, DomainError> {
         self.packs
             .get(project_id)
             .ok_or_else(|| DomainError::ProjectNotFound(project_id.to_string()))
     }
+}
 
-    pub(crate) fn require_protocol(
-        &self,
-        project_id: &str,
-    ) -> Result<(&LoadedPack, &ProtocolSpec), DomainError> {
-        let pack = self.require_pack(project_id)?;
-        let protocol = pack
-            .protocol
-            .as_ref()
-            .ok_or_else(|| DomainError::ProtocolNotConfigured(project_id.to_string()))?;
-        Ok((pack, protocol))
-    }
+fn protocol_of(pack: &LoadedPack) -> Result<&ProtocolSpec, DomainError> {
+    pack.protocol
+        .as_ref()
+        .ok_or_else(|| DomainError::ProtocolNotConfigured(pack.project_id.clone()))
 }
 
 pub(crate) fn require_task_tx(

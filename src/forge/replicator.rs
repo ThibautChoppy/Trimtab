@@ -22,7 +22,7 @@ use crate::forge::{
     CanonicalForgeEventKind, ForgeError, GitProviderKind, ReplicationJob, RepoSyncState,
 };
 use crate::pack::repos::RepoDef;
-use crate::pack::{LoadedPack, PackRegistry};
+use crate::pack::{LoadedPack, PackStore};
 use crate::security::resolve_secret;
 use crate::storage::protocol::{clamp_limit, insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
@@ -53,7 +53,7 @@ pub struct JobProcessReport {
 #[derive(Clone)]
 pub struct ForgeEngine {
     db: Database,
-    packs: Arc<PackRegistry>,
+    packs: PackStore,
     protocol: ProtocolEngine,
     codegraph: CodeGraphEngine,
     work_dir: PathBuf,
@@ -63,7 +63,7 @@ pub struct ForgeEngine {
 impl ForgeEngine {
     pub fn new(
         db: Database,
-        packs: Arc<PackRegistry>,
+        packs: impl Into<PackStore>,
         protocol: ProtocolEngine,
         codegraph: CodeGraphEngine,
         work_dir: PathBuf,
@@ -71,7 +71,7 @@ impl ForgeEngine {
         let http = Client::builder().timeout(Duration::from_secs(15)).build()?;
         Ok(Self {
             db,
-            packs,
+            packs: packs.into(),
             protocol,
             codegraph,
             work_dir,
@@ -113,7 +113,7 @@ impl ForgeEngine {
         }
 
         let webhook_actor = ActorContext::system(format!("webhook:{}", provider.as_str()));
-        let jobs_enqueued = self.record_event_and_enqueue(&webhook_actor, pack, repo, &event)?;
+        let jobs_enqueued = self.record_event_and_enqueue(&webhook_actor, &pack, repo, &event)?;
         let ci_evidences_recorded = self.bridge_ci_evidence(&webhook_actor, project_id, &event);
         let codegraph_reindexed =
             self.bridge_codegraph_reindex(&webhook_actor, project_id, repo, &event);
@@ -221,13 +221,13 @@ impl ForgeEngine {
 
         for job in jobs {
             let Some(repo) = pack.repos.find_by_id(&job.repo_id) else {
-                self.mark_job_failed(&sys_actor, pack, &job, 1, "dépôt absent de repos.yaml")?;
+                self.mark_job_failed(&sys_actor, &pack, &job, 1, "dépôt absent de repos.yaml")?;
                 report.processed += 1;
                 report.failed += 1;
                 continue;
             };
             let Some(mirror) = repo.mirrors.iter().find(|m| m.id == job.mirror_id) else {
-                self.mark_job_failed(&sys_actor, pack, &job, 1, "miroir absent de repos.yaml")?;
+                self.mark_job_failed(&sys_actor, &pack, &job, 1, "miroir absent de repos.yaml")?;
                 report.processed += 1;
                 report.failed += 1;
                 continue;
@@ -247,7 +247,7 @@ impl ForgeEngine {
                             {
                                 self.mark_job_failed(
                                     &sys_actor,
-                                    pack,
+                                    &pack,
                                     &job,
                                     mirror.retry_max_attempts,
                                     &err_msg,
@@ -262,7 +262,7 @@ impl ForgeEngine {
                     } else {
                         synced_sha.as_str()
                     };
-                    self.mark_job_succeeded(&sys_actor, pack, &job, final_sha)?;
+                    self.mark_job_succeeded(&sys_actor, &pack, &job, final_sha)?;
                     report.succeeded += 1;
                 }
                 TransportOutcome::Diverged { details } => {
@@ -283,14 +283,14 @@ impl ForgeEngine {
                             ),
                         },
                     )?;
-                    self.mark_job_diverged(&sys_actor, pack, &job, &wait.id, &details)?;
+                    self.mark_job_diverged(&sys_actor, &pack, &job, &wait.id, &details)?;
                     report.blocked_diverged += 1;
                     report.opened_wait_ids.push(wait.id);
                 }
                 TransportOutcome::TransientError { details } => {
                     self.mark_job_failed(
                         &sys_actor,
-                        pack,
+                        &pack,
                         &job,
                         mirror.retry_max_attempts,
                         &details,
@@ -784,7 +784,7 @@ impl ForgeEngine {
         })
     }
 
-    fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, ForgeError> {
+    fn require_pack(&self, project_id: &str) -> Result<Arc<LoadedPack>, ForgeError> {
         self.packs
             .get(project_id)
             .ok_or_else(|| ForgeError::ProjectNotFound(project_id.to_string()))

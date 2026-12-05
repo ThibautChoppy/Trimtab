@@ -119,9 +119,11 @@ pub async fn receive_webhook(
 
 pub async fn repos_status(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<RepoStatusQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let sync_states = state
         .forge
         .list_sync_states(&project_id, q.limit)
@@ -174,9 +176,11 @@ pub async fn trigger_manual_sync(
 
 pub async fn process_jobs(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Json(body): Json<ProcessJobsBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .forge
         .process_pending_jobs(&project_id, body.max_jobs)

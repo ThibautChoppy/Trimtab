@@ -4,7 +4,8 @@ pub mod repos;
 pub mod rules;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -96,6 +97,96 @@ pub struct PackRegistry {
     pub projects: BTreeMap<String, LoadedPack>,
 }
 
+#[derive(Debug)]
+struct PackStoreInner {
+    registry: Arc<PackRegistry>,
+    by_project: BTreeMap<String, Arc<LoadedPack>>,
+}
+
+impl PackStoreInner {
+    fn from_registry(registry: Arc<PackRegistry>) -> Self {
+        let by_project = registry
+            .projects
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+            .collect();
+        Self {
+            registry,
+            by_project,
+        }
+    }
+}
+
+/// Conteneur partagé rechargeable à chaud (`RwLock`) avec lookup `Arc<LoadedPack>` sans copie (D011, D015).
+#[derive(Debug, Clone)]
+pub struct PackStore {
+    inner: Arc<RwLock<PackStoreInner>>,
+}
+
+impl PackStore {
+    pub fn new(registry: Arc<PackRegistry>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(PackStoreInner::from_registry(registry))),
+        }
+    }
+
+    /// Renvoie un instantané léger (`Arc::clone`) du registre complet.
+    pub fn snapshot(&self) -> Arc<PackRegistry> {
+        match self.inner.read() {
+            Ok(guard) => Arc::clone(&guard.registry),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner().registry),
+        }
+    }
+
+    /// Lookup O(log N) sans cloner le pack (`Arc<LoadedPack>`).
+    pub fn get(&self, project_id: &str) -> Option<Arc<LoadedPack>> {
+        match self.inner.read() {
+            Ok(guard) => guard.by_project.get(project_id).map(Arc::clone),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .by_project
+                .get(project_id)
+                .map(Arc::clone),
+        }
+    }
+
+    /// Remplace atomiquement le registre actif après validation complète sur disque.
+    pub fn replace(&self, next: Arc<PackRegistry>) {
+        let state = PackStoreInner::from_registry(next);
+        match self.inner.write() {
+            Ok(mut guard) => *guard = state,
+            Err(poisoned) => *poisoned.into_inner() = state,
+        }
+    }
+}
+
+impl From<Arc<PackRegistry>> for PackStore {
+    fn from(registry: Arc<PackRegistry>) -> Self {
+        Self::new(registry)
+    }
+}
+
+fn resolve_safe_pack_file(dir: &Path, rel: &str) -> Result<PathBuf, PackError> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Err(PackError::InvalidManifest(
+            "chemin de fichier de pack vide".to_string(),
+        ));
+    }
+    let rel_path = Path::new(trimmed);
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(PackError::InvalidManifest(format!(
+                    "chemin de fichier de pack interdit hors du dossier du pack : '{trimmed}'"
+                )));
+            }
+        }
+    }
+    Ok(dir.join(rel_path))
+}
+
 /// Calcule le préfixe de collections Qdrant isolé par projet (D011).
 pub fn qdrant_prefix_for_project(project_id: &str) -> String {
     let sanitized: String = project_id
@@ -159,19 +250,23 @@ impl LoadedPack {
         let qdrant_prefix = qdrant_prefix_for_project(&project_id);
 
         let protocol = match &manifest.files.protocols {
-            Some(rel) => Some(ProtocolSpec::load_from_file(&dir.join(rel))?),
+            Some(rel) => Some(ProtocolSpec::load_from_file(&resolve_safe_pack_file(
+                dir, rel,
+            )?)?),
             None => None,
         };
         let rules = match &manifest.files.rules {
-            Some(rel) => Some(RulesSpec::load_from_file(&dir.join(rel))?),
+            Some(rel) => Some(RulesSpec::load_from_file(&resolve_safe_pack_file(
+                dir, rel,
+            )?)?),
             None => None,
         };
         let inference = match &manifest.files.inference {
-            Some(rel) => InferenceSpec::load_from_file(&dir.join(rel))?,
+            Some(rel) => InferenceSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
             None => InferenceSpec::default(),
         };
         let repos = match &manifest.files.repos {
-            Some(rel) => ReposSpec::load_from_file(&dir.join(rel))?,
+            Some(rel) => ReposSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
             None => ReposSpec::default(),
         };
 

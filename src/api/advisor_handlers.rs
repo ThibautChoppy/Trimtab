@@ -82,3 +82,17 @@ pub async fn resume_brief(
         .map_err(map_advisor_error)?;
     Ok(Json(json!(report)))
 }
+
+pub async fn jit_catching_tests(
+    State(state): State<AppState>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let report = state
+        .advisor
+        .generate_jit_catching_tests(&project_id, &task_id)
+        .await
+        .map_err(map_advisor_error)?;
+    Ok(Json(json!(report)))
+}

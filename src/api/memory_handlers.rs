@@ -81,9 +81,11 @@ pub async fn sync_code_vectors(
 
 pub async fn memory_search(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<MemorySearchQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let res = state
         .memory
         .hybrid_search(&project_id, &q.q, q.limit)

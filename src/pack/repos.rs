@@ -190,18 +190,42 @@ impl ReposSpec {
     }
 }
 
-/// Correspondance glob simple (`*` en suffixe/préfixe/milieu, zéro crate externe — D015).
+/// Correspondance glob linéaire O(N*M) sans récursion ni backtracking exponentiel (D015).
+/// Supporte un nombre arbitraire de jokers `*` (ex. `release/*/v*`, `**/target/**`).
 pub fn matches_glob_pattern(pattern: &str, value: &str) -> bool {
-    if pattern == "*" {
-        return true;
+    let p = pattern.as_bytes();
+    let s = value.as_bytes();
+    let (mut pi, mut si) = (0_usize, 0_usize);
+    let mut star_pi: Option<usize> = None;
+    let mut match_si: usize = 0;
+
+    while si < s.len() {
+        match p.get(pi).copied() {
+            Some(b'*') => {
+                star_pi = Some(pi);
+                match_si = si;
+                pi += 1;
+            }
+            Some(pc) if Some(pc) == s.get(si).copied() => {
+                pi += 1;
+                si += 1;
+            }
+            _ => {
+                if let Some(sp) = star_pi {
+                    pi = sp + 1;
+                    match_si += 1;
+                    si = match_si;
+                } else {
+                    return false;
+                }
+            }
+        }
     }
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
-        value.starts_with(prefix)
-            && value.ends_with(suffix)
-            && value.len() >= prefix.len() + suffix.len()
-    } else {
-        pattern == value
+
+    while p.get(pi).copied() == Some(b'*') {
+        pi += 1;
     }
+    pi == p.len()
 }
 
 impl MirrorDef {

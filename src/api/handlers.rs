@@ -201,9 +201,13 @@ pub struct PromoteInboxBody {
     pub domains: Vec<String>,
 }
 
-pub async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary>> {
-    let projects = state
-        .packs
+pub async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProjectSummary>>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let registry = state.packs.snapshot();
+    let projects = registry
         .projects
         .values()
         .map(|p| ProjectSummary {
@@ -213,14 +217,16 @@ pub async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSum
             qdrant_prefix: p.qdrant_prefix.clone(),
         })
         .collect();
-    Json(projects)
+    Ok(Json(projects))
 }
 
 pub async fn list_tasks(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<ListTasksQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let tasks = state
         .engine
         .list_tasks(&project_id, q.state, q.limit)
@@ -257,8 +263,10 @@ pub async fn create_task(
 
 pub async fn get_task(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let task = state
         .engine
         .get_task(&project_id, &task_id)
@@ -268,9 +276,11 @@ pub async fn get_task(
 
 pub async fn get_task_context(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
     Query(q): Query<TaskContextQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let mut packet = state
         .engine
         .build_task_context(&project_id, &task_id)
@@ -450,9 +460,11 @@ pub async fn record_evidence(
 
 pub async fn list_waits(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<ListWaitsQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let waits = state
         .engine
         .list_open_waits(&project_id, q.task_id.as_deref(), q.limit)
@@ -508,9 +520,11 @@ pub async fn resolve_wait(
 
 pub async fn list_inbox(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<ListInboxQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let items = state
         .engine
         .list_inbox(&project_id, q.status, q.limit)
@@ -577,9 +591,11 @@ pub async fn dismiss_inbox(
 
 pub async fn list_audit(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<ListAuditQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let events = state
         .engine
         .list_audit_events(&project_id, q.entity_id.as_deref(), q.limit)

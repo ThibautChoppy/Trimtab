@@ -15,7 +15,7 @@ use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantErr
 use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind};
 use crate::domain::{ActorContext, TaskContextPacket};
 use crate::inference::{EmbeddingClient, EmbeddingProvider, InferenceError};
-use crate::pack::{qdrant_collection_alias, LoadedPack, PackRegistry};
+use crate::pack::{qdrant_collection_alias, LoadedPack, PackStore};
 use crate::storage::protocol::{insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
 
@@ -90,7 +90,7 @@ pub struct HybridSearchResult {
 #[derive(Clone)]
 pub struct MemoryEngine {
     db: Database,
-    packs: Arc<PackRegistry>,
+    packs: PackStore,
     codegraph: CodeGraphEngine,
     qdrant: QdrantClient,
 }
@@ -98,14 +98,14 @@ pub struct MemoryEngine {
 impl MemoryEngine {
     pub fn new(
         db: Database,
-        packs: Arc<PackRegistry>,
+        packs: impl Into<PackStore>,
         codegraph: CodeGraphEngine,
         qdrant_url: &str,
     ) -> Result<Self, MemoryError> {
         let qdrant = QdrantClient::new(qdrant_url)?;
         Ok(Self {
             db,
-            packs,
+            packs: packs.into(),
             codegraph,
             qdrant,
         })
@@ -207,7 +207,7 @@ impl MemoryEngine {
 
         self.record_cursor_and_audit(
             actor,
-            pack,
+            &pack,
             CursorUpdate {
                 source_id: "vault",
                 source_kind: "vault",
@@ -348,7 +348,7 @@ impl MemoryEngine {
 
         self.record_cursor_and_audit(
             actor,
-            pack,
+            &pack,
             CursorUpdate {
                 source_id: &cursor_key,
                 source_kind: "code",
@@ -387,8 +387,8 @@ impl MemoryEngine {
         let pack = self.require_pack(project_id)?;
         let cap = limit.clamp(1, 20);
 
-        let vault_hits = self.search_vault_hits(pack, query, cap.min(6)).await;
-        let mut code_symbols = self.search_code_hits(pack, query, cap).await;
+        let vault_hits = self.search_vault_hits(&pack, query, cap.min(6)).await;
+        let mut code_symbols = self.search_code_hits(&pack, query, cap).await;
         let mut seen_sym_ids: BTreeSet<i64> = code_symbols.iter().map(|s| s.id).collect();
 
         // Complément déterministe SQLite si Qdrant n'a pas renvoyé de symboles code.
@@ -549,7 +549,7 @@ impl MemoryEngine {
         self.codegraph.enrich_task_context(packet);
     }
 
-    fn require_pack(&self, project_id: &str) -> Result<&LoadedPack, MemoryError> {
+    fn require_pack(&self, project_id: &str) -> Result<Arc<LoadedPack>, MemoryError> {
         self.packs
             .get(project_id)
             .ok_or_else(|| MemoryError::ProjectNotFound(project_id.to_string()))

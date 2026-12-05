@@ -1,3 +1,4 @@
+pub mod admin_handlers;
 pub mod advisor_handlers;
 pub mod auth;
 pub mod forge_handlers;
@@ -7,6 +8,7 @@ pub mod memory_handlers;
 pub mod openapi;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -21,7 +23,7 @@ use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
 use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
-use crate::pack::PackRegistry;
+use crate::pack::{PackRegistry, PackStore};
 use crate::security::OidcVerifier;
 use crate::storage::Database;
 use crate::ui::index_html;
@@ -31,13 +33,14 @@ use crate::ui::index_html;
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: Database,
-    pub packs: Arc<PackRegistry>,
+    pub packs: PackStore,
     pub engine: ProtocolEngine,
     pub codegraph: CodeGraphEngine,
     pub memory: MemoryEngine,
     pub forge: ForgeEngine,
     pub advisor: AdvisorEngine,
     pub oidc: OidcVerifier,
+    pub started_at: Instant,
 }
 
 impl AppState {
@@ -46,36 +49,38 @@ impl AppState {
         db: Database,
         packs: Arc<PackRegistry>,
     ) -> Result<Self, MemoryError> {
-        let engine = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
+        let pack_store = PackStore::new(packs);
+        let engine = ProtocolEngine::new(db.clone(), pack_store.clone());
         let codegraph =
-            CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
+            CodeGraphEngine::new(db.clone(), pack_store.clone(), config.work_dir.clone());
         let memory = MemoryEngine::new(
             db.clone(),
-            Arc::clone(&packs),
+            pack_store.clone(),
             codegraph.clone(),
             &config.qdrant_url,
         )?;
         let forge = ForgeEngine::new(
             db.clone(),
-            Arc::clone(&packs),
+            pack_store.clone(),
             engine.clone(),
             codegraph.clone(),
             config.work_dir.clone(),
         )
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
-        let advisor = AdvisorEngine::new(Arc::clone(&packs), engine.clone(), memory.clone());
+        let advisor = AdvisorEngine::new(pack_store.clone(), engine.clone(), memory.clone());
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         Ok(Self {
             config,
             db,
-            packs,
+            packs: pack_store,
             engine,
             codegraph,
             memory,
             forge,
             advisor,
             oidc,
+            started_at: Instant::now(),
         })
     }
 }
@@ -233,6 +238,24 @@ pub fn router(state: AppState) -> Router {
             "/v1/projects/{project_id}/advisor/tasks/{task_id}/resume-brief",
             post(advisor_handlers::resume_brief),
         )
+        .route(
+            "/v1/projects/{project_id}/advisor/tasks/{task_id}/jit-tests",
+            post(advisor_handlers::jit_catching_tests),
+        )
+        .route("/v1/admin/overview", get(admin_handlers::admin_overview))
+        .route(
+            "/v1/admin/projects/{project_id}/pack",
+            get(admin_handlers::inspect_project_pack),
+        )
+        .route("/v1/admin/packs/reload", post(admin_handlers::reload_packs))
+        .route(
+            "/v1/admin/db/checkpoint",
+            post(admin_handlers::checkpoint_wal),
+        )
+        .route(
+            "/v1/admin/bootstrap",
+            get(admin_handlers::admin_bootstrap_kit),
+        )
         .with_state(state)
 }
 
@@ -251,8 +274,8 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         .journal_mode()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
 
-    let projects: Vec<ProjectSummary> = state
-        .packs
+    let registry = state.packs.snapshot();
+    let projects: Vec<ProjectSummary> = registry
         .projects
         .values()
         .map(|p| ProjectSummary {

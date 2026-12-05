@@ -97,9 +97,11 @@ pub async fn reindex_repo(
 
 pub async fn search_symbols(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<GraphSearchQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let symbols = state
         .codegraph
         .search_symbols(&project_id, &q.q, q.repo_id.as_deref(), q.limit)
@@ -109,9 +111,11 @@ pub async fn search_symbols(
 
 pub async fn get_symbol(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<GraphSymbolQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let symbols = state
         .codegraph
         .get_symbol(&project_id, &q.name, q.repo_id.as_deref(), q.limit)
@@ -121,9 +125,11 @@ pub async fn get_symbol(
 
 pub async fn get_callers(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<GraphEdgeQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let callers = state
         .codegraph
         .callers(&project_id, &q.symbol, q.limit)
@@ -133,9 +139,11 @@ pub async fn get_callers(
 
 pub async fn get_callees(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<GraphEdgeQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let callees = state
         .codegraph
         .callees(&project_id, &q.symbol, q.limit)
@@ -145,9 +153,11 @@ pub async fn get_callees(
 
 pub async fn get_impact(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<GraphImpactQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .codegraph
         .impact(&project_id, &q.target, q.depth, q.limit)

@@ -1,9 +1,11 @@
 pub mod protocol;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::pack::{LoadedPack, PackRegistry};
@@ -20,7 +22,43 @@ pub enum StorageError {
     LockPoisoned,
 }
 
-/// Couche de persistance SQLite en mode WAL, multi-projets dès le socle (D003, D011).
+/// Métriques consolidées SQLite WAL pour la page d'administration (D015).
+#[derive(Debug, Clone, Serialize)]
+pub struct StorageStats {
+    pub sqlite_version: String,
+    pub journal_mode: String,
+    pub foreign_keys: bool,
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+    pub migrations: Vec<String>,
+    pub table_counts: BTreeMap<String, i64>,
+}
+
+/// Compteurs détaillés d'un projet pour le tableau de bord et la page Admin.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectMetrics {
+    pub tasks_total: i64,
+    pub tasks_active: i64,
+    pub tasks_suspended: i64,
+    pub tasks_closed: i64,
+    pub waits_open: i64,
+    pub waits_blocking_open: i64,
+    pub inbox_open: i64,
+    pub code_files: i64,
+    pub code_symbols: i64,
+    pub code_edges: i64,
+    pub audit_events: i64,
+}
+
+/// Résultat d'un `PRAGMA wal_checkpoint(TRUNCATE)`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WalCheckpointReport {
+    pub busy: i64,
+    pub log_frames: i64,
+    pub checkpointed_frames: i64,
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+}
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -101,6 +139,11 @@ impl Database {
     }
 
     pub fn table_columns(&self, table: &str) -> Result<Vec<String>, StorageError> {
+        if table.is_empty() || !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(StorageError::Sqlite(rusqlite::Error::InvalidParameterName(
+                table.to_string(),
+            )));
+        }
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let pragma = format!("PRAGMA table_info({table});");
         let mut stmt = conn.prepare(&pragma)?;
@@ -110,6 +153,108 @@ impl Database {
             cols.push(row?);
         }
         Ok(cols)
+    }
+
+    /// Collecte les statistiques SQLite WAL (tailles disque + compteurs par table).
+    pub fn storage_stats(&self, db_path: &Path) -> Result<StorageStats, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let sqlite_version: String =
+            conn.query_row("SELECT sqlite_version();", [], |row| row.get(0))?;
+        let journal_mode: String = conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys;", [], |row| row.get(0))?;
+
+        let mut stmt = conn.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+        let mig_rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut migrations = Vec::new();
+        for row in mig_rows {
+            migrations.push(row?);
+        }
+
+        const KNOWN_TABLES: &[&str] = &[
+            "projects",
+            "tasks",
+            "task_evidences",
+            "user_waits",
+            "inbox_items",
+            "audit_events",
+            "code_files",
+            "code_symbols",
+            "code_edges",
+            "index_cursors",
+            "repo_sync_state",
+            "replication_jobs",
+        ];
+        let mut table_counts = BTreeMap::new();
+        for tbl in KNOWN_TABLES {
+            let sql = format!("SELECT COUNT(1) FROM {tbl}");
+            let count: i64 = conn.query_row(&sql, [], |row| row.get(0)).unwrap_or(0);
+            table_counts.insert((*tbl).to_string(), count);
+        }
+
+        let (db_size_bytes, wal_size_bytes) = file_and_wal_sizes(db_path);
+        Ok(StorageStats {
+            sqlite_version,
+            journal_mode,
+            foreign_keys: fk == 1,
+            db_size_bytes,
+            wal_size_bytes,
+            migrations,
+            table_counts,
+        })
+    }
+
+    /// Collecte les compteurs opérationnels d'un projet donné (requêtes indexées).
+    pub fn project_metrics(&self, project_id: &str) -> Result<ProjectMetrics, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let count_q = |sql: &str| -> Result<i64, StorageError> {
+            Ok(conn.query_row(sql, [project_id], |r| r.get(0))?)
+        };
+        Ok(ProjectMetrics {
+            tasks_total: count_q("SELECT COUNT(1) FROM tasks WHERE project_id = ?1")?,
+            tasks_active: count_q(
+                "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state NOT IN ('suspendue', 'clos')",
+            )?,
+            tasks_suspended: count_q(
+                "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state = 'suspendue'",
+            )?,
+            tasks_closed: count_q(
+                "SELECT COUNT(1) FROM tasks WHERE project_id = ?1 AND state = 'clos'",
+            )?,
+            waits_open: count_q(
+                "SELECT COUNT(1) FROM user_waits WHERE project_id = ?1 AND status = 'open'",
+            )?,
+            waits_blocking_open: count_q(
+                "SELECT COUNT(1) FROM user_waits WHERE project_id = ?1 AND status = 'open' AND blocking = 1",
+            )?,
+            inbox_open: count_q(
+                "SELECT COUNT(1) FROM inbox_items WHERE project_id = ?1 AND status IN ('new', 'triaged')",
+            )?,
+            code_files: count_q("SELECT COUNT(1) FROM code_files WHERE project_id = ?1")?,
+            code_symbols: count_q("SELECT COUNT(1) FROM code_symbols WHERE project_id = ?1")?,
+            code_edges: count_q("SELECT COUNT(1) FROM code_edges WHERE project_id = ?1")?,
+            audit_events: count_q("SELECT COUNT(1) FROM audit_events WHERE project_id = ?1")?,
+        })
+    }
+
+    /// Force un checkpoint SQLite WAL (`TRUNCATE`) pour compacter le journal sur disque.
+    pub fn wal_checkpoint_truncate(
+        &self,
+        db_path: &Path,
+    ) -> Result<WalCheckpointReport, StorageError> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let (busy, log_frames, checkpointed_frames): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        drop(conn);
+        let (db_size_bytes, wal_size_bytes) = file_and_wal_sizes(db_path);
+        Ok(WalCheckpointReport {
+            busy,
+            log_frames,
+            checkpointed_frames,
+            db_size_bytes,
+            wal_size_bytes,
+        })
     }
 
     pub fn applied_migrations(&self) -> Result<Vec<String>, StorageError> {
@@ -143,6 +288,16 @@ impl Database {
         let mut conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         f(&mut conn)
     }
+}
+
+fn file_and_wal_sizes(db_path: &Path) -> (u64, u64) {
+    let db_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_size = std::fs::metadata(Path::new(&wal_os))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    (db_size, wal_size)
 }
 
 fn upsert_project_tx(

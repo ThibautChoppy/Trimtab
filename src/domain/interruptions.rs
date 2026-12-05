@@ -495,9 +495,9 @@ impl ProtocolEngine {
             .matching_rules_for_task(&task)?
             .into_iter()
             .map(|r| JitRule {
-                id: r.id.clone(),
+                id: r.id,
                 level: r.level,
-                instruction: r.instruction.clone(),
+                instruction: r.instruction,
             })
             .collect();
 

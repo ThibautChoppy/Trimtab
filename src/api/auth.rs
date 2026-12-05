@@ -18,8 +18,9 @@ pub async fn extract_actor(
         let auth = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let Some(token) = auth.strip_prefix("Bearer ").map(str::trim) else {
+            .unwrap_or("")
+            .trim();
+        let Some((scheme, raw_token)) = auth.split_once(char::is_whitespace) else {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
@@ -28,12 +29,16 @@ pub async fn extract_actor(
                 })),
             ));
         };
-        if token.is_empty() {
+        let token = raw_token.trim();
+        if !scheme.eq_ignore_ascii_case("bearer")
+            || token.is_empty()
+            || token.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 Json(json!({
                     "error": "unauthorized",
-                    "message": "jeton Bearer OIDC vide"
+                    "message": "jeton Bearer OIDC malformé ou vide"
                 })),
             ));
         }
@@ -84,6 +89,22 @@ pub async fn extract_actor(
         role,
         session_id,
     })
+}
+
+/// Garde-fou strict D010 : seules les identités de rôle `human` peuvent exécuter
+/// les opérations d'administration / rechargement de configuration / maintenance.
+pub fn require_human_admin(actor: &ActorContext) -> Result<(), ApiErrorResponse> {
+    if actor.role.can_modify_config() {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "action d'administration réservée au rôle 'human' (D010)"
+            })),
+        ))
+    }
 }
 
 fn oidc_error_to_response(err: OidcError) -> ApiErrorResponse {

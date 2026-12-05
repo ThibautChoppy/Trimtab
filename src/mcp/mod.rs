@@ -102,8 +102,8 @@ async fn execute_tool(
 ) -> Result<Value, String> {
     match name {
         "list_projects" => {
-            let list: Vec<Value> = state
-                .packs
+            let registry = state.packs.snapshot();
+            let list: Vec<Value> = registry
                 .projects
                 .values()
                 .map(|p| {
@@ -264,6 +264,13 @@ async fn execute_tool(
                 "resume_brief" => {
                     let task_id = req_str(args, "task_id")?;
                     state.advisor.resume_brief(project_id, task_id).await
+                }
+                "jit_tests" => {
+                    let task_id = req_str(args, "task_id")?;
+                    state
+                        .advisor
+                        .generate_jit_catching_tests(project_id, task_id)
+                        .await
                 }
                 _ => {
                     let task_id = req_str(args, "task_id")?;
@@ -481,7 +488,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-fn tools_catalog() -> Value {
+pub(crate) fn tools_catalog() -> Value {
     json!([
         {
             "name": "list_projects",
@@ -740,7 +747,7 @@ fn tools_catalog() -> Value {
                 "properties": {
                     "project_id": { "type": "string" },
                     "task_id": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["review", "resume_brief", "contradictions", "triage_inbox"] }
+                    "mode": { "type": "string", "enum": ["review", "resume_brief", "contradictions", "triage_inbox", "jit_tests"] }
                 }
             }
         }
