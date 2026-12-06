@@ -11,6 +11,7 @@ x-trimtab-common: &trimtab-common
     TRIMTAB_BIND: "0.0.0.0:7420"
     TRIMTAB_DB_PATH: "/data/trimtab.db"
     TRIMTAB_PACKS_DIR: "/config/packs"
+    TRIMTAB_DATA_PACKS_DIR: "/data/packs"
     TRIMTAB_WORK_DIR: "/tmp/trimtab-work"
     TRIMTAB_QDRANT_URL: "${TRIMTAB_QDRANT_URL:-http://qdrant:6333}"
     TRIMTAB_LLM_MODE: "${TRIMTAB_LLM_MODE:-off}"

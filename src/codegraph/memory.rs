@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
-use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind};
+use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind, SymbolSearchFilter};
 use crate::domain::{ActorContext, TaskContextPacket};
 use crate::inference::{EmbeddingClient, EmbeddingProvider, InferenceError};
-use crate::pack::{qdrant_collection_alias, LoadedPack, PackStore};
+use crate::pack::{qdrant_collection_alias, LoadedPack, PackStore, ResolvedVault};
 use crate::storage::protocol::{insert_audit, AuditEntry};
 use crate::storage::{Database, StorageError};
 
@@ -38,9 +38,16 @@ pub enum MemoryError {
     ProjectNotFound(String),
     #[error("répertoire vault introuvable : {0}")]
     MissingVaultDir(PathBuf),
-    #[error("aucun vault_dir configuré pour le projet '{0}' (renseignez vault_dir dans pack.yaml ou dans la requête)")]
+    #[error("aucun vault configuré pour le projet '{0}' (renseignez vaults ou vault_dir dans pack.yaml)")]
     VaultDirNotConfigured(String),
-    #[error("chemin vault_dir invalide ou interdit (anti-path-traversal) : {0}")]
+    #[error("vault '{vault_id}' introuvable dans le projet '{project_id}'")]
+    VaultNotFound {
+        project_id: String,
+        vault_id: String,
+    },
+    #[error("note Markdown introuvable : '{0}'")]
+    NoteNotFound(String),
+    #[error("chemin vault invalide ou interdit (anti-path-traversal) : {0}")]
     InvalidVaultPath(String),
     #[error("erreur d'inférence embeddings : {0}")]
     Inference(#[from] InferenceError),
@@ -53,14 +60,71 @@ pub enum MemoryError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultSingleIndexSummary {
+    pub vault_id: String,
+    pub vault_name: String,
+    pub role: String,
+    pub files_indexed: usize,
+    pub chunks_upserted: usize,
+    pub skipped_unchanged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultIndexReport {
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<String>,
     pub collection_alias: String,
     pub active_collection: String,
     pub model_fingerprint: String,
     pub model_switched: bool,
     pub files_indexed: usize,
     pub chunks_upserted: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vaults: Vec<VaultSingleIndexSummary>,
+}
+
+/// Descripteur d'un vault exposé par `vault_list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultSummary {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub available: bool,
+}
+
+/// Entrée de note Markdown retournée par `vault_list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultNoteEntry {
+    pub vault_id: String,
+    pub vault_name: String,
+    pub role: String,
+    pub path: String,
+    pub title: String,
+    pub size_bytes: u64,
+}
+
+/// Résultat structuré de `vault_list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultListResult {
+    pub project_id: String,
+    pub vaults: Vec<VaultSummary>,
+    pub notes: Vec<VaultNoteEntry>,
+    pub total_notes: usize,
+    pub truncated: bool,
+}
+
+/// Contenu sécurisé d'une note retourné par `vault_read`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultNoteContent {
+    pub project_id: String,
+    pub vault_id: String,
+    pub vault_name: String,
+    pub role: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +140,8 @@ pub struct CodeSyncReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VaultHit {
+    #[serde(default)]
+    pub vault_id: String,
     pub path: String,
     pub heading: String,
     pub excerpt: String,
@@ -88,6 +154,22 @@ pub struct HybridSearchResult {
     pub vault_hits: Vec<VaultHit>,
     pub symbols: Vec<CodeSymbol>,
     pub related_tests: Vec<CodeSymbol>,
+}
+
+/// Résultat individuel d'une recherche sémantique sur le graphe de code.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SemanticCodeHit {
+    pub symbol: CodeSymbol,
+    pub score: f32,
+}
+
+/// Résultat agrégé de `graph_semantic_search` (Qdrant + filtres `repo_id`/`language`/`path_prefix`, avec repli SQLite).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SemanticCodeSearchResult {
+    pub source: &'static str,
+    pub project_id: String,
+    pub query: String,
+    pub hits: Vec<SemanticCodeHit>,
 }
 
 /// Orchestrateur de la mémoire vectorielle Qdrant + graphe SQLite.
@@ -140,15 +222,67 @@ impl MemoryEngine {
         Ok(candidate)
     }
 
-    /// Variante ergonomique utilisant `pack.yaml:vault_dir` par défaut lorsque `requested` est `None`.
+    /// Indexe un vault ciblé (`vault_id` ou `vault_dir`), ou tous les vaults déclarés du projet (`all` ou multi-vaults).
+    pub async fn index_vault_target(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        vault_id: Option<&str>,
+        requested_dir: Option<&Path>,
+        all: bool,
+    ) -> Result<VaultIndexReport, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+
+        // 1. Chemin explicite fourni (rétrocompatibilité tests & CLI `--vault-dir`)
+        if let Some(path) = requested_dir.filter(|p| !p.as_os_str().is_empty()) {
+            for comp in path.components() {
+                if matches!(comp, Component::ParentDir) {
+                    return Err(MemoryError::InvalidVaultPath(path.display().to_string()));
+                }
+            }
+            let target = ResolvedVault {
+                id: vault_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default")
+                    .to_string(),
+                name: "Vault explicite".to_string(),
+                path: path.to_path_buf(),
+                role: "docs".to_string(),
+            };
+            return self.index_vault_list(actor, &pack, &[target], false).await;
+        }
+
+        // 2. Vault nommé spécifique
+        if let Some(vid) = vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let target =
+                pack.find_vault(vid)
+                    .cloned()
+                    .ok_or_else(|| MemoryError::VaultNotFound {
+                        project_id: project_id.to_string(),
+                        vault_id: vid.to_string(),
+                    })?;
+            return self.index_vault_list(actor, &pack, &[target], false).await;
+        }
+
+        // 3. Tous les vaults déclarés du projet (ou unique vault par défaut)
+        if pack.vaults.is_empty() {
+            return Err(MemoryError::VaultDirNotConfigured(project_id.to_string()));
+        }
+        let multi = all || pack.vaults.len() > 1;
+        self.index_vault_list(actor, &pack, &pack.vaults, multi)
+            .await
+    }
+
+    /// Variante ergonomique utilisant `pack.yaml` (`vaults:` ou `vault_dir:`) lorsque `requested` est `None`.
     pub async fn index_vault_resolved(
         &self,
         actor: &ActorContext,
         project_id: &str,
         requested: Option<&Path>,
     ) -> Result<VaultIndexReport, MemoryError> {
-        let resolved = self.resolve_vault_dir(project_id, requested)?;
-        self.index_vault(actor, project_id, &resolved).await
+        self.index_vault_target(actor, project_id, None, requested, false)
+            .await
     }
 
     /// Indexe un vault Obsidian dans Qdrant (hors `90-Archives/` et `99-Pieces-jointes/`, D004)
@@ -159,10 +293,29 @@ impl MemoryEngine {
         project_id: &str,
         vault_dir: &Path,
     ) -> Result<VaultIndexReport, MemoryError> {
-        if !vault_dir.is_dir() {
-            return Err(MemoryError::MissingVaultDir(vault_dir.to_path_buf()));
-        }
         let pack = self.require_pack(project_id)?;
+        let target = ResolvedVault {
+            id: "default".to_string(),
+            name: "Vault principal".to_string(),
+            path: vault_dir.to_path_buf(),
+            role: "docs".to_string(),
+        };
+        self.index_vault_list(actor, &pack, &[target], false).await
+    }
+
+    async fn index_vault_list(
+        &self,
+        actor: &ActorContext,
+        pack: &LoadedPack,
+        targets: &[ResolvedVault],
+        is_multi: bool,
+    ) -> Result<VaultIndexReport, MemoryError> {
+        let project_id = pack.project_id.as_str();
+        for v in targets {
+            if !v.path.is_dir() {
+                return Err(MemoryError::MissingVaultDir(v.path.clone()));
+            }
+        }
         let embedder = EmbeddingClient::from_profile(pack.inference.docs_embeddings.clone())?;
         if !embedder.is_enabled() {
             return Err(MemoryError::Inference(InferenceError::Disabled));
@@ -172,112 +325,320 @@ impl MemoryEngine {
         let model_fp = embedder.model_fingerprint().to_string();
         let active_collection = format!("{alias}__{model_fp}");
 
-        let prev_cursor = self.read_cursor(project_id, "vault")?;
-        let model_switched = prev_cursor
-            .as_ref()
-            .is_some_and(|c| c.model_fingerprint != model_fp);
+        let mut total_files = 0usize;
+        let mut total_chunks = 0usize;
+        let mut any_model_switched = false;
+        let mut summaries = Vec::with_capacity(targets.len());
 
-        let chunks = collect_vault_chunks(vault_dir)?;
-        let vault_hash = hash_vault_chunks(&chunks);
-
-        if !model_switched
-            && prev_cursor
+        for vault in targets {
+            let cursor_id = if vault.id == "default" {
+                "vault".to_string()
+            } else {
+                format!("vault:{}", vault.id)
+            };
+            let prev_cursor = self.read_cursor(project_id, &cursor_id)?;
+            let model_switched = prev_cursor
                 .as_ref()
-                .is_some_and(|c| c.last_fingerprint == vault_hash)
-        {
-            return Ok(VaultIndexReport {
-                project_id: project_id.to_string(),
-                collection_alias: alias,
-                active_collection,
-                model_fingerprint: model_fp,
-                model_switched: false,
-                files_indexed: 0,
-                chunks_upserted: 0,
+                .is_some_and(|c| c.model_fingerprint != model_fp);
+            any_model_switched |= model_switched;
+
+            let chunks = collect_vault_chunks(&vault.path)?;
+            let vault_hash = hash_vault_chunks(&chunks);
+
+            if !model_switched
+                && prev_cursor
+                    .as_ref()
+                    .is_some_and(|c| c.last_fingerprint == vault_hash)
+            {
+                summaries.push(VaultSingleIndexSummary {
+                    vault_id: vault.id.clone(),
+                    vault_name: vault.name.clone(),
+                    role: vault.role.clone(),
+                    files_indexed: 0,
+                    chunks_upserted: 0,
+                    skipped_unchanged: true,
+                });
+                continue;
+            }
+
+            let mut points = Vec::with_capacity(chunks.len());
+            let mut vector_size = pack.inference.docs_embeddings.dimensions.unwrap_or(0);
+
+            for batch in chunks.chunks(EMBED_BATCH_SIZE) {
+                let texts: Vec<String> = batch
+                    .iter()
+                    .map(|c| format!("{} — {}\n{}", c.rel_path, c.heading, c.body))
+                    .collect();
+                let vectors = embedder.embed_batch(&texts).await?;
+                for (chunk, vec) in batch.iter().zip(vectors) {
+                    if vector_size == 0 {
+                        vector_size = vec.len();
+                    }
+                    let key = if vault.id == "default" {
+                        format!("{}#{}#{}", chunk.rel_path, chunk.heading, chunk.chunk_idx)
+                    } else {
+                        format!(
+                            "{}:{}#{}#{}",
+                            vault.id, chunk.rel_path, chunk.heading, chunk.chunk_idx
+                        )
+                    };
+                    let id = deterministic_point_uuid(&alias, &key);
+                    points.push(QdrantPoint {
+                        id,
+                        vector: vec,
+                        payload: json!({
+                            "project_id": project_id,
+                            "source_kind": "vault",
+                            "vault_id": vault.id,
+                            "vault_role": vault.role,
+                            "path": chunk.rel_path,
+                            "heading": chunk.heading,
+                            "excerpt": truncate_chars(&chunk.body, 360),
+                        }),
+                    });
+                }
+            }
+
+            if vector_size > 0 {
+                self.qdrant
+                    .ensure_collection(&active_collection, vector_size)
+                    .await?;
+                self.qdrant
+                    .upsert_points(&active_collection, &points)
+                    .await?;
+                self.qdrant
+                    .switch_alias_atomic(&alias, &active_collection)
+                    .await?;
+            }
+
+            let files_count = chunks
+                .iter()
+                .map(|c| c.rel_path.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+
+            self.record_cursor_and_audit(
+                actor,
+                pack,
+                CursorUpdate {
+                    source_id: &cursor_id,
+                    source_kind: "vault",
+                    alias: &alias,
+                    active_collection: &active_collection,
+                    model_fp: &model_fp,
+                    last_fp: &vault_hash,
+                    audit_action: "vault_indexed",
+                    details_json: &json!({
+                        "vault_id": vault.id,
+                        "files": files_count,
+                        "chunks": points.len(),
+                        "model_switched": model_switched,
+                    })
+                    .to_string(),
+                },
+            )?;
+
+            total_files += files_count;
+            total_chunks += points.len();
+            summaries.push(VaultSingleIndexSummary {
+                vault_id: vault.id.clone(),
+                vault_name: vault.name.clone(),
+                role: vault.role.clone(),
+                files_indexed: files_count,
+                chunks_upserted: points.len(),
+                skipped_unchanged: false,
             });
         }
 
-        let mut points = Vec::with_capacity(chunks.len());
-        let mut vector_size = pack.inference.docs_embeddings.dimensions.unwrap_or(0);
-
-        for batch in chunks.chunks(EMBED_BATCH_SIZE) {
-            let texts: Vec<String> = batch
-                .iter()
-                .map(|c| format!("{} — {}\n{}", c.rel_path, c.heading, c.body))
-                .collect();
-            let vectors = embedder.embed_batch(&texts).await?;
-            for (chunk, vec) in batch.iter().zip(vectors) {
-                if vector_size == 0 {
-                    vector_size = vec.len();
-                }
-                let id = deterministic_point_uuid(
-                    &alias,
-                    &format!("{}#{}#{}", chunk.rel_path, chunk.heading, chunk.chunk_idx),
-                );
-                points.push(QdrantPoint {
-                    id,
-                    vector: vec,
-                    payload: json!({
-                        "project_id": project_id,
-                        "source_kind": "vault",
-                        "path": chunk.rel_path,
-                        "heading": chunk.heading,
-                        "excerpt": truncate_chars(&chunk.body, 360),
-                    }),
-                });
-            }
-        }
-
-        if vector_size > 0 {
-            self.qdrant
-                .ensure_collection(&active_collection, vector_size)
-                .await?;
-            self.qdrant
-                .upsert_points(&active_collection, &points)
-                .await?;
-            self.qdrant
-                .switch_alias_atomic(&alias, &active_collection)
-                .await?;
-        }
-
-        let files_count = chunks
-            .iter()
-            .map(|c| c.rel_path.as_str())
-            .collect::<BTreeSet<_>>()
-            .len();
-
-        self.record_cursor_and_audit(
-            actor,
-            &pack,
-            CursorUpdate {
-                source_id: "vault",
-                source_kind: "vault",
-                alias: &alias,
-                active_collection: &active_collection,
-                model_fp: &model_fp,
-                last_fp: &vault_hash,
-                audit_action: "vault_indexed",
-                details_json: &json!({
-                    "files": files_count,
-                    "chunks": points.len(),
-                    "model_switched": model_switched,
-                })
-                .to_string(),
-            },
-        )?;
+        let single_vault_id = if !is_multi && targets.len() == 1 {
+            targets.first().map(|v| v.id.clone())
+        } else {
+            None
+        };
 
         Ok(VaultIndexReport {
             project_id: project_id.to_string(),
+            vault_id: single_vault_id,
             collection_alias: alias,
             active_collection,
             model_fingerprint: model_fp,
-            model_switched,
-            files_indexed: files_count,
-            chunks_upserted: points.len(),
+            model_switched: any_model_switched,
+            files_indexed: total_files,
+            chunks_upserted: total_chunks,
+            vaults: summaries,
         })
     }
 
+    /// Liste les vaults déclarés et leurs notes Markdown (filtrables par `vault_id` et `prefix`, anti-traversal).
+    pub fn list_vault_notes(
+        &self,
+        project_id: &str,
+        vault_id: Option<&str>,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<VaultListResult, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let cap = limit.clamp(1, 500);
+
+        let clean_prefix = match prefix.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => Some(sanitize_relative_vault_prefix(p)?),
+            None => None,
+        };
+
+        let all_vaults: Vec<VaultSummary> = pack
+            .vaults
+            .iter()
+            .map(|v| VaultSummary {
+                id: v.id.clone(),
+                name: v.name.clone(),
+                role: v.role.clone(),
+                available: v.path.is_dir(),
+            })
+            .collect();
+
+        let selected: Vec<&ResolvedVault> = match vault_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            Some(vid) => {
+                let found = pack
+                    .find_vault(vid)
+                    .ok_or_else(|| MemoryError::VaultNotFound {
+                        project_id: project_id.to_string(),
+                        vault_id: vid.to_string(),
+                    })?;
+                vec![found]
+            }
+            None => pack.vaults.iter().collect(),
+        };
+
+        let mut notes = Vec::new();
+        let mut total_notes = 0usize;
+        let mut truncated = false;
+
+        for vault in selected {
+            if !vault.path.is_dir() {
+                continue;
+            }
+            let files = discover_vault_markdown_files(&vault.path)?;
+            for (rel, abs, size_bytes) in files {
+                if let Some(ref pfx) = clean_prefix {
+                    if !rel.starts_with(pfx.as_str()) {
+                        continue;
+                    }
+                }
+                total_notes += 1;
+                if notes.len() < cap {
+                    let title = extract_markdown_title(&abs, &rel);
+                    notes.push(VaultNoteEntry {
+                        vault_id: vault.id.clone(),
+                        vault_name: vault.name.clone(),
+                        role: vault.role.clone(),
+                        path: rel,
+                        title,
+                        size_bytes,
+                    });
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+
+        Ok(VaultListResult {
+            project_id: project_id.to_string(),
+            vaults: all_vaults,
+            notes,
+            total_notes,
+            truncated,
+        })
+    }
+
+    /// Lit en toute sécurité une note Markdown d'un vault déclaré (anti-path-traversal + anti-symlink escape).
+    pub fn read_vault_note(
+        &self,
+        project_id: &str,
+        vault_id: Option<&str>,
+        note_path: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<VaultNoteContent, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let vault = match vault_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(vid) => pack
+                .find_vault(vid)
+                .ok_or_else(|| MemoryError::VaultNotFound {
+                    project_id: project_id.to_string(),
+                    vault_id: vid.to_string(),
+                })?,
+            None => pack
+                .vaults
+                .first()
+                .ok_or_else(|| MemoryError::VaultDirNotConfigured(project_id.to_string()))?,
+        };
+
+        if !vault.path.is_dir() {
+            return Err(MemoryError::MissingVaultDir(vault.path.clone()));
+        }
+
+        let clean_rel = sanitize_relative_note_path(note_path)?;
+        let candidate = vault.path.join(&clean_rel);
+        if !candidate.exists() {
+            return Err(MemoryError::NoteNotFound(clean_rel));
+        }
+
+        // Confinement canonique : empêche tout symlink d'échapper hors du répertoire du vault.
+        let canon_root = std::fs::canonicalize(&vault.path)?;
+        let canon_target = std::fs::canonicalize(&candidate)?;
+        if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+            return Err(MemoryError::InvalidVaultPath(note_path.to_string()));
+        }
+
+        let meta = std::fs::metadata(&canon_target)?;
+        let size_bytes = meta.len();
+        let cap_bytes = max_bytes
+            .unwrap_or(MAX_VAULT_FILE_BYTES as usize)
+            .clamp(256, MAX_VAULT_FILE_BYTES as usize);
+
+        let raw_bytes = std::fs::read(&canon_target)?;
+        let truncated = raw_bytes.len() > cap_bytes;
+        let slice = if truncated {
+            raw_bytes.get(..cap_bytes).unwrap_or(&raw_bytes)
+        } else {
+            &raw_bytes
+        };
+        let content = String::from_utf8_lossy(slice).into_owned();
+
+        Ok(VaultNoteContent {
+            project_id: project_id.to_string(),
+            vault_id: vault.id.clone(),
+            vault_name: vault.name.clone(),
+            role: vault.role.clone(),
+            path: clean_rel,
+            size_bytes,
+            truncated,
+            content,
+        })
+    }
+
+    /// Synchronise les vecteurs code si et seulement si `code_embeddings` est actif pour ce projet.
+    /// Ne bloque jamais l'indexation AST SQLite (D007) : renvoie `(report, warning)`.
+    pub async fn sync_code_vectors_if_enabled(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        repo_id: &str,
+    ) -> (Option<CodeSyncReport>, Option<String>) {
+        let Ok(pack) = self.require_pack(project_id) else {
+            return (None, None);
+        };
+        if !pack.inference.code_embeddings.is_enabled() {
+            return (None, None);
+        }
+        match self.sync_code_vectors(actor, project_id, repo_id).await {
+            Ok(rep) => (Some(rep), None),
+            Err(err) => (None, Some(err.to_string())),
+        }
+    }
+
     /// Synchronise les vecteurs des `code_symbols` SQLite vers Qdrant (profil `code_embeddings`)
-    /// avec bascule atomique d'alias si le modèle a changé (D006, D007).
+    /// par lots paginés bornés (D015) avec bascule atomique d'alias si le modèle a changé (D006, D007).
     pub async fn sync_code_vectors(
         &self,
         actor: &ActorContext,
@@ -300,8 +661,105 @@ impl MemoryEngine {
             .as_ref()
             .is_some_and(|c| c.model_fingerprint != model_fp);
 
-        let symbols = self.load_symbols_to_embed(project_id, repo_id, model_switched)?;
-        if symbols.is_empty() && !model_switched {
+        let mut total_synced = 0usize;
+        let mut last_id = 0_i64;
+        let mut vector_size = pack.inference.code_embeddings.dimensions.unwrap_or(0);
+        let mut collection_ensured = false;
+
+        // Pagination bornée (max 40 pages x 500 = 20 000 symboles, empreinte RAM constante D015)
+        for _ in 0..40 {
+            let symbols =
+                self.load_symbols_to_embed_page(project_id, repo_id, model_switched, last_id)?;
+            if symbols.is_empty() {
+                break;
+            }
+            if let Some(last) = symbols.last() {
+                last_id = last.id;
+            }
+
+            let mut points = Vec::with_capacity(symbols.len());
+            let mut id_pairs: Vec<(i64, String)> = Vec::with_capacity(symbols.len());
+
+            for batch in symbols.chunks(EMBED_BATCH_SIZE) {
+                let texts: Vec<String> = batch
+                    .iter()
+                    .map(|s| {
+                        let doc = s.doc_comment.as_deref().unwrap_or("");
+                        format!(
+                            "[{} | {}] {} {} {}\n{}",
+                            s.language,
+                            s.file_path,
+                            s.kind.as_str(),
+                            s.qualified_name,
+                            s.signature,
+                            doc
+                        )
+                    })
+                    .collect();
+                let vectors = embedder.embed_batch(&texts).await?;
+                for (sym, vec) in batch.iter().zip(vectors) {
+                    if vector_size == 0 {
+                        vector_size = vec.len();
+                    }
+                    let point_id = deterministic_point_uuid(
+                        &alias,
+                        &format!("{}:{}", sym.repo_id, sym.qualified_name),
+                    );
+                    id_pairs.push((sym.id, point_id.clone()));
+                    points.push(QdrantPoint {
+                        id: point_id,
+                        vector: vec,
+                        payload: json!({
+                            "project_id": project_id,
+                            "repo_id": sym.repo_id,
+                            "language": sym.language,
+                            "kind": sym.kind.as_str(),
+                            "symbol_id": sym.id,
+                            "name": sym.name,
+                            "qualified_name": sym.qualified_name,
+                            "path": sym.file_path,
+                        }),
+                    });
+                }
+            }
+
+            if vector_size > 0 && !points.is_empty() {
+                if !collection_ensured {
+                    self.qdrant
+                        .ensure_collection(&active_collection, vector_size)
+                        .await?;
+                    collection_ensured = true;
+                }
+                self.qdrant
+                    .upsert_points(&active_collection, &points)
+                    .await?;
+            }
+
+            self.db.with_conn(|conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(StorageError::from)?;
+                let mut stmt = tx
+                    .prepare_cached(
+                        "UPDATE code_symbols SET qdrant_point_id = ?1 WHERE id = ?2 AND project_id = ?3",
+                    )
+                    .map_err(StorageError::from)?;
+                for (sym_id, point_id) in &id_pairs {
+                    stmt.execute(params![point_id, sym_id, project_id])
+                        .map_err(StorageError::from)?;
+                }
+                drop(stmt);
+                tx.commit().map_err(StorageError::from)?;
+                Ok::<_, MemoryError>(())
+            })?;
+
+            total_synced += id_pairs.len();
+            if symbols.len() < 500 {
+                break;
+            }
+        }
+
+        if total_synced == 0 && !model_switched {
             return Ok(CodeSyncReport {
                 project_id: project_id.to_string(),
                 repo_id: repo_id.to_string(),
@@ -313,78 +771,11 @@ impl MemoryEngine {
             });
         }
 
-        let mut points = Vec::with_capacity(symbols.len());
-        let mut id_pairs: Vec<(i64, String)> = Vec::with_capacity(symbols.len());
-        let mut vector_size = pack.inference.code_embeddings.dimensions.unwrap_or(0);
-
-        for batch in symbols.chunks(EMBED_BATCH_SIZE) {
-            let texts: Vec<String> = batch
-                .iter()
-                .map(|s| {
-                    let doc = s.doc_comment.as_deref().unwrap_or("");
-                    format!(
-                        "{} {} {}\n{}",
-                        s.kind.as_str(),
-                        s.qualified_name,
-                        s.signature,
-                        doc
-                    )
-                })
-                .collect();
-            let vectors = embedder.embed_batch(&texts).await?;
-            for (sym, vec) in batch.iter().zip(vectors) {
-                if vector_size == 0 {
-                    vector_size = vec.len();
-                }
-                let point_id = deterministic_point_uuid(
-                    &alias,
-                    &format!("{}:{}", sym.repo_id, sym.qualified_name),
-                );
-                id_pairs.push((sym.id, point_id.clone()));
-                points.push(QdrantPoint {
-                    id: point_id,
-                    vector: vec,
-                    payload: json!({
-                        "project_id": project_id,
-                        "repo_id": sym.repo_id,
-                        "symbol_id": sym.id,
-                        "name": sym.name,
-                        "qualified_name": sym.qualified_name,
-                        "path": sym.file_path,
-                    }),
-                });
-            }
-        }
-
-        if vector_size > 0 {
-            self.qdrant
-                .ensure_collection(&active_collection, vector_size)
-                .await?;
-            self.qdrant
-                .upsert_points(&active_collection, &points)
-                .await?;
+        if collection_ensured {
             self.qdrant
                 .switch_alias_atomic(&alias, &active_collection)
                 .await?;
         }
-
-        self.db.with_conn(|conn| {
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(StorageError::from)?;
-            let mut stmt = tx
-                .prepare_cached(
-                    "UPDATE code_symbols SET qdrant_point_id = ?1 WHERE id = ?2 AND project_id = ?3",
-                )
-                .map_err(StorageError::from)?;
-            for (sym_id, point_id) in &id_pairs {
-                stmt.execute(params![point_id, sym_id, project_id])
-                    .map_err(StorageError::from)?;
-            }
-            drop(stmt);
-            tx.commit().map_err(StorageError::from)?;
-            Ok::<_, MemoryError>(())
-        })?;
 
         self.record_cursor_and_audit(
             actor,
@@ -395,11 +786,11 @@ impl MemoryEngine {
                 alias: &alias,
                 active_collection: &active_collection,
                 model_fp: &model_fp,
-                last_fp: &format!("count:{}", id_pairs.len()),
+                last_fp: &format!("count:{total_synced}"),
                 audit_action: "code_vectors_synced",
                 details_json: &json!({
                     "repo_id": repo_id,
-                    "symbols_synced": id_pairs.len(),
+                    "symbols_synced": total_synced,
                     "model_switched": model_switched,
                 })
                 .to_string(),
@@ -413,7 +804,140 @@ impl MemoryEngine {
             active_collection,
             model_fingerprint: model_fp,
             model_switched,
-            symbols_synced: id_pairs.len(),
+            symbols_synced: total_synced,
+        })
+    }
+
+    /// Recherche sémantique dans les vecteurs Qdrant du graphe de code avec filtres `repo_id`,
+    /// `language` et `path_prefix` (avec repli déterministe SQLite si embeddings `off`).
+    pub async fn semantic_code_search(
+        &self,
+        project_id: &str,
+        query: &str,
+        filter: SymbolSearchFilter<'_>,
+        limit: usize,
+    ) -> Result<SemanticCodeSearchResult, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let cap = limit.clamp(1, 50);
+        let norm_prefix = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| p.replace('\\', "/").trim_start_matches('/').to_string());
+        let norm_lang = filter
+            .language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let norm_repo = filter.repo_id.map(str::trim).filter(|s| !s.is_empty());
+
+        if pack.inference.code_embeddings.is_enabled() {
+            if let Ok(embedder) =
+                EmbeddingClient::from_profile(pack.inference.code_embeddings.clone())
+            {
+                if let Ok(vecs) = embedder.embed_batch(&[query.to_string()]).await {
+                    if let Some(first) = vecs.first() {
+                        let mut must = vec![json!({
+                            "key": "project_id",
+                            "match": { "value": project_id }
+                        })];
+                        if let Some(repo) = norm_repo {
+                            must.push(json!({
+                                "key": "repo_id",
+                                "match": { "value": repo }
+                            }));
+                        }
+                        if let Some(ref lang) = norm_lang {
+                            must.push(json!({
+                                "key": "language",
+                                "match": { "value": lang }
+                            }));
+                        }
+                        let qdrant_filter = json!({ "must": must });
+                        let alias = qdrant_collection_alias(project_id, "code");
+                        let fetch_cap = (cap * 3).clamp(cap, 50);
+                        if let Ok(raw_hits) = self
+                            .qdrant
+                            .search(&alias, first, fetch_cap, Some(qdrant_filter))
+                            .await
+                        {
+                            let mut seen = BTreeSet::new();
+                            let mut hits = Vec::new();
+                            for hit in raw_hits {
+                                let Some(qname) = hit
+                                    .payload
+                                    .get("qualified_name")
+                                    .and_then(serde_json::Value::as_str)
+                                else {
+                                    continue;
+                                };
+                                let hit_repo = hit
+                                    .payload
+                                    .get("repo_id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .or(norm_repo);
+                                if let Ok(found) =
+                                    self.codegraph.get_symbol(project_id, qname, hit_repo, 2)
+                                {
+                                    for sym in found {
+                                        if let Some(repo) = norm_repo {
+                                            if sym.repo_id != repo {
+                                                continue;
+                                            }
+                                        }
+                                        if let Some(ref lang) = norm_lang {
+                                            if !sym.language.eq_ignore_ascii_case(lang) {
+                                                continue;
+                                            }
+                                        }
+                                        if let Some(ref pfx) = norm_prefix {
+                                            if !sym.file_path.starts_with(pfx.as_str()) {
+                                                continue;
+                                            }
+                                        }
+                                        if seen.insert(sym.id) {
+                                            hits.push(SemanticCodeHit {
+                                                symbol: sym,
+                                                score: hit.score,
+                                            });
+                                            if hits.len() >= cap {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if hits.len() >= cap {
+                                    break;
+                                }
+                            }
+                            if !hits.is_empty() {
+                                return Ok(SemanticCodeSearchResult {
+                                    source: "qdrant_semantic",
+                                    project_id: project_id.to_string(),
+                                    query: query.to_string(),
+                                    hits,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Repli déterministe filtré sur le graphe AST SQLite
+        let fallback_syms = self
+            .codegraph
+            .search_symbols_filtered(project_id, query, filter, cap)
+            .unwrap_or_default();
+        let hits = fallback_syms
+            .into_iter()
+            .map(|symbol| SemanticCodeHit { symbol, score: 1.0 })
+            .collect();
+        Ok(SemanticCodeSearchResult {
+            source: "codegraph_sqlite_fallback",
+            project_id: project_id.to_string(),
+            query: query.to_string(),
+            hits,
         })
     }
 
@@ -482,6 +1006,12 @@ impl MemoryEngine {
         };
         hits.into_iter()
             .map(|hit| VaultHit {
+                vault_id: hit
+                    .payload
+                    .get("vault_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("default")
+                    .to_string(),
                 path: hit
                     .payload
                     .get("path")
@@ -622,11 +1152,12 @@ impl MemoryEngine {
         })
     }
 
-    fn load_symbols_to_embed(
+    fn load_symbols_to_embed_page(
         &self,
         project_id: &str,
         repo_id: &str,
         force_all: bool,
+        after_id: i64,
     ) -> Result<Vec<CodeSymbol>, MemoryError> {
         let sql = if force_all {
             "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
@@ -634,7 +1165,8 @@ impl MemoryEngine {
                     s.start_line, s.end_line, s.doc_comment
              FROM code_symbols s
              JOIN code_files f ON f.id = s.file_id
-             WHERE s.project_id = ?1 AND s.repo_id = ?2 AND s.kind != 'module'
+             WHERE s.project_id = ?1 AND s.repo_id = ?2
+               AND s.kind != 'module' AND s.id > ?3
              ORDER BY s.id ASC
              LIMIT 500"
         } else {
@@ -644,7 +1176,7 @@ impl MemoryEngine {
              FROM code_symbols s
              JOIN code_files f ON f.id = s.file_id
              WHERE s.project_id = ?1 AND s.repo_id = ?2
-               AND s.kind != 'module' AND s.qdrant_point_id IS NULL
+               AND s.kind != 'module' AND s.qdrant_point_id IS NULL AND s.id > ?3
              ORDER BY s.id ASC
              LIMIT 500"
         };
@@ -652,7 +1184,7 @@ impl MemoryEngine {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(sql).map_err(StorageError::from)?;
             let rows = stmt
-                .query_map(params![project_id, repo_id], |row| {
+                .query_map(params![project_id, repo_id, after_id], |row| {
                     let kind_raw: String = row.get(5)?;
                     let kind = crate::codegraph::SymbolKind::from_str_slug(&kind_raw)
                         .unwrap_or(crate::codegraph::SymbolKind::Function);
@@ -755,7 +1287,7 @@ struct VaultChunk {
 }
 
 /// Parcourt un vault Obsidian en excluant strictement `90-Archives/` et `99-Pieces-jointes/` (D004).
-fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
+fn discover_vault_markdown_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, MemoryError> {
     let mut md_files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
 
@@ -781,7 +1313,8 @@ fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
             if !ft.is_file() {
                 continue;
             }
-            if entry.metadata()?.len() > MAX_VAULT_FILE_BYTES {
+            let size = entry.metadata()?.len();
+            if size > MAX_VAULT_FILE_BYTES {
                 continue;
             }
             let is_md = path
@@ -794,21 +1327,89 @@ fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                md_files.push((rel, path));
+                md_files.push((rel, path, size));
             }
         }
     }
 
     md_files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(md_files)
+}
 
+fn collect_vault_chunks(root: &Path) -> Result<Vec<VaultChunk>, MemoryError> {
+    let md_files = discover_vault_markdown_files(root)?;
     let mut chunks = Vec::new();
-    for (rel_path, abs_path) in md_files {
+    for (rel_path, abs_path, _) in md_files {
         let Ok(content) = std::fs::read_to_string(&abs_path) else {
             continue;
         };
         split_markdown_sections(&rel_path, &content, &mut chunks);
     }
     Ok(chunks)
+}
+
+fn sanitize_relative_vault_prefix(raw: &str) -> Result<String, MemoryError> {
+    let normalized = raw.trim().replace('\\', "/");
+    if normalized.contains('\0') || normalized.starts_with('/') {
+        return Err(MemoryError::InvalidVaultPath(raw.to_string()));
+    }
+    let mut parts = Vec::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                parts.push(s.into_owned());
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(MemoryError::InvalidVaultPath(raw.to_string()));
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+fn sanitize_relative_note_path(raw: &str) -> Result<String, MemoryError> {
+    let clean = sanitize_relative_vault_prefix(raw)?;
+    if clean.is_empty() {
+        return Err(MemoryError::InvalidVaultPath(raw.to_string()));
+    }
+    let is_md = Path::new(&clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    if !is_md {
+        return Err(MemoryError::InvalidVaultPath(format!(
+            "seules les notes Markdown (.md) sont lisibles : '{raw}'"
+        )));
+    }
+    for segment in clean.split('/') {
+        if matches!(segment, ".git" | ".obsidian" | ".trash") {
+            return Err(MemoryError::InvalidVaultPath(raw.to_string()));
+        }
+    }
+    Ok(clean)
+}
+
+fn extract_markdown_title(abs_path: &Path, fallback_rel: &str) -> String {
+    if let Ok(file) = std::fs::File::open(abs_path) {
+        use std::io::{BufRead, BufReader};
+        let reader = BufReader::new(file);
+        for line in reader.lines().take(25).map_while(Result::ok) {
+            let trimmed = line.trim();
+            if let Some(h1) = trimmed.strip_prefix("# ") {
+                let t = h1.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    Path::new(fallback_rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback_rel)
+        .to_string()
 }
 
 fn split_markdown_sections(rel_path: &str, content: &str, out: &mut Vec<VaultChunk>) {

@@ -1,9 +1,11 @@
 pub mod inference;
 pub mod protocol;
 pub mod repos;
+pub mod resources;
 pub mod rules;
+pub mod writer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -16,7 +18,13 @@ pub use protocol::{GateDef, GateKind, ProtocolSpec};
 pub use repos::{
     ForgeEndpointDef, MirrorDef, ReplicationTrigger, RepoCodegraphDef, RepoDef, ReposSpec,
 };
+pub use resources::{ResourceCategory, ResourceDef, ResourceFilter, ResourceStatus, ResourcesSpec};
 pub use rules::{RuleDef, RuleLevel, RuleScope, RulesSpec};
+pub use writer::{
+    upsert_resource_in_writable_pack, validate_and_render_draft, write_project_pack_to_data_dir,
+    InferenceDraft, PackValidationReport, PackWriteError, ProfileGatesDraft, ProjectPackDraft,
+    ProtocolDraft,
+};
 
 #[derive(Debug, Error)]
 pub enum PackError {
@@ -45,6 +53,32 @@ pub enum PackError {
     InvalidInference(String),
     #[error("catalogue repos.yaml invalide : {0}")]
     InvalidRepos(String),
+    #[error("catalogue resources.yaml invalide : {0}")]
+    InvalidResources(String),
+}
+
+/// Déclaration d'un vault Obsidian dans `pack.yaml` (`vaults:`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_vault_role")]
+    pub role: String,
+}
+
+fn default_vault_role() -> String {
+    "docs".to_string()
+}
+
+/// Vault Obsidian résolu et confiné contre le path-traversal (relatif au pack ou sous `TRIMTAB_VAULT_ROOT`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedVault {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub role: String,
 }
 
 /// Manifeste d'un pack déclaratif scopé par projet (D011).
@@ -57,9 +91,12 @@ pub struct PackManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Chemin optionnel du vault documentaire du projet (relatif au dossier pack ou sous `TRIMTAB_VAULT_ROOT`, défaut `/vault`).
+    /// Chemin optionnel du vault documentaire du projet (rétrocompatibilité ; préférer `vaults:` pour le multi-vaults).
     #[serde(default)]
     pub vault_dir: Option<String>,
+    /// Liste nommée de vaults Obsidian confinés sous `TRIMTAB_VAULT_ROOT` ou relatifs au pack.
+    #[serde(default)]
+    pub vaults: Vec<VaultDef>,
     #[serde(default)]
     pub files: PackFiles,
 }
@@ -74,6 +111,26 @@ pub struct PackFiles {
     pub inference: Option<String>,
     #[serde(default)]
     pub repos: Option<String>,
+    #[serde(default)]
+    pub resources: Option<String>,
+}
+
+/// Origine d'un pack déclaratif chargé (D011 : séparation `/config/packs:ro` vs `/data/packs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PackSource {
+    #[default]
+    ConfigRo,
+    DataWritable,
+}
+
+impl PackSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfigRo => "config_ro",
+            Self::DataWritable => "data_rw",
+        }
+    }
 }
 
 /// Pack d'un projet chargé et validé en mémoire avec empreinte SHA-256 et préfixe Qdrant (D011).
@@ -81,11 +138,16 @@ pub struct PackFiles {
 pub struct LoadedPack {
     pub project_id: String,
     pub qdrant_prefix: String,
+    pub source: PackSource,
+    #[serde(skip_serializing)]
+    pub source_dir: PathBuf,
     pub manifest: PackManifest,
     pub sha256: String,
     pub yaml_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub vaults: Vec<ResolvedVault>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProtocolSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,12 +156,16 @@ pub struct LoadedPack {
     pub inference: InferenceSpec,
     #[serde(default)]
     pub repos: ReposSpec,
+    #[serde(default)]
+    pub resources: ResourcesSpec,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
 #[derive(Debug, Clone, Serialize)]
 pub struct PackRegistry {
     pub projects: BTreeMap<String, LoadedPack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_conflicts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -292,7 +358,7 @@ impl LoadedPack {
             .unwrap_or(fallback_project);
         let qdrant_prefix = qdrant_prefix_for_project(&project_id);
 
-        let vault_dir = match manifest
+        let legacy_vault_dir = match manifest
             .vault_dir
             .as_deref()
             .map(str::trim)
@@ -301,6 +367,71 @@ impl LoadedPack {
             Some(raw) => Some(resolve_safe_vault_dir(dir, raw)?),
             None => None,
         };
+
+        let mut vaults = Vec::with_capacity(manifest.vaults.len().max(1));
+        let mut seen_vault_ids = BTreeSet::new();
+        for v in &manifest.vaults {
+            let vid = v.id.trim();
+            if vid.is_empty()
+                || !vid
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(PackError::InvalidManifest(format!(
+                    "identifiant de vault invalide '{}' : utilisez uniquement [a-zA-Z0-9_-]",
+                    v.id
+                )));
+            }
+            if !seen_vault_ids.insert(vid.to_string()) {
+                return Err(PackError::InvalidManifest(format!(
+                    "identifiant de vault dupliqué : '{vid}'"
+                )));
+            }
+            let resolved_path = resolve_safe_vault_dir(dir, &v.path)?;
+            let name = if v.name.trim().is_empty() {
+                vid.to_string()
+            } else {
+                v.name.trim().to_string()
+            };
+            let role = if v.role.trim().is_empty() {
+                default_vault_role()
+            } else {
+                v.role.trim().to_string()
+            };
+            vaults.push(ResolvedVault {
+                id: vid.to_string(),
+                name,
+                path: resolved_path,
+                role,
+            });
+        }
+
+        // Rétrocompatibilité : si `vault_dir` est défini et qu'aucun vault nommé n'est listé,
+        // on expose un vault par défaut `id: "default"`. Si `vaults:` est défini sans `vault_dir`,
+        // on conserve le premier vault comme `vault_dir` par défaut.
+        if vaults.is_empty() {
+            if let Some(ref p) = legacy_vault_dir {
+                vaults.push(ResolvedVault {
+                    id: "default".to_string(),
+                    name: "Vault principal".to_string(),
+                    path: p.clone(),
+                    role: default_vault_role(),
+                });
+            }
+        } else if let Some(ref p) = legacy_vault_dir {
+            if !vaults.iter().any(|v| v.path == *p) && !seen_vault_ids.contains("default") {
+                vaults.insert(
+                    0,
+                    ResolvedVault {
+                        id: "default".to_string(),
+                        name: "Vault principal".to_string(),
+                        path: p.clone(),
+                        role: default_vault_role(),
+                    },
+                );
+            }
+        }
+        let vault_dir = legacy_vault_dir.or_else(|| vaults.first().map(|v| v.path.clone()));
 
         let protocol = match &manifest.files.protocols {
             Some(rel) => Some(ProtocolSpec::load_from_file(&resolve_safe_pack_file(
@@ -321,6 +452,10 @@ impl LoadedPack {
         let repos = match &manifest.files.repos {
             Some(rel) => ReposSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
             None => ReposSpec::default(),
+        };
+        let resources = match &manifest.files.resources {
+            Some(rel) => ResourcesSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
+            None => ResourcesSpec::default(),
         };
 
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
@@ -356,15 +491,24 @@ impl LoadedPack {
         Ok(Self {
             project_id,
             qdrant_prefix,
+            source: PackSource::ConfigRo,
+            source_dir: dir.to_path_buf(),
             manifest,
             sha256: hex::encode(hasher.finalize()),
             yaml_files,
             vault_dir,
+            vaults,
             protocol,
             rules,
             inference,
             repos,
+            resources,
         })
+    }
+
+    /// Retourne le vault déclaré correspondant à `vault_id`.
+    pub fn find_vault(&self, vault_id: &str) -> Option<&ResolvedVault> {
+        self.vaults.iter().find(|v| v.id == vault_id)
     }
 }
 
@@ -380,7 +524,10 @@ impl PackRegistry {
         if root.join("pack.yaml").is_file() {
             let pack = LoadedPack::load_from_dir(root)?;
             projects.insert(pack.project_id.clone(), pack);
-            return Ok(Self { projects });
+            return Ok(Self {
+                projects,
+                merge_conflicts: Vec::new(),
+            });
         }
 
         let mut subdirs: Vec<PathBuf> = Vec::new();
@@ -405,7 +552,68 @@ impl PackRegistry {
             return Err(PackError::NoPacksFound(root.to_path_buf()));
         }
 
-        Ok(Self { projects })
+        Ok(Self {
+            projects,
+            merge_conflicts: Vec::new(),
+        })
+    }
+
+    /// Fusionne `/config/packs:ro` (`config_dir`) et `/data/packs` (`data_dir`) sans écrasement silencieux :
+    /// tout `project_id` déjà présent dans `config_dir` est conservé intact et un avertissement explicite
+    /// est consigné dans `merge_conflicts`.
+    pub fn load_merged(config_dir: &Path, data_dir: Option<&Path>) -> Result<Self, PackError> {
+        let mut projects = BTreeMap::new();
+        let mut merge_conflicts = Vec::new();
+
+        if config_dir.is_dir() {
+            match Self::load_from_path(config_dir) {
+                Ok(cfg_reg) => {
+                    for (id, mut pack) in cfg_reg.projects {
+                        pack.source = PackSource::ConfigRo;
+                        projects.insert(id, pack);
+                    }
+                }
+                Err(PackError::NoPacksFound(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        if let Some(data_root) = data_dir {
+            if data_root.is_dir() && data_root != config_dir {
+                let mut subdirs: Vec<PathBuf> = Vec::new();
+                for entry in std::fs::read_dir(data_root)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.is_dir() && path.join("pack.yaml").is_file() {
+                        subdirs.push(path);
+                    }
+                }
+                subdirs.sort();
+                for subdir in subdirs {
+                    let mut pack = LoadedPack::load_from_dir(&subdir)?;
+                    pack.source = PackSource::DataWritable;
+                    if projects.contains_key(&pack.project_id) {
+                        merge_conflicts.push(format!(
+                            "conflit de fusion ignoré pour '{}' : le pack de {} (lecture seule) est conservé sans écrasement par {}",
+                            pack.project_id,
+                            config_dir.display(),
+                            subdir.display()
+                        ));
+                        continue;
+                    }
+                    projects.insert(pack.project_id.clone(), pack);
+                }
+            }
+        }
+
+        if projects.is_empty() {
+            return Err(PackError::NoPacksFound(config_dir.to_path_buf()));
+        }
+
+        Ok(Self {
+            projects,
+            merge_conflicts,
+        })
     }
 
     pub fn get(&self, project_id: &str) -> Option<&LoadedPack> {

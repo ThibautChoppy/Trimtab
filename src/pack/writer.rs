@@ -1,0 +1,507 @@
+//! Validation live et écriture persistante de packs créés/édités depuis l'UI Web (`/data/packs`).
+//! Zéro secret en dur (D010) ; validation complète avant toute écriture disque.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::pack::inference::RawModelProfile;
+use crate::pack::protocol::GateDef;
+use crate::pack::repos::RepoDef;
+use crate::pack::resources::{ResourceCategory, ResourceDef, ResourcesSpec};
+use crate::pack::rules::RuleDef;
+use crate::pack::{
+    resolve_safe_vault_dir, InferenceSpec, LoadedPack, PackError, PackSource, ProtocolSpec,
+    ReposSpec, RulesSpec, VaultDef,
+};
+
+const PRESET_PROTO_STANDARD: &str = include_str!("../../packs/default/protocols.yaml");
+const PRESET_RULES_DEFAULT: &str = include_str!("../../packs/default/rules.yaml");
+
+const PRESET_PROTO_AGILE: &str = r#"version: 1
+protocol:
+  id: agile-v1
+  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  profiles:
+    leger:
+      required_gates:
+        verification->clos: [tests_unitaires]
+    standard:
+      required_gates:
+        execution->verification: [tests_unitaires]
+        verification->clos: [lint_zero_warning]
+    critique:
+      required_gates:
+        plan->execution: [plan_valide]
+        execution->verification: [tests_unitaires, lint_zero_warning]
+        verification->clos: [validation_humaine_cloture]
+gates:
+  - id: plan_valide
+    kind: manual
+    description: "Plan court enregistré avant exécution."
+  - id: tests_unitaires
+    kind: test
+    description: "Suite de tests exécutée avec succès."
+  - id: lint_zero_warning
+    kind: test
+    description: "Build et linter sans avertissement."
+  - id: validation_humaine_cloture
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Validation humaine explicite avant clôture."
+"#;
+
+const PRESET_PROTO_STRICT: &str = r#"version: 1
+protocol:
+  id: strict-v1
+  states: [triage, plan, execution, verification, clos, suspendue, en_attente_utilisateur]
+  profiles:
+    leger:
+      required_gates:
+        plan->execution: [plan_valide]
+        verification->clos: [tests_unitaires, lint_zero_warning]
+    standard:
+      required_gates:
+        plan->execution: [plan_valide, validation_humaine_plan]
+        execution->verification: [tests_unitaires, lint_zero_warning]
+        verification->clos: [ci_locale_verte, validation_humaine_cloture]
+    critique:
+      required_gates:
+        plan->execution: [plan_valide, validation_humaine_plan]
+        execution->verification: [tests_unitaires, lint_zero_warning]
+        verification->clos: [ci_locale_verte, validation_humaine_cloture]
+gates:
+  - id: plan_valide
+    kind: manual
+    description: "Plan court et impacts enregistrés avant modification."
+  - id: validation_humaine_plan
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Accord humain explicite requis avant exécution."
+  - id: tests_unitaires
+    kind: test
+    description: "Suite de tests unitaires et d'intégration verte."
+  - id: lint_zero_warning
+    kind: test
+    description: "Build strict et linter sans aucun avertissement."
+  - id: ci_locale_verte
+    kind: ci
+    source: forge_webhook
+    description: "Pipeline CI vert sur la forge source."
+  - id: validation_humaine_cloture
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Validation humaine explicite avant clôture."
+"#;
+
+#[derive(Debug, Error)]
+pub enum PackWriteError {
+    #[error("validation du pack échouée : {0}")]
+    Validation(String),
+    #[error("conflit : {0}")]
+    Conflict(String),
+    #[error("projet introuvable : '{0}'")]
+    NotFound(String),
+    #[error("erreur d'écriture disque : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("erreur de rechargement du pack : {0}")]
+    Pack(#[from] PackError),
+}
+
+/// Définition personnalisée optionnelle du protocole pour le wizard UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtocolDraft {
+    pub id: String,
+    #[serde(default = "default_states")]
+    pub states: Vec<String>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ProfileGatesDraft>,
+    #[serde(default)]
+    pub gates: Vec<GateDef>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProfileGatesDraft {
+    #[serde(default)]
+    pub required_gates: BTreeMap<String, Vec<String>>,
+}
+
+fn default_states() -> Vec<String> {
+    vec![
+        "triage".to_string(),
+        "plan".to_string(),
+        "execution".to_string(),
+        "verification".to_string(),
+        "clos".to_string(),
+        "suspendue".to_string(),
+        "en_attente_utilisateur".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InferenceDraft {
+    #[serde(default)]
+    pub code_embeddings: RawModelProfile,
+    #[serde(default = "default_true")]
+    pub docs_embeddings_inherit: bool,
+    #[serde(default)]
+    pub docs_embeddings: RawModelProfile,
+    #[serde(default)]
+    pub code_summarizer: RawModelProfile,
+    #[serde(default)]
+    pub advisor: RawModelProfile,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Charge utile structurée envoyée par l'UI Web (création, édition ou validation live).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectPackDraft {
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Preset protocole (`standard` | `agile` | `strict` | `custom`).
+    #[serde(default = "default_protocol_preset")]
+    pub protocol_preset: String,
+    #[serde(default)]
+    pub protocol: Option<ProtocolDraft>,
+    /// Si `None`, applique les règles de sécurité par défaut ; si `Some(vec)`, utilise cette liste.
+    #[serde(default)]
+    pub rules: Option<Vec<RuleDef>>,
+    #[serde(default)]
+    pub vaults: Vec<VaultDef>,
+    #[serde(default)]
+    pub repos: Vec<RepoDef>,
+    #[serde(default)]
+    pub categories: Vec<ResourceCategory>,
+    #[serde(default)]
+    pub resources: Vec<ResourceDef>,
+    #[serde(default)]
+    pub inference: InferenceDraft,
+}
+
+fn default_protocol_preset() -> String {
+    "standard".to_string()
+}
+
+/// Résultat d'une validation live (sans écriture disque).
+#[derive(Debug, Clone, Serialize)]
+pub struct PackValidationReport {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub preview_files: BTreeMap<String, String>,
+}
+
+/// Fichiers YAML rendus et validés prêts à écrire sur disque.
+#[derive(Debug, Clone)]
+pub struct RenderedPackFiles {
+    pub project_id: String,
+    pub files: BTreeMap<String, String>,
+    pub warnings: Vec<String>,
+}
+
+/// Valide un `ProjectPackDraft` et produit l'ensemble des fichiers YAML correspondants.
+pub fn validate_and_render_draft(
+    draft: &ProjectPackDraft,
+    target_pack_dir: &Path,
+) -> (Option<RenderedPackFiles>, PackValidationReport) {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let mut files = BTreeMap::new();
+
+    let project_id = draft.project_id.trim();
+    if project_id.is_empty()
+        || !project_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        errors.push(format!(
+            "project_id invalide '{}' : utilisez uniquement lettres, chiffres, '-' et '_'",
+            draft.project_id
+        ));
+    }
+
+    let name = draft.name.trim();
+    if name.is_empty() {
+        errors.push("le nom du projet ne peut pas être vide".to_string());
+    }
+
+    // 1. Validation des vaults (anti-path-traversal sous TRIMTAB_VAULT_ROOT ou relatif)
+    let mut seen_vault_ids = std::collections::BTreeSet::new();
+    for v in &draft.vaults {
+        let vid = v.id.trim();
+        if vid.is_empty()
+            || !vid
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            errors.push(format!("identifiant de vault invalide : '{}'", v.id));
+            continue;
+        }
+        if !seen_vault_ids.insert(vid.to_string()) {
+            errors.push(format!("identifiant de vault dupliqué : '{vid}'"));
+            continue;
+        }
+        match resolve_safe_vault_dir(target_pack_dir, &v.path) {
+            Ok(resolved) => {
+                if !resolved.is_dir() {
+                    warnings.push(format!(
+                        "vault '{}' : le dossier '{}' n'existe pas encore dans le conteneur (pensez à monter TRIMTAB_VAULT_DIR)",
+                        vid,
+                        resolved.display()
+                    ));
+                }
+            }
+            Err(err) => errors.push(format!("vault '{vid}' : {err}")),
+        }
+    }
+
+    // 2. pack.yaml
+    let pack_yaml_obj = serde_json::json!({
+        "version": 1,
+        "id": format!("{project_id}-v1"),
+        "project_id": project_id,
+        "name": name,
+        "description": draft.description.trim(),
+        "vaults": draft.vaults,
+        "files": {
+            "protocols": "protocols.yaml",
+            "rules": "rules.yaml",
+            "inference": "inference.yaml",
+            "repos": "repos.yaml",
+            "resources": "resources.yaml"
+        }
+    });
+    match serde_yaml_ng::to_string(&pack_yaml_obj) {
+        Ok(s) => {
+            files.insert("pack.yaml".to_string(), s);
+        }
+        Err(e) => errors.push(format!("erreur sérialisation pack.yaml : {e}")),
+    }
+
+    // 3. protocols.yaml
+    let protocols_yaml = if let Some(ref custom) = draft.protocol {
+        let raw = serde_json::json!({
+            "version": 1,
+            "protocol": {
+                "id": if custom.id.trim().is_empty() { format!("{project_id}-v1") } else { custom.id.trim().to_string() },
+                "states": custom.states,
+                "profiles": custom.profiles,
+            },
+            "gates": custom.gates
+        });
+        match serde_yaml_ng::to_string(&raw) {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(format!("erreur sérialisation protocols.yaml : {e}"));
+                String::new()
+            }
+        }
+    } else {
+        match draft.protocol_preset.trim().to_ascii_lowercase().as_str() {
+            "agile" | "leger" => PRESET_PROTO_AGILE.to_string(),
+            "strict" | "critique" => PRESET_PROTO_STRICT.to_string(),
+            _ => PRESET_PROTO_STANDARD.to_string(),
+        }
+    };
+    if !protocols_yaml.is_empty() {
+        if let Err(e) = ProtocolSpec::parse_str(&protocols_yaml, Path::new("protocols.yaml")) {
+            errors.push(e.to_string());
+        } else {
+            files.insert("protocols.yaml".to_string(), protocols_yaml);
+        }
+    }
+
+    // 4. rules.yaml
+    let rules_yaml = match &draft.rules {
+        Some(rules_list) => {
+            let raw = serde_json::json!({
+                "version": 1,
+                "rules": rules_list
+            });
+            match serde_yaml_ng::to_string(&raw) {
+                Ok(s) => s,
+                Err(e) => {
+                    errors.push(format!("erreur sérialisation rules.yaml : {e}"));
+                    String::new()
+                }
+            }
+        }
+        None => PRESET_RULES_DEFAULT.to_string(),
+    };
+    if !rules_yaml.is_empty() {
+        if let Err(e) = RulesSpec::parse_str(&rules_yaml, Path::new("rules.yaml")) {
+            errors.push(e.to_string());
+        } else {
+            files.insert("rules.yaml".to_string(), rules_yaml);
+        }
+    }
+
+    // 5. repos.yaml
+    let repos_raw = serde_json::json!({
+        "version": 1,
+        "repositories": draft.repos
+    });
+    match serde_yaml_ng::to_string(&repos_raw) {
+        Ok(s) => {
+            if let Err(e) = ReposSpec::parse_str(&s, Path::new("repos.yaml")) {
+                errors.push(e.to_string());
+            } else {
+                files.insert("repos.yaml".to_string(), s);
+            }
+        }
+        Err(e) => errors.push(format!("erreur sérialisation repos.yaml : {e}")),
+    }
+
+    // 6. resources.yaml
+    let res_spec = ResourcesSpec {
+        categories: draft.categories.clone(),
+        resources: draft.resources.clone(),
+    };
+    match res_spec.to_yaml_string() {
+        Ok(s) => {
+            if let Err(e) = ResourcesSpec::parse_str(&s, Path::new("resources.yaml")) {
+                errors.push(e.to_string());
+            } else {
+                files.insert("resources.yaml".to_string(), s);
+            }
+        }
+        Err(e) => errors.push(e.to_string()),
+    }
+
+    // 7. inference.yaml
+    let mut docs_profile = draft.inference.docs_embeddings.clone();
+    if draft.inference.docs_embeddings_inherit {
+        docs_profile = RawModelProfile {
+            inherit: Some("code_embeddings".to_string()),
+            ..RawModelProfile::default()
+        };
+    }
+    let inf_raw = serde_json::json!({
+        "version": 1,
+        "inference": {
+            "code_embeddings": draft.inference.code_embeddings,
+            "docs_embeddings": docs_profile,
+            "code_summarizer": draft.inference.code_summarizer,
+            "advisor": draft.inference.advisor,
+        }
+    });
+    match serde_yaml_ng::to_string(&inf_raw) {
+        Ok(s) => {
+            if let Err(e) = InferenceSpec::parse_str(&s, Path::new("inference.yaml")) {
+                errors.push(e.to_string());
+            } else {
+                files.insert("inference.yaml".to_string(), s);
+            }
+        }
+        Err(e) => errors.push(format!("erreur sérialisation inference.yaml : {e}")),
+    }
+
+    let valid = errors.is_empty();
+    let rendered = if valid {
+        Some(RenderedPackFiles {
+            project_id: project_id.to_string(),
+            files: files.clone(),
+            warnings: warnings.clone(),
+        })
+    } else {
+        None
+    };
+
+    (
+        rendered,
+        PackValidationReport {
+            valid,
+            errors,
+            warnings,
+            preview_files: files,
+        },
+    )
+}
+
+/// Écrit atomiquement un pack validé dans `data_packs_dir/<project_id>/` puis le recharge pour contrôle.
+pub fn write_project_pack_to_data_dir(
+    data_packs_dir: &Path,
+    draft: &ProjectPackDraft,
+) -> Result<(LoadedPack, Vec<String>), PackWriteError> {
+    let project_id = draft.project_id.trim();
+    let target_dir = data_packs_dir.join(project_id);
+    let (rendered_opt, report) = validate_and_render_draft(draft, &target_dir);
+    let Some(rendered) = rendered_opt else {
+        return Err(PackWriteError::Validation(report.errors.join(" ; ")));
+    };
+
+    std::fs::create_dir_all(&target_dir)?;
+    for (filename, content) in &rendered.files {
+        let dest = target_dir.join(filename);
+        let tmp = target_dir.join(format!(".{filename}.tmp"));
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, &dest)?;
+    }
+
+    let mut loaded = LoadedPack::load_from_dir(&target_dir)?;
+    loaded.source = PackSource::DataWritable;
+    Ok((loaded, rendered.warnings))
+}
+
+/// Ajoute ou met à jour une ressource dans le `resources.yaml` d'un pack éditable (`DataWritable`).
+pub fn upsert_resource_in_writable_pack(
+    pack: &LoadedPack,
+    new_resource: ResourceDef,
+) -> Result<PathBuf, PackWriteError> {
+    if pack.source != PackSource::DataWritable {
+        return Err(PackWriteError::Conflict(format!(
+            "le projet '{}' provient du répertoire lecture seule (/config/packs:ro) et ne peut pas être modifié directement sur disque",
+            pack.project_id
+        )));
+    }
+
+    let mut updated = pack.resources.clone();
+    if let Some(existing) = updated
+        .resources
+        .iter_mut()
+        .find(|r| r.id == new_resource.id)
+    {
+        *existing = new_resource;
+    } else {
+        updated.resources.push(new_resource);
+    }
+
+    let yaml = updated.to_yaml_string()?;
+    let rel = pack
+        .manifest
+        .files
+        .resources
+        .as_deref()
+        .unwrap_or("resources.yaml");
+    let res_path = pack.source_dir.join(rel);
+    let tmp_res = pack.source_dir.join(format!(".{rel}.tmp"));
+    std::fs::write(&tmp_res, &yaml)?;
+    std::fs::rename(&tmp_res, &res_path)?;
+
+    // S'assure que `files.resources` est bien déclaré dans `pack.yaml` si le pack ne l'avait pas encore.
+    if pack.manifest.files.resources.is_none() {
+        let mut manifest = pack.manifest.clone();
+        manifest.files.resources = Some(rel.to_string());
+        let manifest_yaml =
+            serde_yaml_ng::to_string(&manifest).map_err(|source| PackError::Yaml {
+                path: pack.source_dir.join("pack.yaml"),
+                source,
+            })?;
+        let pack_path = pack.source_dir.join("pack.yaml");
+        let tmp_pack = pack.source_dir.join(".pack.yaml.tmp");
+        std::fs::write(&tmp_pack, manifest_yaml)?;
+        std::fs::rename(&tmp_pack, &pack_path)?;
+    }
+
+    Ok(res_path)
+}

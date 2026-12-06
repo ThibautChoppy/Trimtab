@@ -7,13 +7,14 @@ pub mod handlers;
 pub mod memory_handlers;
 pub mod metrics_handlers;
 pub mod openapi;
+pub mod radar_handlers;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
@@ -25,6 +26,7 @@ use crate::domain::ProtocolEngine;
 use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
 use crate::pack::{PackRegistry, PackStore};
+use crate::radar::RadarEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
 use crate::ui::index_html;
@@ -40,6 +42,7 @@ pub struct AppState {
     pub memory: MemoryEngine,
     pub forge: ForgeEngine,
     pub advisor: AdvisorEngine,
+    pub radar: RadarEngine,
     pub oidc: OidcVerifier,
     pub started_at: Instant,
 }
@@ -69,6 +72,8 @@ impl AppState {
         )
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let advisor = AdvisorEngine::new(pack_store.clone(), engine.clone(), memory.clone());
+        let radar = RadarEngine::new(db.clone(), pack_store.clone(), engine.clone())
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         Ok(Self {
@@ -80,6 +85,7 @@ impl AppState {
             memory,
             forge,
             advisor,
+            radar,
             oidc,
             started_at: Instant::now(),
         })
@@ -198,6 +204,10 @@ pub fn router(state: AppState) -> Router {
             get(graph_handlers::search_symbols),
         )
         .route(
+            "/v1/projects/{project_id}/graph/semantic-search",
+            get(graph_handlers::semantic_search_symbols),
+        )
+        .route(
             "/v1/projects/{project_id}/graph/symbol",
             get(graph_handlers::get_symbol),
         )
@@ -224,6 +234,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/memory/search",
             get(memory_handlers::memory_search),
+        )
+        .route(
+            "/v1/projects/{project_id}/vault/list",
+            get(memory_handlers::vault_list),
+        )
+        .route(
+            "/v1/projects/{project_id}/vault/read",
+            get(memory_handlers::vault_read),
         )
         .route(
             "/v1/projects/{project_id}/webhooks/{provider}",
@@ -261,7 +279,51 @@ pub fn router(state: AppState) -> Router {
             "/v1/projects/{project_id}/advisor/tasks/{task_id}/jit-tests",
             post(advisor_handlers::jit_catching_tests),
         )
+        .route(
+            "/v1/projects/{project_id}/resources",
+            get(radar_handlers::list_resources),
+        )
+        .route(
+            "/v1/projects/{project_id}/resources/search",
+            get(radar_handlers::search_resources),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings",
+            get(radar_handlers::list_radar_findings),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/scan",
+            post(radar_handlers::scan_radar),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-resource",
+            post(radar_handlers::promote_finding_resource),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-task",
+            post(radar_handlers::promote_finding_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/dismiss",
+            post(radar_handlers::dismiss_finding),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/export-markdown",
+            post(radar_handlers::export_finding_markdown),
+        )
         .route("/v1/admin/overview", get(admin_handlers::admin_overview))
+        .route(
+            "/v1/admin/projects",
+            post(admin_handlers::create_project_pack),
+        )
+        .route(
+            "/v1/admin/projects/validate",
+            post(admin_handlers::validate_project_draft),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}",
+            put(admin_handlers::update_project_pack),
+        )
         .route(
             "/v1/admin/projects/{project_id}/pack",
             get(admin_handlers::inspect_project_pack),

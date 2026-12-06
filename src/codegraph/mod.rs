@@ -7,8 +7,12 @@ pub mod store;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use memory::{CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, VaultIndexReport};
-pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest};
+pub use memory::{
+    CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
+    SemanticCodeSearchResult, VaultIndexReport, VaultListResult, VaultNoteContent, VaultNoteEntry,
+    VaultSingleIndexSummary, VaultSummary,
+};
+pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest, SymbolSearchFilter};
 
 /// Langages gérés par l'indexeur AST `tree-sitter` (D007, D014).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -245,6 +249,10 @@ pub struct ReindexReport {
     pub files_removed: usize,
     pub symbols_indexed: usize,
     pub edges_indexed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_sync: Option<CodeSyncReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_sync_warning: Option<String>,
 }
 
 /// Erreur par dépôt lors d'une ré-indexation batch (`all: true`).

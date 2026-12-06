@@ -4,7 +4,8 @@
 1. **Cadre vos agents IA** (machine à états à portes vérifiées, boîte d'attentes humaine non contournable, Inbox, urgences Push/Pop) ;
 2. **Maintient votre graphe de code AST (9 langages)** et la **mémoire vectorielle Qdrant** sans bind-mount de dépôts ;
 3. **Réplique vos dépôts multi-forges** (9 providers Git : Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git) avec garde-fou anti-force-push ;
-4. **Fournit un Conseiller Cognitif** en lecture seule (*Catching JiT Tests*, revue avocat du diable, triage Inbox).
+4. **Fournit un Conseiller Cognitif & un Agent de Veille Technologique (« Tech Radar »)** strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées et veille releases/dépôts émergents ;
+5. **Offre un vrai Step 0 Néophyte clé en main** : création/édition guidée de projets depuis l'UI Web (`/data/packs`), template open-source de Vault Projet Obsidian (`templates/project-vault/`), et copie 1 clic `AGENTS.md` / `CLAUDE.md` & snippet MCP.
 
 > Licence privée — Tous droits réservés (Thibaut CHOPPY). Voir [LICENSE](LICENSE).
 
@@ -41,15 +42,14 @@ Vous pouvez maintenant ouvrir :
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
 - **Endpoint MCP HTTP (agents IA)** : `http://127.0.0.1:7420/mcp`
 
-### Étape 4 — Créer votre premier projet en 10 secondes
+### Étape 4 — Créer votre premier projet en 10 secondes (UI Web ou CLI + Vault Obsidian)
+- **Depuis l'UI Web (sans éditer de YAML)** : ouvrez `http://127.0.0.1:7420/`, cliquez sur **+ Projet** (onglet **Projets & Step 0**), suivez le parcours guidé en 6 étapes (gouvernance, règles sécurité, dépôts Git, vaults Obsidian, catalogue de ressources, inférence LM Studio/Ollama/OpenAI) avec validation live et rechargement à chaud, puis copiez en 1 clic `AGENTS.md` / `CLAUDE.md` et le snippet MCP. Les packs créés en UI sont persistés dans `/data/packs` et fusionnés sans écrasement silencieux avec `/config/packs:ro` (mutations réservées au rôle `human` sous OIDC).
+- **Depuis la CLI avec Vault Projet Obsidian prêt à ouvrir** :
 ```powershell
-# Génère `.env`, `packs/mon-projet/` et un guide Zitadel/OpenBao prêt à copier
-docker compose exec -T trimtab trimtab init --project mon-projet --dir /tmp/preview
-# Ou directement dans votre dossier local via l'image dev :
-docker compose --profile dev run --rm trimtab-dev cargo run -- init --project mon-projet
+# Instancie .env, packs/mon-projet/ ET un Vault Obsidian complet (templates/project-vault/)
+docker compose --profile dev run --rm trimtab-dev cargo run -- init --project mon-projet --name "Mon Projet" --vault ./mon-vault-obsidian
 ```
-
-Puis rechargez les packs à chaud depuis l'onglet **Administration** de l'UI (ou `POST /v1/admin/packs/reload`).
+Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme coffre*).
 
 ---
 
@@ -73,9 +73,13 @@ Puis rechargez les packs à chaud depuis l'onglet **Administration** de l'UI (ou
 
 ### B. Secrets OpenBao / Docker secrets (`*_FILE`), Vault monté et Qdrant externe
 - **Secrets `*_FILE`** : montez votre dossier de secrets en lecture seule via `TRIMTAB_SECRETS_DIR=/chemin/secrets` (monté sur `/run/secrets:ro`). Pour toute variable `MON_SECRET` déclarée dans `repos.yaml` ou `inference.yaml`, Trimtab lit automatiquement `MON_SECRET_FILE` en priorité.
-- **Vault documentaire** : montez votre vault via `TRIMTAB_VAULT_DIR=/chemin/vault` (`/vault:ro`), ajoutez `vault_dir: /vault` dans `packs/<projet>/pack.yaml`, puis appelez simplement :
+- **Multi-vaults Obsidian & lecture MCP sécurisée** : montez vos vaults sous `TRIMTAB_VAULT_DIR=/chemin/vaults` (`/vault:ro`, confiné sous `TRIMTAB_VAULT_ROOT`), déclarez `vaults:` (`[{ id, name, path, role }]`, rétrocompatible avec `vault_dir:`) dans `pack.yaml`, puis :
   ```bash
-  curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/memory/index-vault -H "Content-Type: application/json" -d '{}'
+  # Indexer tous les vaults déclarés (ou un vault ciblé avec {"vault_id": "principal"})
+  curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/memory/index-vault -H "Content-Type: application/json" -d '{"all": true}'
+  # Lister / lire les notes en toute sécurité (anti-path-traversal, aussi en MCP : vault_list / vault_read)
+  curl "http://127.0.0.1:7420/v1/projects/<projet>/vault/list?vault_id=principal&prefix=01-Plan"
+  curl "http://127.0.0.1:7420/v1/projects/<projet>/vault/read?vault_id=principal&path=00-Accueil.md"
   ```
 - **Qdrant externe déjà déployé** (évite de lancer un second conteneur Qdrant) :
   ```bash
@@ -84,7 +88,8 @@ Puis rechargez les packs à chaud depuis l'onglet **Administration** de l'UI (ou
   ```
 - **Instances isolées sur la même machine** : aucun `container_name` n'est codé en dur ; isolez plusieurs instances avec `docker compose -p trimtab-test -e TRIMTAB_PORT=7421 up -d`.
 
-### C. Ré-indexer un ou tous les dépôts d'un projet
+### C. Ré-indexer les dépôts (AST + vecteurs Qdrant) & recherche sémantique filtrée
+Lorsque `code_embeddings` est actif dans `inference.yaml`, `graph/reindex` synchronise automatiquement les vecteurs des symboles dans Qdrant (en plus des tables SQLite AST) :
 ```bash
 # Un dépôt déclaré dans repos.yaml (lit clone_url, branch et token_env automatiquement)
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex \
@@ -93,6 +98,20 @@ curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex \
 # Tous les dépôts ayant `codegraph.enabled: true` dans repos.yaml
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex \
   -H "Content-Type: application/json" -d '{"all": true}'
+
+# Recherche AST ou sémantique filtrée par repo_id / language / path_prefix (aussi en MCP : graph_search / graph_semantic_search)
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/search?q=token&language=rust&path_prefix=src/security/"
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/semantic-search?q=v%C3%A9rification%20jwt&language=rust&path_prefix=src/"
+```
+
+### C bis. Catalogue de Ressources & Agent de Veille Technologique (« Tech Radar »)
+Déclarez vos briques approuvées et `watch_queries` dans `resources.yaml` (ou depuis l'UI **Projets & Step 0**). Les agents consultent l'état de l'art via MCP (`resources_list`, `resources_search`, `radar_list`). L'humain lance la veille en lecture seule (`advisory_only: true`) et trie les fiches (`radar_findings`) dans l'onglet **Ressources & Radar** :
+```bash
+# Lancer un scan Tech Radar (releases suivies + découverte de dépôts émergents, rôle human requis sous OIDC)
+curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/radar/scan -H "Content-Type: application/json" -d '{}'
+# Consulter le catalogue ou les fiches
+curl "http://127.0.0.1:7420/v1/projects/<projet>/resources/search?q=vector"
+curl "http://127.0.0.1:7420/v1/projects/<projet>/radar/findings?status=new"
 ```
 
 ### D. Monitoring Prometheus / VictoriaMetrics
@@ -117,15 +136,23 @@ Trimtab fonctionne intégralement sans LLM (`off`). Pour activer les embeddings 
 .\trimtab.cmd wait resolve --project default default-W-0001 --as-human --note "OK" --json
 .\trimtab.cmd inbox add --project default --title "Idée annexe" --json
 
-# Pilier 2 : Graphe AST multi-dépôts & Mémoire Qdrant
+# Pilier 2 : Graphe AST + Sémantique Qdrant & Multi-vaults Obsidian
 .\trimtab.cmd graph reindex --project default --all --json
+.\trimtab.cmd graph search --project default token --language rust --path-prefix src/ --json
+.\trimtab.cmd graph semantic-search --project default "authentification oidc" --language rust --json
 .\trimtab.cmd graph impact --project default calculate_score --depth 2 --json
-.\trimtab.cmd memory index-vault --project default --json
+.\trimtab.cmd memory index-vault --project default --all --json
+.\trimtab.cmd memory vault-list --project default --json
+.\trimtab.cmd memory vault-read --project default 00-Accueil.md
 .\trimtab.cmd memory search --project default "décision architecture" --json
 
-# Pilier 3 : Conseiller cognitif en lecture seule (advisory_only: true)
+# Pilier 3 : Conseiller cognitif, Catalogue de Ressources & Veille Tech Radar (advisory_only: true)
 .\trimtab.cmd advisor triage-inbox --project default --json
 .\trimtab.cmd advisor review --project default default-T-0001 --json
+.\trimtab.cmd resources list --project default --status adopte --json
+.\trimtab.cmd resources search --project default vector --json
+.\trimtab.cmd radar list --project default --status new --json
+.\trimtab.cmd radar scan --project default --json
 
 # Pilier 4 : Dépôts & Réplication événementielle (worker Tokio auto toutes les 30s)
 .\trimtab.cmd repo status --project default --json

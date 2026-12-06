@@ -893,6 +893,7 @@ async fn cli_init_and_doctor_work_end_to_end() {
         project: "demo".to_string(),
         name: Some("Projet Demo".to_string()),
         dir: tmp.path().to_path_buf(),
+        vault: None,
         with_oidc: true,
         with_openbao: true,
         force: false,
@@ -900,16 +901,17 @@ async fn cli_init_and_doctor_work_end_to_end() {
     };
     let rep1 = run_init(&init_args).expect("init 1");
     assert_eq!(rep1.project_id, "demo");
-    assert_eq!(rep1.created.len(), 7);
+    assert_eq!(rep1.created.len(), 8);
     assert!(rep1.skipped.is_empty());
     assert!(tmp.path().join(".env").is_file());
     assert!(tmp.path().join("packs/demo/pack.yaml").is_file());
+    assert!(tmp.path().join("packs/demo/resources.yaml").is_file());
     assert!(tmp.path().join("packs/demo/GUIDE-BOOTSTRAP.md").is_file());
 
     // Second appel sans --force : aucun écrasement
     let rep2 = run_init(&init_args).expect("init 2");
     assert!(rep2.created.is_empty());
-    assert_eq!(rep2.skipped.len(), 7);
+    assert_eq!(rep2.skipped.len(), 8);
 
     // 2. `trimtab doctor` valide SQLite WAL, le pack généré, inférence off, OIDC désactivé, secrets et git
     let cfg = AppConfig {

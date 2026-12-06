@@ -30,7 +30,7 @@ Ce projet est gouverné par le moteur déterministe **Trimtab**. Ne duplique pas
 
 ## Interfaces
 
-- **MCP HTTP** : `{api_url}/mcp` (`get_task_context`, `claim_task`, `record_evidence`, `transition_task`, `open_wait`, `capture_inbox`)
+- **MCP HTTP** : `{api_url}/mcp` (`get_task_context`, `claim_task`, `record_evidence`, `transition_task`, `open_wait`, `capture_inbox`, `vault_list`, `vault_read`, `resources_list`, `resources_search`, `graph_search`, `graph_semantic_search`)
 - **API HTTP** : `{api_url}/v1/projects/{project_id}/...` (contrat : `{api_url}/openapi.json`)
 - **CLI Windows (Docker)** : `.\trimtab.cmd task context --project {project_id} <TASK_ID> --json`
 

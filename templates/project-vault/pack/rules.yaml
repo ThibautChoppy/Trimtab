@@ -1,0 +1,37 @@
+version: 1
+rules:
+  - id: R-SEC-01
+    title: "Aucun secret dans Git ni dans le vault"
+    level: must
+    scope:
+      stages: [plan, execution, verification]
+      domains: ["*"]
+      profiles: [leger, standard, critique]
+    instruction: "Référencer les secrets uniquement par nom de variable d'environnement (avec support *_FILE) ; ne jamais écrire de jeton, clé ou mot de passe dans un fichier suivi."
+
+  - id: R-DESTR-01
+    title: "Validation explicite avant action irréversible"
+    level: must
+    scope:
+      stages: [plan, execution]
+      domains: ["*"]
+      profiles: [standard, critique]
+    instruction: "Ouvrir une attente utilisateur bloquante (kind: validation) avant toute suppression, migration destructrice ou opération irréversible."
+
+  - id: R-QUAL-01
+    title: "Tests et zéro avertissement avant vérification"
+    level: must
+    scope:
+      stages: [execution, verification]
+      domains: ["*"]
+      profiles: [standard, critique]
+    instruction: "Fournir une preuve de tests réussis et de build sans avertissement avant de demander le passage en vérification."
+
+  - id: R-RES-01
+    title: "Consulter le catalogue de ressources avant nouvelle dépendance"
+    level: should
+    scope:
+      stages: [triage, plan]
+      domains: ["*"]
+      profiles: [standard, critique]
+    instruction: "Interroger resources_list / resources_search avant d'introduire une nouvelle bibliothèque afin de privilégier les briques déjà approuvées."

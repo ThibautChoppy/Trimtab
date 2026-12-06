@@ -1,0 +1,43 @@
+version: 1
+# Catalogue de Ressources & requêtes de veille technologique (Pilier 3, advisory_only: true).
+# Statuts autorisés : radar | evaluation | adopte | archive
+categories:
+  - id: socle
+    name: "Socle & Infrastructure"
+    description: "Composants cœur, conteneurs, stockage et observabilité."
+    watch_queries:
+      - "lightweight developer tooling open source"
+  - id: ia-outillage
+    name: "IA locale & Agents"
+    description: "Serveurs d'inférence locale, embeddings, MCP et indexation."
+    watch_queries:
+      - "model context protocol server lightweight"
+  - id: securite
+    name: "Sécurité & Identité"
+    description: "Authentification OIDC, gestion des secrets et conformité."
+    watch_queries:
+      - "oidc self-hosted lightweight"
+
+resources:
+  - id: qdrant
+    name: "Qdrant"
+    url: "https://github.com/qdrant/qdrant"
+    provider: github
+    category: socle
+    tags: [vector-db, rust, docker, embeddings]
+    status: adopte
+    why: "Base vectorielle open-source légère et éprouvée pour la recherche sémantique."
+    notes: "Déployée via image officielle Docker, API REST HTTP."
+    watch_queries:
+      - "qdrant hybrid search"
+  - id: ollama
+    name: "Ollama"
+    url: "https://github.com/ollama/ollama"
+    provider: github
+    category: ia-outillage
+    tags: [llm-local, embeddings, inference]
+    status: evaluation
+    why: "Exécution locale simple de modèles d'embeddings et d'assistance."
+    notes: "Compatible directement avec le preset `ollama` dans inference.yaml."
+    watch_queries:
+      - "local code embeddings model"

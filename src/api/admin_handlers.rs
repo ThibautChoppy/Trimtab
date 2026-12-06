@@ -16,7 +16,10 @@ use crate::api::AppState;
 use crate::cli::bootstrap::render_bootstrap_markdown;
 use crate::config::AppConfig;
 use crate::mcp::tools_catalog;
-use crate::pack::PackRegistry;
+use crate::pack::{
+    validate_and_render_draft, write_project_pack_to_data_dir, PackRegistry, PackSource,
+    PackWriteError, ProjectPackDraft,
+};
 use crate::storage::protocol::{insert_audit, AuditEntry};
 use crate::storage::{ProjectMetrics, StorageError};
 
@@ -25,6 +28,8 @@ struct AdminProjectOverview {
     project_id: String,
     name: String,
     description: String,
+    source: &'static str,
+    editable: bool,
     pack_id: String,
     pack_sha256: String,
     qdrant_prefix: String,
@@ -32,6 +37,8 @@ struct AdminProjectOverview {
     rules_count: usize,
     gates_count: usize,
     repos_count: usize,
+    vaults_count: usize,
+    resources_count: usize,
     advisor_protocol: String,
     embeddings_protocol: String,
     metrics: ProjectMetrics,
@@ -59,6 +66,8 @@ pub async fn admin_overview(
             project_id: pack.project_id.clone(),
             name: pack.manifest.name.clone(),
             description: pack.manifest.description.clone(),
+            source: pack.source.as_str(),
+            editable: pack.source == PackSource::DataWritable,
             pack_id: pack.manifest.id.clone(),
             pack_sha256: pack.sha256.clone(),
             qdrant_prefix: pack.qdrant_prefix.clone(),
@@ -66,6 +75,8 @@ pub async fn admin_overview(
             rules_count: pack.rules.as_ref().map_or(0, |r| r.rules.len()),
             gates_count: pack.protocol.as_ref().map_or(0, |p| p.gates.len()),
             repos_count: pack.repos.repositories.len(),
+            vaults_count: pack.vaults.len(),
+            resources_count: pack.resources.resources.len(),
             advisor_protocol: pack.inference.advisor.protocol.as_str().to_string(),
             embeddings_protocol: pack.inference.code_embeddings.protocol.as_str().to_string(),
             metrics,
@@ -82,6 +93,8 @@ pub async fn admin_overview(
             "uptime_seconds": state.started_at.elapsed().as_secs(),
             "bind": state.config.bind.to_string(),
             "packs_dir": state.config.packs_dir.display().to_string(),
+            "data_packs_dir": state.config.data_packs_dir().display().to_string(),
+            "merge_conflicts": registry.merge_conflicts,
             "work_dir": state.config.work_dir.display().to_string(),
             "db_path": state.config.db_path.display().to_string(),
             "qdrant_url": state.config.qdrant_url,
@@ -159,10 +172,13 @@ pub async fn inspect_project_pack(
 
     Ok(Json(json!({
         "project_id": pack.project_id,
+        "source": pack.source.as_str(),
+        "editable": pack.source == PackSource::DataWritable,
         "qdrant_prefix": pack.qdrant_prefix,
         "sha256": pack.sha256,
         "yaml_files": pack.yaml_files,
         "manifest": pack.manifest,
+        "vaults": pack.vaults,
         "protocol": protocol_json,
         "rules": pack.rules,
         "inference": {
@@ -172,27 +188,139 @@ pub async fn inspect_project_pack(
             "advisor": profile_summary(&pack.inference.advisor),
         },
         "repos": pack.repos,
+        "resources": pack.resources,
         "metrics": metrics
     })))
 }
 
-/// `POST /v1/admin/packs/reload` : recharge atomiquement tous les packs YAML depuis le disque (humain uniquement, D010).
-pub async fn reload_packs(
+/// `POST /v1/admin/projects/validate` : valide un brouillon de pack projet en direct sans écrire sur disque (humain uniquement, D010).
+pub async fn validate_project_draft(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Json(draft): Json<ProjectPackDraft>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
     require_human_admin(&actor)?;
 
-    let reloaded = PackRegistry::load_from_path(&state.config.packs_dir).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
+    let target_dir = state.config.data_packs_dir().join(draft.project_id.trim());
+    let (_, report) = validate_and_render_draft(&draft, &target_dir);
+    Ok(Json(json!(report)))
+}
+
+/// `POST /v1/admin/projects` : crée un nouveau projet dans `/data/packs` et recharge à chaud (humain uniquement, D010).
+/// Refuse tout écrasement d'un projet existant (409 Conflict).
+pub async fn create_project_pack(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(draft): Json<ProjectPackDraft>,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let project_id = draft.project_id.trim().to_string();
+    if let Some(existing) = state.packs.get(&project_id) {
+        return Err((
+            StatusCode::CONFLICT,
             Json(json!({
-                "error": "invalid_pack",
-                "message": e.to_string()
+                "error": "project_already_exists",
+                "message": format!(
+                    "le projet '{}' existe déjà (source={}) : utilisez un autre identifiant ou PUT pour éditer un pack UI",
+                    project_id,
+                    existing.source.as_str()
+                )
             })),
-        )
-    })?;
+        ));
+    }
+
+    let data_dir = state.config.data_packs_dir();
+    let (loaded, warnings) =
+        write_project_pack_to_data_dir(&data_dir, &draft).map_err(map_pack_write_error)?;
+
+    let reloaded = reload_merged_into_state(&state, &actor, "admin_project_created", &project_id)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "created": true,
+            "project_id": loaded.project_id,
+            "source": loaded.source.as_str(),
+            "sha256": loaded.sha256,
+            "qdrant_prefix": loaded.qdrant_prefix,
+            "warnings": warnings,
+            "projects_count": reloaded.len()
+        })),
+    ))
+}
+
+/// `PUT /v1/admin/projects/{project_id}` : met à jour un projet persistant dans `/data/packs` et recharge à chaud (humain uniquement, D010).
+/// Interdit toute modification silencieuse d'un pack issu de `/config/packs:ro` (409 Conflict).
+pub async fn update_project_pack(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(mut draft): Json<ProjectPackDraft>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let Some(existing) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+
+    if existing.source != PackSource::DataWritable {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "readonly_config_pack",
+                "message": format!(
+                    "le projet '{}' provient de /config/packs:ro et ne peut pas être écrasé depuis l'UI ; créez un nouveau projet ou modifiez le répertoire monté",
+                    project_id
+                )
+            })),
+        ));
+    }
+
+    draft.project_id = project_id.clone();
+    let data_dir = state.config.data_packs_dir();
+    let (loaded, warnings) =
+        write_project_pack_to_data_dir(&data_dir, &draft).map_err(map_pack_write_error)?;
+
+    let reloaded = reload_merged_into_state(&state, &actor, "admin_project_updated", &project_id)?;
+
+    Ok(Json(json!({
+        "updated": true,
+        "project_id": loaded.project_id,
+        "source": loaded.source.as_str(),
+        "sha256": loaded.sha256,
+        "qdrant_prefix": loaded.qdrant_prefix,
+        "warnings": warnings,
+        "projects_count": reloaded.len()
+    })))
+}
+
+pub(crate) fn reload_merged_into_state(
+    state: &AppState,
+    actor: &crate::domain::ActorContext,
+    audit_action: &str,
+    focus_project_id: &str,
+) -> Result<Arc<PackRegistry>, ApiErrorResponse> {
+    let data_dir = state.config.data_packs_dir();
+    let reloaded =
+        PackRegistry::load_merged(&state.config.packs_dir, Some(&data_dir)).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_pack",
+                    "message": e.to_string()
+                })),
+            )
+        })?;
 
     state
         .db
@@ -202,31 +330,78 @@ pub async fn reload_packs(
     let reloaded_arc = Arc::new(reloaded);
     state.packs.replace(Arc::clone(&reloaded_arc));
 
-    // Journalise l'opération de rechargement sur chaque projet actif dans audit_events.
     let details = json!({
         "projects_count": reloaded_arc.len(),
-        "packs_dir": state.config.packs_dir.display().to_string()
+        "packs_dir": state.config.packs_dir.display().to_string(),
+        "data_packs_dir": data_dir.display().to_string(),
+        "merge_conflicts": reloaded_arc.merge_conflicts
     })
     .to_string();
     let _ = state.db.with_conn::<(), StorageError>(|conn| {
         let tx = conn.transaction()?;
-        for pack in reloaded_arc.projects.values() {
+        if let Some(pack) = reloaded_arc.projects.get(focus_project_id) {
             let _ = insert_audit(
                 &tx,
                 &AuditEntry {
                     project_id: &pack.project_id,
-                    entity_type: "pack",
-                    entity_id: &pack.manifest.id,
-                    action: "admin_packs_reloaded",
-                    actor: &actor,
+                    entity_type: "project",
+                    entity_id: &pack.project_id,
+                    action: audit_action,
+                    actor,
                     pack_sha256: Some(&pack.sha256),
                     details_json: &details,
                 },
             );
+        } else {
+            for pack in reloaded_arc.projects.values() {
+                let _ = insert_audit(
+                    &tx,
+                    &AuditEntry {
+                        project_id: &pack.project_id,
+                        entity_type: "project",
+                        entity_id: &pack.project_id,
+                        action: audit_action,
+                        actor,
+                        pack_sha256: Some(&pack.sha256),
+                        details_json: &details,
+                    },
+                );
+            }
         }
         tx.commit()?;
         Ok(())
     });
+
+    Ok(reloaded_arc)
+}
+
+fn map_pack_write_error(err: PackWriteError) -> ApiErrorResponse {
+    let (status, code) = match &err {
+        PackWriteError::Validation(_) | PackWriteError::Pack(_) => {
+            (StatusCode::BAD_REQUEST, "invalid_pack")
+        }
+        PackWriteError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+        PackWriteError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+        PackWriteError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "io_error"),
+    };
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": err.to_string()
+        })),
+    )
+}
+
+/// `POST /v1/admin/packs/reload` : recharge atomiquement tous les packs YAML (`/config/packs:ro` + `/data/packs`, humain uniquement, D010).
+pub async fn reload_packs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let reloaded_arc = reload_merged_into_state(&state, &actor, "admin_packs_reloaded", "")?;
 
     let projects: Vec<Value> = reloaded_arc
         .projects
@@ -234,6 +409,7 @@ pub async fn reload_packs(
         .map(|p| {
             json!({
                 "project_id": p.project_id,
+                "source": p.source.as_str(),
                 "pack_id": p.manifest.id,
                 "sha256": p.sha256,
                 "qdrant_prefix": p.qdrant_prefix
@@ -244,6 +420,7 @@ pub async fn reload_packs(
     Ok(Json(json!({
         "reloaded": true,
         "projects_count": projects.len(),
+        "merge_conflicts": reloaded_arc.merge_conflicts,
         "projects": projects
     })))
 }
@@ -306,6 +483,7 @@ pub async fn admin_bootstrap_kit(
         "project_id": q.project_id,
         "api_url": api_clean,
         "agents_md": agents_md,
+        "claude_md": agents_md,
         "mcp_config_json": serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
         "mcp_tools_count": tools_count,
         "mcp_tools": tools

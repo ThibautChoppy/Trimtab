@@ -5,8 +5,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
+use crate::api::memory_handlers::map_memory_error;
 use crate::api::AppState;
-use crate::codegraph::{CodeGraphError, ReindexRepoCmd};
+use crate::codegraph::{CodeGraphError, ReindexRepoCmd, SymbolSearchFilter};
 
 pub fn map_codegraph_error(err: CodeGraphError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -42,6 +43,8 @@ pub struct ReindexBody {
 pub struct GraphSearchQuery {
     pub q: String,
     pub repo_id: Option<String>,
+    pub language: Option<String>,
+    pub path_prefix: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: usize,
 }
@@ -88,14 +91,25 @@ pub async fn reindex_repo(
     let cg = state.codegraph.clone();
 
     if body.all {
-        let report =
-            tokio::task::spawn_blocking(move || cg.reindex_all_enabled(&actor, &project_id))
+        let project_id_cl = project_id.clone();
+        let actor_cl = actor.clone();
+        let mut batch =
+            tokio::task::spawn_blocking(move || cg.reindex_all_enabled(&actor_cl, &project_id_cl))
                 .await
                 .map_err(|e| {
                     map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string())))
                 })?
                 .map_err(map_codegraph_error)?;
-        return Ok(Json(json!(report)));
+
+        for rep in &mut batch.reports {
+            let (sync_rep, sync_warn) = state
+                .memory
+                .sync_code_vectors_if_enabled(&actor, &project_id, &rep.repo_id)
+                .await;
+            rep.vector_sync = sync_rep;
+            rep.vector_sync_warning = sync_warn;
+        }
+        return Ok(Json(json!(batch)));
     }
 
     let Some(repo_id) = body.repo_id.filter(|s| !s.trim().is_empty()) else {
@@ -104,12 +118,15 @@ pub async fn reindex_repo(
         )));
     };
 
-    let report = tokio::task::spawn_blocking(move || {
+    let project_id_cl = project_id.clone();
+    let repo_id_cl = repo_id.clone();
+    let actor_cl = actor.clone();
+    let mut report = tokio::task::spawn_blocking(move || {
         cg.reindex_configured_repo(
-            &actor,
+            &actor_cl,
             ReindexRepoCmd {
-                project_id,
-                repo_id,
+                project_id: project_id_cl,
+                repo_id: repo_id_cl,
                 clone_url: body.clone_url,
                 branch: body.branch,
                 auth_token_env: body.auth_token_env,
@@ -119,6 +136,14 @@ pub async fn reindex_repo(
     .await
     .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
     .map_err(map_codegraph_error)?;
+
+    let (sync_rep, sync_warn) = state
+        .memory
+        .sync_code_vectors_if_enabled(&actor, &project_id, &repo_id)
+        .await;
+    report.vector_sync = sync_rep;
+    report.vector_sync_warning = sync_warn;
+
     Ok(Json(json!(report)))
 }
 
@@ -131,9 +156,42 @@ pub async fn search_symbols(
     let _actor = extract_actor(&headers, &state.oidc).await?;
     let symbols = state
         .codegraph
-        .search_symbols(&project_id, &q.q, q.repo_id.as_deref(), q.limit)
+        .search_symbols_filtered(
+            &project_id,
+            &q.q,
+            SymbolSearchFilter {
+                repo_id: q.repo_id.as_deref(),
+                language: q.language.as_deref(),
+                path_prefix: q.path_prefix.as_deref(),
+            },
+            q.limit,
+        )
         .map_err(map_codegraph_error)?;
     Ok(Json(json!({ "symbols": symbols })))
+}
+
+pub async fn semantic_search_symbols(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<GraphSearchQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let res = state
+        .memory
+        .semantic_code_search(
+            &project_id,
+            &q.q,
+            SymbolSearchFilter {
+                repo_id: q.repo_id.as_deref(),
+                language: q.language.as_deref(),
+                path_prefix: q.path_prefix.as_deref(),
+            },
+            q.limit,
+        )
+        .await
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(res)))
 }
 
 pub async fn get_symbol(

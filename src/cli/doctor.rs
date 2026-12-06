@@ -95,14 +95,20 @@ pub async fn run_doctor(config: &AppConfig, args: &DoctorArgs) -> DoctorReport {
     // 1. SQLite WAL
     checks.push(check_sqlite(config));
 
-    // 2. Packs YAML & vault_dir
-    let loaded_packs = match PackRegistry::load_from_path(&config.packs_dir) {
+    // 2. Packs YAML & multi-vaults (`/config/packs:ro` + `/data/packs`)
+    let data_packs_dir = config.data_packs_dir();
+    let loaded_packs = match PackRegistry::load_merged(&config.packs_dir, Some(&data_packs_dir)) {
         Ok(reg) => {
             let mut missing_vaults = Vec::new();
             for p in reg.projects.values() {
-                if let Some(v) = &p.vault_dir {
-                    if !v.is_dir() {
-                        missing_vaults.push(format!("{}:{}", p.project_id, v.display()));
+                for v in &p.vaults {
+                    if !v.path.is_dir() {
+                        missing_vaults.push(format!(
+                            "{}/{}:{}",
+                            p.project_id,
+                            v.id,
+                            v.path.display()
+                        ));
                     }
                 }
             }

@@ -1,0 +1,16 @@
+version: 1
+# Catalogue déclaratif des dépôts Git du projet (accès 100 % éphémère, D012).
+# Modifiable aussi depuis l'UI Web Trimtab (Administration -> Projets & Step 0).
+repositories: []
+# Exemple :
+# repositories:
+#   - id: app-principale
+#     source:
+#       provider: github
+#       clone_url: "https://github.com/mon-org/mon-depot.git"
+#       repo: "mon-org/mon-depot"
+#       token_env: "GITHUB_TOKEN"
+#     mirrors: []
+#     codegraph:
+#       enabled: true
+#       branch: "main"

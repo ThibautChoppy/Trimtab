@@ -11,6 +11,25 @@ const DEFAULT_RULES_YAML: &str = include_str!("../../packs/default/rules.yaml");
 const DEFAULT_INFERENCE_YAML: &str = include_str!("../../packs/default/inference.example.yaml");
 const DEFAULT_REPOS_YAML: &str = include_str!("../../packs/default/repos.example.yaml");
 
+const TPL_VAULT_ACCUEIL: &str = include_str!("../../templates/project-vault/00-Accueil.md");
+const TPL_VAULT_GOUVERNANCE: &str =
+    include_str!("../../templates/project-vault/01-Plan-et-Securite/00-Gouvernance-et-Regles.md");
+const TPL_VAULT_DEPOTS: &str = include_str!("../../templates/project-vault/02-Depots/00-Depots.md");
+const TPL_VAULT_VAULTS: &str = include_str!("../../templates/project-vault/03-Vaults/00-Vaults.md");
+const TPL_VAULT_CATALOGUE: &str =
+    include_str!("../../templates/project-vault/04-Ressources/00-Catalogue.md");
+const TPL_VAULT_RADAR: &str =
+    include_str!("../../templates/project-vault/05-Radar-Veille/00-Veille-Tech.md");
+const TPL_VAULT_PACK_YAML: &str = include_str!("../../templates/project-vault/pack/pack.yaml");
+const TPL_VAULT_PROTOCOLS_YAML: &str =
+    include_str!("../../templates/project-vault/pack/protocols.yaml");
+const TPL_VAULT_RULES_YAML: &str = include_str!("../../templates/project-vault/pack/rules.yaml");
+const TPL_VAULT_REPOS_YAML: &str = include_str!("../../templates/project-vault/pack/repos.yaml");
+const TPL_VAULT_RESOURCES_YAML: &str =
+    include_str!("../../templates/project-vault/pack/resources.yaml");
+const TPL_VAULT_INFERENCE_YAML: &str =
+    include_str!("../../templates/project-vault/pack/inference.yaml");
+
 #[derive(Debug, Args)]
 pub struct InitArgs {
     /// Identifiant du projet à initialiser (ex. `mon-projet`, lettres/chiffres/`-`/`_`).
@@ -24,6 +43,10 @@ pub struct InitArgs {
     /// Répertoire cible où créer `.env` et `packs/<projet>/`.
     #[arg(long, default_value = ".")]
     pub dir: PathBuf,
+
+    /// Instancie un Vault Obsidian Projet complet (template open-source Step 0) dans ce dossier.
+    #[arg(long)]
+    pub vault: Option<PathBuf>,
 
     /// Pré-remplit la section OIDC / Zitadel dans `.env`.
     #[arg(long)]
@@ -46,6 +69,8 @@ pub struct InitArgs {
 pub struct InitReport {
     pub project_id: String,
     pub target_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_dir: Option<String>,
     pub created: Vec<String>,
     pub skipped: Vec<String>,
 }
@@ -103,7 +128,12 @@ pub fn run_init(args: &InitArgs) -> Result<InitReport, Box<dyn std::error::Error
     let mut created = Vec::new();
     let mut skipped = Vec::new();
 
-    let env_content = render_env_template(project_id, args.with_oidc, args.with_openbao);
+    let env_content = render_env_template(
+        project_id,
+        args.with_oidc,
+        args.with_openbao,
+        args.vault.as_deref(),
+    );
     write_managed(
         &args.dir.join(".env"),
         &env_content,
@@ -112,7 +142,7 @@ pub fn run_init(args: &InitArgs) -> Result<InitReport, Box<dyn std::error::Error
         &mut skipped,
     )?;
 
-    let pack_yaml = render_pack_yaml(project_id, project_name);
+    let pack_yaml = render_pack_yaml(project_id, project_name, args.vault.is_some());
     write_managed(
         &pack_dir.join("pack.yaml"),
         &pack_yaml,
@@ -148,6 +178,13 @@ pub fn run_init(args: &InitArgs) -> Result<InitReport, Box<dyn std::error::Error
         &mut created,
         &mut skipped,
     )?;
+    write_managed(
+        &pack_dir.join("resources.yaml"),
+        &render_tpl(TPL_VAULT_RESOURCES_YAML, project_id, project_name),
+        args.force,
+        &mut created,
+        &mut skipped,
+    )?;
 
     let guide = render_bootstrap_guide(project_id);
     write_managed(
@@ -158,12 +195,70 @@ pub fn run_init(args: &InitArgs) -> Result<InitReport, Box<dyn std::error::Error
         &mut skipped,
     )?;
 
+    let vault_dir_str = if let Some(ref vault_root) = args.vault {
+        instantiate_project_vault(
+            vault_root,
+            project_id,
+            project_name,
+            args.force,
+            &mut created,
+            &mut skipped,
+        )?;
+        Some(vault_root.display().to_string())
+    } else {
+        None
+    };
+
     Ok(InitReport {
         project_id: project_id.to_string(),
         target_dir: args.dir.display().to_string(),
+        vault_dir: vault_dir_str,
         created,
         skipped,
     })
+}
+
+fn render_tpl(tpl: &str, project_id: &str, project_name: &str) -> String {
+    tpl.replace("{{PROJECT_ID}}", project_id)
+        .replace("{{PROJECT_NAME}}", project_name)
+}
+
+/// Instancie le template open-source complet de « Vault Projet Trimtab » dans `vault_root`.
+pub fn instantiate_project_vault(
+    vault_root: &Path,
+    project_id: &str,
+    project_name: &str,
+    force: bool,
+    created: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> Result<(), std::io::Error> {
+    let files: &[(&str, &str)] = &[
+        ("00-Accueil.md", TPL_VAULT_ACCUEIL),
+        (
+            "01-Plan-et-Securite/00-Gouvernance-et-Regles.md",
+            TPL_VAULT_GOUVERNANCE,
+        ),
+        ("02-Depots/00-Depots.md", TPL_VAULT_DEPOTS),
+        ("03-Vaults/00-Vaults.md", TPL_VAULT_VAULTS),
+        ("04-Ressources/00-Catalogue.md", TPL_VAULT_CATALOGUE),
+        ("05-Radar-Veille/00-Veille-Tech.md", TPL_VAULT_RADAR),
+        ("pack/pack.yaml", TPL_VAULT_PACK_YAML),
+        ("pack/protocols.yaml", TPL_VAULT_PROTOCOLS_YAML),
+        ("pack/rules.yaml", TPL_VAULT_RULES_YAML),
+        ("pack/repos.yaml", TPL_VAULT_REPOS_YAML),
+        ("pack/resources.yaml", TPL_VAULT_RESOURCES_YAML),
+        ("pack/inference.yaml", TPL_VAULT_INFERENCE_YAML),
+    ];
+
+    for (rel, tpl) in files {
+        let dest = vault_root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let rendered = render_tpl(tpl, project_id, project_name);
+        write_managed(&dest, &rendered, force, created, skipped)?;
+    }
+    Ok(())
 }
 
 fn write_managed(
@@ -182,25 +277,47 @@ fn write_managed(
     Ok(())
 }
 
-fn render_pack_yaml(project_id: &str, project_name: &str) -> String {
+fn render_pack_yaml(project_id: &str, project_name: &str, with_vault: bool) -> String {
+    let vault_block = if with_vault {
+        format!(
+            r#"vaults:
+  - id: principal
+    name: "Vault {project_name}"
+    path: "/vault"
+    role: docs"#
+        )
+    } else {
+        r#"# Multi-vaults Obsidian confinés sous TRIMTAB_VAULT_ROOT (défaut /vault monté via TRIMTAB_VAULT_DIR).
+# vaults:
+#   - id: principal
+#     name: "Vault principal"
+#     path: "/vault"
+#     role: docs"#
+            .to_string()
+    };
     format!(
         r#"version: 1
 id: {project_id}-v1
 project_id: {project_id}
 name: "{project_name}"
 description: "Pack déclaratif Trimtab du projet {project_name}."
-# Chemin optionnel du vault documentaire (relatif au pack ou sous /vault monté via TRIMTAB_VAULT_DIR).
-# vault_dir: /vault
+{vault_block}
 files:
   protocols: protocols.yaml
   rules: rules.yaml
   inference: inference.yaml
   repos: repos.yaml
+  resources: resources.yaml
 "#
     )
 }
 
-fn render_env_template(project_id: &str, with_oidc: bool, with_openbao: bool) -> String {
+fn render_env_template(
+    project_id: &str,
+    with_oidc: bool,
+    with_openbao: bool,
+    vault_dir: Option<&Path>,
+) -> String {
     let oidc_block = if with_oidc {
         r#"TRIMTAB_OIDC_ISSUER=https://auth.exemple.local
 TRIMTAB_OIDC_CLIENT_ID=A_RENSEIGNER_CLIENT_ID_PKCE
@@ -219,16 +336,25 @@ TRIMTAB_OIDC_AGENT_ROLE=agent"#
 # TRIMTAB_OIDC_AGENT_ROLE=agent"#
     };
 
+    let vault_line = match vault_dir {
+        Some(v) => format!("TRIMTAB_VAULT_DIR={}", v.display()),
+        None if with_openbao => "TRIMTAB_VAULT_DIR=./vault".to_string(),
+        None => "# TRIMTAB_VAULT_DIR=./vault".to_string(),
+    };
     let openbao_block = if with_openbao {
-        r#"TRIMTAB_SECRETS_DIR=/run/secrets
-TRIMTAB_VAULT_DIR=./vault
+        format!(
+            r#"TRIMTAB_SECRETS_DIR=/run/secrets
+{vault_line}
 # Pour utiliser un Qdrant déjà déployé, renseignez son URL et lancez :
 #   docker compose --profile external-qdrant up -d trimtab-external-qdrant
 TRIMTAB_QDRANT_URL=http://qdrant-externe:6333"#
+        )
     } else {
-        r#"# TRIMTAB_SECRETS_DIR=/run/secrets
-# TRIMTAB_VAULT_DIR=./vault
+        format!(
+            r#"# TRIMTAB_SECRETS_DIR=/run/secrets
+{vault_line}
 TRIMTAB_QDRANT_URL=http://qdrant:6333"#
+        )
     };
 
     format!(

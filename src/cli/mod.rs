@@ -6,6 +6,7 @@ pub mod graph;
 pub mod handlers;
 pub mod init;
 pub mod memory;
+pub mod radar;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -28,11 +29,15 @@ use crate::cli::handlers::{
 };
 use crate::cli::init::{handle_init_cmd, InitArgs};
 use crate::cli::memory::{handle_memory_cmd, MemorySubcommand};
+use crate::cli::radar::{
+    handle_radar_cmd, handle_resources_cmd, RadarSubcommand, ResourcesSubcommand,
+};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
 use crate::domain::{ActorContext, ProtocolEngine};
 use crate::forge::{spawn_replication_worker, ForgeEngine};
-use crate::pack::PackRegistry;
+use crate::pack::{PackRegistry, PackStore};
+use crate::radar::RadarEngine;
 use crate::security::OidcConfig;
 use crate::storage::Database;
 
@@ -152,6 +157,16 @@ pub enum Command {
         #[command(subcommand)]
         sub: AdvisorSubcommand,
     },
+    /// Consulte et recherche dans le catalogue de ressources du projet (`resources.yaml`).
+    Resources {
+        #[command(subcommand)]
+        sub: ResourcesSubcommand,
+    },
+    /// Gère l'Agent de Veille Technologique (« Tech Radar », Pilier 3 advisory_only).
+    Radar {
+        #[command(subcommand)]
+        sub: RadarSubcommand,
+    },
     /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
     Bootstrap {
         #[arg(long, default_value = "default")]
@@ -261,7 +276,7 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Graph { sub } => {
             let e = init_engines(&config)?;
-            handle_graph_cmd(&e.codegraph, &cli_actor, sub)
+            handle_graph_cmd(&e.codegraph, &e.memory, &cli_actor, sub).await
         }
         Command::Memory { sub } => {
             let e = init_engines(&config)?;
@@ -275,49 +290,68 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let e = init_engines(&config)?;
             handle_advisor_cmd(&e.advisor, sub).await
         }
+        Command::Resources { sub } => {
+            let e = init_engines(&config)?;
+            handle_resources_cmd(&e.packs, sub)
+        }
+        Command::Radar { sub } => {
+            let e = init_engines(&config)?;
+            handle_radar_cmd(&e.radar, &cli_actor, sub).await
+        }
         Command::Serve => run_serve(config, cli.replication_poll_secs).await,
     }
 }
 
 struct CliEngines {
+    packs: PackStore,
     protocol: ProtocolEngine,
     codegraph: CodeGraphEngine,
     memory: MemoryEngine,
     forge: ForgeEngine,
     advisor: AdvisorEngine,
+    radar: RadarEngine,
 }
 
 fn init_engines(config: &AppConfig) -> Result<CliEngines, Box<dyn std::error::Error>> {
-    let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
+    let data_packs = config.data_packs_dir();
+    let packs = Arc::new(PackRegistry::load_merged(
+        &config.packs_dir,
+        Some(&data_packs),
+    )?);
+    let pack_store = PackStore::new(Arc::clone(&packs));
     let db = Database::open(&config.db_path)?;
     db.sync_projects(&packs)?;
-    let protocol = ProtocolEngine::new(db.clone(), Arc::clone(&packs));
-    let codegraph = CodeGraphEngine::new(db.clone(), Arc::clone(&packs), config.work_dir.clone());
+    let protocol = ProtocolEngine::new(db.clone(), pack_store.clone());
+    let codegraph = CodeGraphEngine::new(db.clone(), pack_store.clone(), config.work_dir.clone());
     let memory = MemoryEngine::new(
         db.clone(),
-        Arc::clone(&packs),
+        pack_store.clone(),
         codegraph.clone(),
         &config.qdrant_url,
     )?;
     let forge = ForgeEngine::new(
-        db,
-        Arc::clone(&packs),
+        db.clone(),
+        pack_store.clone(),
         protocol.clone(),
         codegraph.clone(),
         config.work_dir.clone(),
     )?;
-    let advisor = AdvisorEngine::new(packs, protocol.clone(), memory.clone());
+    let advisor = AdvisorEngine::new(pack_store.clone(), protocol.clone(), memory.clone());
+    let radar = RadarEngine::new(db, pack_store.clone(), protocol.clone())?;
     Ok(CliEngines {
+        packs: pack_store,
         protocol,
         codegraph,
         memory,
         forge,
         advisor,
+        radar,
     })
 }
 
 fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let packs = PackRegistry::load_from_path(&config.packs_dir)?;
+    let data_packs = config.data_packs_dir();
+    let packs = PackRegistry::load_merged(&config.packs_dir, Some(&data_packs))?;
     if json {
         println!("{}", serde_json::to_string_pretty(&packs)?);
     } else {
@@ -337,7 +371,8 @@ fn run_validate_pack(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::
 }
 
 fn run_status(config: &AppConfig, json: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let packs = PackRegistry::load_from_path(&config.packs_dir)?;
+    let data_packs = config.data_packs_dir();
+    let packs = PackRegistry::load_merged(&config.packs_dir, Some(&data_packs))?;
     let db = Database::open(&config.db_path)?;
     db.sync_projects(&packs)?;
 
@@ -386,7 +421,11 @@ async fn run_serve(
     config: AppConfig,
     replication_poll_secs: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let packs = Arc::new(PackRegistry::load_from_path(&config.packs_dir)?);
+    let data_packs = config.data_packs_dir();
+    let packs = Arc::new(PackRegistry::load_merged(
+        &config.packs_dir,
+        Some(&data_packs),
+    )?);
     let db_path = config.db_path.clone();
     let db = Database::open(&db_path)?;
     db.sync_projects(&packs)?;

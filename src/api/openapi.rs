@@ -162,7 +162,18 @@ pub fn openapi_document() -> Value {
     add_ops(
         &mut paths,
         "/v1/projects/{project_id}/graph/search",
-        &[("get", "Recherche bornée de symboles (?q=&repo_id=&limit=)")],
+        &[(
+            "get",
+            "Recherche bornée de symboles (?q=&repo_id=&language=&path_prefix=&limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/semantic-search",
+        &[(
+            "get",
+            "Recherche sémantique vectorielle (Qdrant + repli SQLite) (?q=&repo_id=&language=&path_prefix=&limit=)",
+        )],
     );
     add_ops(
         &mut paths,
@@ -189,7 +200,23 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/memory/index-vault",
         &[(
             "post",
-            "Indexe le vault Obsidian dans Qdrant (hors archives) avec alias atomique",
+            "Indexe un vault Obsidian ciblé (vault_id/vault_dir) ou tous les vaults déclarés (all) dans Qdrant avec alias atomique",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/vault/list",
+        &[(
+            "get",
+            "Liste les vaults Obsidian déclarés et leurs notes Markdown (?vault_id=&prefix=&limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/vault/read",
+        &[(
+            "get",
+            "Lit en toute sécurité une note Markdown d'un vault Obsidian (?vault_id=&path=)",
         )],
     );
     add_ops(
@@ -272,6 +299,63 @@ pub fn openapi_document() -> Value {
         )],
     );
 
+    // Catalogue de Ressources & Agent de Veille Technologique (Pilier 3, advisory_only: true)
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/resources",
+        &[("get", "Liste filtrable du catalogue de ressources approuvées (?category=&status=&tag=&q=&limit=)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/resources/search",
+        &[(
+            "get",
+            "Recherche dans le catalogue de ressources approuvées (?q=&category=&status=&tag=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/findings",
+        &[(
+            "get",
+            "Liste les fiches de veille technologique Tech Radar (?status=&limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/scan",
+        &[(
+            "post",
+            "Lance un scan Tech Radar (releases suivies + découverte émergente, rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-resource",
+        &[(
+            "post",
+            "Promeut une fiche de veille en ressource du catalogue (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-task",
+        &[(
+            "post",
+            "Crée une tâche triage depuis une fiche de veille (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/findings/{finding_id}/dismiss",
+        &[("post", "Ignore une fiche de veille (rôle human requis)")],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/radar/findings/{finding_id}/export-markdown",
+        &[("post", "Exporte une fiche de veille au format Markdown vers 05-Radar-Veille/ (rôle human requis)")],
+    );
+
     // Administration (D010 : mutations réservées au rôle human)
     add_ops(
         &mut paths,
@@ -279,6 +363,30 @@ pub fn openapi_document() -> Value {
         &[(
             "get",
             "Vue d'administration consolidée (moteur, SQLite WAL, Qdrant, OIDC, métriques projets)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects",
+        &[(
+            "post",
+            "Crée un nouveau pack projet persistant dans /data/packs et recharge à chaud (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/validate",
+        &[(
+            "post",
+            "Valide en direct un brouillon de pack projet sans écrire sur disque (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}",
+        &[(
+            "put",
+            "Met à jour un pack projet persistant dans /data/packs (interdit sur /config/packs:ro, rôle human requis)",
         )],
     );
     add_ops(

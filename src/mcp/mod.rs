@@ -188,24 +188,35 @@ async fn execute_tool(
             let cg = state.codegraph.clone();
             let actor_owned = actor.clone();
             if all {
-                let batch = tokio::task::spawn_blocking(move || {
-                    cg.reindex_all_enabled(&actor_owned, &project_id)
+                let project_id_cl = project_id.clone();
+                let mut batch = tokio::task::spawn_blocking(move || {
+                    cg.reindex_all_enabled(&actor_owned, &project_id_cl)
                 })
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
+                for rep in &mut batch.reports {
+                    let (sync_rep, sync_warn) = state
+                        .memory
+                        .sync_code_vectors_if_enabled(actor, &project_id, &rep.repo_id)
+                        .await;
+                    rep.vector_sync = sync_rep;
+                    rep.vector_sync_warning = sync_warn;
+                }
                 Ok(json!(batch))
             } else {
                 let repo_id = req_str(args, "repo_id")?.to_string();
                 let clone_url = opt_str(args, "clone_url").map(str::to_string);
                 let branch = opt_str(args, "branch").map(str::to_string);
                 let token_env = opt_str(args, "auth_token_env").map(str::to_string);
-                let report = tokio::task::spawn_blocking(move || {
+                let project_id_cl = project_id.clone();
+                let repo_id_cl = repo_id.clone();
+                let mut report = tokio::task::spawn_blocking(move || {
                     cg.reindex_configured_repo(
                         &actor_owned,
                         crate::codegraph::ReindexRepoCmd {
-                            project_id,
-                            repo_id,
+                            project_id: project_id_cl,
+                            repo_id: repo_id_cl,
                             clone_url,
                             branch,
                             auth_token_env: token_env,
@@ -215,18 +226,61 @@ async fn execute_tool(
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
+                let (sync_rep, sync_warn) = state
+                    .memory
+                    .sync_code_vectors_if_enabled(actor, &project_id, &repo_id)
+                    .await;
+                report.vector_sync = sync_rep;
+                report.vector_sync_warning = sync_warn;
                 Ok(json!(report))
             }
         }
         "graph_search" => {
             let project_id = req_str(args, "project_id")?;
             let query = req_str(args, "query")?;
-            let repo_id = opt_str(args, "repo_id");
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(30);
             let symbols = state
                 .codegraph
-                .search_symbols(project_id, query, repo_id, 30)
+                .search_symbols_filtered(
+                    project_id,
+                    query,
+                    crate::codegraph::SymbolSearchFilter {
+                        repo_id: opt_str(args, "repo_id"),
+                        language: opt_str(args, "language"),
+                        path_prefix: opt_str(args, "path_prefix"),
+                    },
+                    limit,
+                )
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "symbols": symbols }))
+        }
+        "graph_semantic_search" => {
+            let project_id = req_str(args, "project_id")?;
+            let query = req_str(args, "query")?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(15);
+            let res = state
+                .memory
+                .semantic_code_search(
+                    project_id,
+                    query,
+                    crate::codegraph::SymbolSearchFilter {
+                        repo_id: opt_str(args, "repo_id"),
+                        language: opt_str(args, "language"),
+                        path_prefix: opt_str(args, "path_prefix"),
+                    },
+                    limit,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(res))
         }
         "graph_symbol" => {
             let project_id = req_str(args, "project_id")?;
@@ -285,6 +339,35 @@ async fn execute_tool(
                 .map_err(|e| e.to_string())?;
             Ok(json!(res))
         }
+        "vault_list" => {
+            let project_id = req_str(args, "project_id")?;
+            let vault_id = opt_str(args, "vault_id");
+            let prefix = opt_str(args, "prefix");
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(100);
+            let res = state
+                .memory
+                .list_vault_notes(project_id, vault_id, prefix, limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(res))
+        }
+        "vault_read" => {
+            let project_id = req_str(args, "project_id")?;
+            let vault_id = opt_str(args, "vault_id");
+            let path = req_str(args, "path")?;
+            let max_bytes = args
+                .get("max_bytes")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok());
+            let note = state
+                .memory
+                .read_vault_note(project_id, vault_id, path, max_bytes)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(note))
+        }
         "advisor_review" => {
             let project_id = req_str(args, "project_id")?;
             let mode = opt_str(args, "mode").unwrap_or("review");
@@ -317,6 +400,114 @@ async fn execute_tool(
                 }
             }
             .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "resources_list" => {
+            let project_id = req_str(args, "project_id")?;
+            let pack = state
+                .packs
+                .get(project_id)
+                .ok_or_else(|| format!("projet introuvable : '{project_id}'"))?;
+            let status =
+                opt_str(args, "status").and_then(crate::pack::ResourceStatus::from_str_slug);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(50);
+            let list = pack.resources.search(&crate::pack::ResourceFilter {
+                query: None,
+                category: opt_str(args, "category"),
+                status,
+                tag: opt_str(args, "tag"),
+                limit,
+            });
+            Ok(json!({
+                "project_id": project_id,
+                "categories": pack.resources.categories,
+                "resources": list
+            }))
+        }
+        "resources_search" => {
+            let project_id = req_str(args, "project_id")?;
+            let query = req_str(args, "query")?;
+            let pack = state
+                .packs
+                .get(project_id)
+                .ok_or_else(|| format!("projet introuvable : '{project_id}'"))?;
+            let status =
+                opt_str(args, "status").and_then(crate::pack::ResourceStatus::from_str_slug);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(30);
+            let list = pack.resources.search(&crate::pack::ResourceFilter {
+                query: Some(query),
+                category: opt_str(args, "category"),
+                status,
+                tag: opt_str(args, "tag"),
+                limit,
+            });
+            Ok(json!({
+                "project_id": project_id,
+                "query": query,
+                "resources": list
+            }))
+        }
+        "radar_list" => {
+            let project_id = req_str(args, "project_id")?;
+            let status =
+                opt_str(args, "status").and_then(crate::radar::RadarFindingStatus::from_str_slug);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(30);
+            let findings = state
+                .radar
+                .list_findings(project_id, status, limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "advisory_only": true,
+                "project_id": project_id,
+                "findings": findings
+            }))
+        }
+        "radar_scan" => {
+            if !actor.role.can_modify_config() {
+                return Err(
+                    "accès refusé (D010) : le déclenchement d'un scan Tech Radar est réservé au rôle 'human'"
+                        .to_string(),
+                );
+            }
+            let project_id = req_str(args, "project_id")?;
+            let opts = crate::radar::RadarScanOptions {
+                queries: opt_str_vec(args, "queries"),
+                min_stars: args.get("min_stars").and_then(Value::as_u64).unwrap_or(10),
+                max_stars: args
+                    .get("max_stars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5_000),
+                max_findings: args
+                    .get("max_findings")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .unwrap_or(15),
+                dry_run: args
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                include_gitlab_discovery: args
+                    .get("include_gitlab_discovery")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            };
+            let report = state
+                .radar
+                .scan_project(actor, project_id, &opts)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(json!(report))
         }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
@@ -716,14 +907,33 @@ pub(crate) fn tools_catalog() -> Value {
         },
         {
             "name": "graph_search",
-            "description": "Recherche des symboles dans le graphe de code managé par Trimtab.",
+            "description": "Recherche des symboles dans le graphe de code managé par Trimtab (filtrable par repo_id, language et path_prefix).",
             "inputSchema": {
                 "type": "object",
                 "required": ["project_id", "query"],
                 "properties": {
                     "project_id": { "type": "string" },
                     "query": { "type": "string" },
-                    "repo_id": { "type": "string" }
+                    "repo_id": { "type": "string" },
+                    "language": { "type": "string" },
+                    "path_prefix": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "graph_semantic_search",
+            "description": "Recherche sémantique vectorielle (Qdrant) sur les symboles du graphe de code avec filtres repo_id/language/path_prefix et repli SQLite si embeddings off.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "query"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "query": { "type": "string" },
+                    "repo_id": { "type": "string" },
+                    "language": { "type": "string" },
+                    "path_prefix": { "type": "string" },
+                    "limit": { "type": "integer" }
                 }
             }
         },
@@ -791,6 +1001,34 @@ pub(crate) fn tools_catalog() -> Value {
             }
         },
         {
+            "name": "vault_list",
+            "description": "Liste les vaults Obsidian déclarés d'un projet et l'arborescence de leurs notes Markdown (filtrable par vault_id et prefix).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "vault_id": { "type": "string" },
+                    "prefix": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "vault_read",
+            "description": "Lit en toute sécurité une note Markdown d'un vault Obsidian déclaré (anti-path-traversal).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "path"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "vault_id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "max_bytes": { "type": "integer" }
+                }
+            }
+        },
+        {
             "name": "advisor_review",
             "description": "Sollicite le conseiller cognitif en lecture seule (advisory_only: true, aucun droit de bypass).",
             "inputSchema": {
@@ -800,6 +1038,65 @@ pub(crate) fn tools_catalog() -> Value {
                     "project_id": { "type": "string" },
                     "task_id": { "type": "string" },
                     "mode": { "type": "string", "enum": ["review", "resume_brief", "contradictions", "triage_inbox", "jit_tests"] }
+                }
+            }
+        },
+        {
+            "name": "resources_list",
+            "description": "Liste le catalogue de ressources techniques approuvées ou suivies d'un projet (resources.yaml).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "category": { "type": "string" },
+                    "status": { "type": "string", "enum": ["radar", "evaluation", "adopte", "archive"] },
+                    "tag": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "resources_search",
+            "description": "Recherche dans le catalogue de ressources approuvées d'un projet (état de l'art, tags, pourquoi).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "query"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "query": { "type": "string" },
+                    "category": { "type": "string" },
+                    "status": { "type": "string", "enum": ["radar", "evaluation", "adopte", "archive"] },
+                    "tag": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "radar_list",
+            "description": "Liste les fiches de veille technologique Tech Radar (advisory_only: true).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["new", "promoted_resource", "promoted_task", "dismissed"] },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "radar_scan",
+            "description": "Déclenche un scan Tech Radar (releases suivies + découverte émergente, advisory_only: true, rôle human requis).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "queries": { "type": "array", "items": { "type": "string" } },
+                    "min_stars": { "type": "integer" },
+                    "max_stars": { "type": "integer" },
+                    "dry_run": { "type": "boolean" }
                 }
             }
         }

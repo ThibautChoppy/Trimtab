@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::pack::{LoadedPack, PackRegistry};
 
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
+const MIGRATION_0002: &str = include_str!("../../migrations/0002_radar.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -198,6 +199,7 @@ impl Database {
             "index_cursors",
             "repo_sync_state",
             "replication_jobs",
+            "radar_findings",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -479,7 +481,10 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         );",
     )?;
 
-    let migrations: &[(&str, &str)] = &[("0001_init", MIGRATION_0001)];
+    let migrations: &[(&str, &str)] = &[
+        ("0001_init", MIGRATION_0001),
+        ("0002_radar", MIGRATION_0002),
+    ];
     for (version, sql) in migrations {
         let exists: i64 = conn.query_row(
             "SELECT COUNT(1) FROM schema_migrations WHERE version = ?1",
@@ -527,6 +532,7 @@ mod tests {
             "code_symbols",
             "inbox_items",
             "index_cursors",
+            "radar_findings",
             "replication_jobs",
             "repo_sync_state",
             "task_evidences",
@@ -576,7 +582,7 @@ mod tests {
         let db2 = Database::open(&db_path).expect("reopen db");
         assert_eq!(
             db2.applied_migrations().expect("migrations"),
-            vec!["0001_init".to_string()]
+            vec!["0001_init".to_string(), "0002_radar".to_string()]
         );
     }
 }

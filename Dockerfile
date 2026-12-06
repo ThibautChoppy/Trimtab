@@ -15,6 +15,7 @@ ARG CARGO_FEATURES
 COPY Cargo.toml Cargo.lock* ./
 COPY migrations ./migrations
 COPY packs ./packs
+COPY templates ./templates
 COPY src ./src
 COPY tests ./tests
 RUN if [ -n "${CARGO_FEATURES}" ]; then \
@@ -33,7 +34,7 @@ WORKDIR /app
 COPY --from=builder /app/target/release/trimtab /usr/local/bin/trimtab
 COPY packs /config/packs
 
-RUN mkdir -p /data /models /vault /run/secrets /tmp/trimtab-work \
+RUN mkdir -p /data /data/packs /models /vault /run/secrets /tmp/trimtab-work \
     && chown -R trimtab:trimtab /data /models /config /vault /tmp/trimtab-work
 
 USER trimtab
@@ -42,6 +43,7 @@ EXPOSE 7420
 ENV TRIMTAB_BIND="0.0.0.0:7420" \
     TRIMTAB_DB_PATH="/data/trimtab.db" \
     TRIMTAB_PACKS_DIR="/config/packs" \
+    TRIMTAB_DATA_PACKS_DIR="/data/packs" \
     TRIMTAB_WORK_DIR="/tmp/trimtab-work" \
     TRIMTAB_QDRANT_URL="http://qdrant:6333" \
     TRIMTAB_LLM_MODE="off" \

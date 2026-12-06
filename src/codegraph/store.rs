@@ -45,6 +45,14 @@ pub struct ReindexRequest {
     pub auth_token_env: Option<String>,
 }
 
+/// Filtres facultatifs pour la recherche de symboles (AST SQLite et sémantique Qdrant).
+#[derive(Debug, Clone, Default)]
+pub struct SymbolSearchFilter<'a> {
+    pub repo_id: Option<&'a str>,
+    pub language: Option<&'a str>,
+    pub path_prefix: Option<&'a str>,
+}
+
 /// Commande ergonomique de ré-indexation résolvant automatiquement `repos.yaml` si `clone_url` est omis.
 #[derive(Debug, Clone)]
 pub struct ReindexRepoCmd {
@@ -239,6 +247,8 @@ impl CodeGraphEngine {
             files_removed: 0,
             symbols_indexed: 0,
             edges_indexed: 0,
+            vector_sync: None,
+            vector_sync_warning: None,
         };
 
         self.db.with_conn(|conn| {
@@ -348,61 +358,70 @@ impl CodeGraphEngine {
         repo_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CodeSymbol>, CodeGraphError> {
+        self.search_symbols_filtered(
+            project_id,
+            query,
+            SymbolSearchFilter {
+                repo_id,
+                language: None,
+                path_prefix: None,
+            },
+            limit,
+        )
+    }
+
+    /// Recherche exacte/sous-chaîne bornée avec filtres `repo_id`, `language` et `path_prefix`.
+    pub fn search_symbols_filtered(
+        &self,
+        project_id: &str,
+        query: &str,
+        filter: SymbolSearchFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<CodeSymbol>, CodeGraphError> {
         let _ = self.require_project(project_id)?;
-        let pattern = format!("%{}%", query.trim());
+        let trimmed_q = query.trim();
+        let pattern = format!("%{trimmed_q}%");
         let max_rows = clamp_limit(limit);
+        let repo_opt = filter.repo_id.map(str::trim).filter(|s| !s.is_empty());
+        let lang_opt = filter
+            .language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let path_like = filter
+            .path_prefix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| format!("{}%", p.replace('\\', "/").trim_start_matches('/')));
 
         self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
+                            s.name, s.qualified_name, s.signature, s.visibility,
+                            s.start_line, s.end_line, s.doc_comment
+                     FROM code_symbols s
+                     JOIN code_files f ON f.id = s.file_id
+                     WHERE s.project_id = ?1
+                       AND (?2 IS NULL OR s.repo_id = ?2)
+                       AND (?3 IS NULL OR LOWER(f.language) = ?3)
+                       AND (?4 IS NULL OR f.path LIKE ?4)
+                       AND (s.name LIKE ?5 OR s.qualified_name LIKE ?5 OR f.path LIKE ?5)
+                     ORDER BY (s.name = ?6) DESC, s.qualified_name ASC
+                     LIMIT ?7",
+                )
+                .map_err(StorageError::from)?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        project_id, repo_opt, lang_opt, path_like, pattern, trimmed_q, max_rows
+                    ],
+                    map_symbol_row,
+                )
+                .map_err(StorageError::from)?;
             let mut out = Vec::new();
-            match repo_id {
-                Some(repo) => {
-                    let mut stmt = conn
-                        .prepare_cached(
-                            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
-                                    s.name, s.qualified_name, s.signature, s.visibility,
-                                    s.start_line, s.end_line, s.doc_comment
-                             FROM code_symbols s
-                             JOIN code_files f ON f.id = s.file_id
-                             WHERE s.project_id = ?1 AND s.repo_id = ?2
-                               AND (s.name LIKE ?3 OR s.qualified_name LIKE ?3 OR f.path LIKE ?3)
-                             ORDER BY (s.name = ?4) DESC, s.qualified_name ASC
-                             LIMIT ?5",
-                        )
-                        .map_err(StorageError::from)?;
-                    let rows = stmt
-                        .query_map(
-                            params![project_id, repo, pattern, query.trim(), max_rows],
-                            map_symbol_row,
-                        )
-                        .map_err(StorageError::from)?;
-                    for row in rows {
-                        out.push(row.map_err(StorageError::from)?);
-                    }
-                }
-                None => {
-                    let mut stmt = conn
-                        .prepare_cached(
-                            "SELECT s.id, s.project_id, s.repo_id, f.path, f.language, s.kind,
-                                    s.name, s.qualified_name, s.signature, s.visibility,
-                                    s.start_line, s.end_line, s.doc_comment
-                             FROM code_symbols s
-                             JOIN code_files f ON f.id = s.file_id
-                             WHERE s.project_id = ?1
-                               AND (s.name LIKE ?2 OR s.qualified_name LIKE ?2 OR f.path LIKE ?2)
-                             ORDER BY (s.name = ?3) DESC, s.qualified_name ASC
-                             LIMIT ?4",
-                        )
-                        .map_err(StorageError::from)?;
-                    let rows = stmt
-                        .query_map(
-                            params![project_id, pattern, query.trim(), max_rows],
-                            map_symbol_row,
-                        )
-                        .map_err(StorageError::from)?;
-                    for row in rows {
-                        out.push(row.map_err(StorageError::from)?);
-                    }
-                }
+            for row in rows {
+                out.push(row.map_err(StorageError::from)?);
             }
             Ok(out)
         })

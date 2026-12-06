@@ -1,0 +1,17 @@
+version: 1
+id: {{PROJECT_ID}}-v1
+project_id: {{PROJECT_ID}}
+name: "{{PROJECT_NAME}}"
+description: "Pack déclaratif Trimtab du projet {{PROJECT_NAME}} (Step 0 néophyte + pont Obsidian)."
+# Multi-vaults Obsidian confinés sous TRIMTAB_VAULT_ROOT (défaut /vault dans Docker).
+vaults:
+  - id: principal
+    name: "Vault {{PROJECT_NAME}}"
+    path: "/vault"
+    role: docs
+files:
+  protocols: protocols.yaml
+  rules: rules.yaml
+  inference: inference.yaml
+  repos: repos.yaml
+  resources: resources.yaml

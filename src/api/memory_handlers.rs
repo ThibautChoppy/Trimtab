@@ -12,9 +12,10 @@ use crate::codegraph::MemoryError;
 
 pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
     let (status, code) = match &err {
-        MemoryError::ProjectNotFound(_) | MemoryError::MissingVaultDir(_) => {
-            (StatusCode::NOT_FOUND, "not_found")
-        }
+        MemoryError::ProjectNotFound(_)
+        | MemoryError::MissingVaultDir(_)
+        | MemoryError::VaultNotFound { .. }
+        | MemoryError::NoteNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         MemoryError::VaultDirNotConfigured(_) | MemoryError::InvalidVaultPath(_) => {
             (StatusCode::BAD_REQUEST, "invalid_vault_dir")
         }
@@ -35,6 +36,33 @@ pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
 pub struct IndexVaultBody {
     #[serde(default)]
     pub vault_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct VaultListQuery {
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default = "default_vault_list_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VaultReadQuery {
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    pub path: String,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+const fn default_vault_list_limit() -> usize {
+    100
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,13 +88,52 @@ pub async fn index_vault(
     body: Option<Json<IndexVaultBody>>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
-    let requested = body.and_then(|Json(b)| b.vault_dir);
+    let opts = body.map(|Json(b)| b).unwrap_or_default();
     let report = state
         .memory
-        .index_vault_resolved(&actor, &project_id, requested.as_deref())
+        .index_vault_target(
+            &actor,
+            &project_id,
+            opts.vault_id.as_deref(),
+            opts.vault_dir.as_deref(),
+            opts.all,
+        )
         .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(report)))
+}
+
+pub async fn vault_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<VaultListQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let res = state
+        .memory
+        .list_vault_notes(
+            &project_id,
+            q.vault_id.as_deref(),
+            q.prefix.as_deref(),
+            q.limit,
+        )
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(res)))
+}
+
+pub async fn vault_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<VaultReadQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let note = state
+        .memory
+        .read_vault_note(&project_id, q.vault_id.as_deref(), &q.path, q.max_bytes)
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(note)))
 }
 
 pub async fn sync_code_vectors(

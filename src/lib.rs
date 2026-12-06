@@ -8,6 +8,7 @@ pub mod forge;
 pub mod inference;
 pub mod mcp;
 pub mod pack;
+pub mod radar;
 pub mod security;
 pub mod storage;
 pub mod ui;

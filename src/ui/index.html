@@ -194,8 +194,15 @@ body.oidc-locked .view{display:none!important}
     <button class="nav-item" data-view="advisor">
       <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 1 7 7c0 2.8-1.5 5-3.5 6.2L15 19H9l-.5-3.8C6.5 14 5 11.8 5 9a7 7 0 0 1 7-7z"/><path d="M9 22h6"/></svg>Conseiller &amp; JiT Tests</span>
     </button>
+    <button class="nav-item" data-view="radar">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6-6"/></svg>Ressources &amp; Radar</span>
+      <span class="nav-pill" id="navRadarCount">0</span>
+    </button>
 
     <div class="nav-section">Gouvernance</div>
+    <button class="nav-item" data-view="projects">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Projets &amp; Step 0</span>
+    </button>
     <button class="nav-item" data-view="audit">
       <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>Journal d'Audit</span>
     </button>
@@ -217,6 +224,7 @@ body.oidc-locked .view{display:none!important}
     </div>
     <div class="topbar-right">
       <select id="projectSelect" title="Projet actif (multi-projets D011)"></select>
+      <button class="sm primary" id="btnTopNewProject" title="Créer ou éditer un projet guidé (Step 0)">+ Projet</button>
       <select id="roleSelect" title="Rôle local (D010 : human vs agent)">
         <option value="human">Rôle : human</option>
         <option value="agent">Rôle : agent</option>
@@ -365,8 +373,26 @@ body.oidc-locked .view{display:none!important}
             <span class="badge accent" id="graphStatsBadge">0 symboles</span>
           </div>
           <div class="row">
-            <input id="graphQueryInput" placeholder="Rechercher un symbole (ex. OidcVerifier, extract_actor)…" style="flex:1">
-            <button class="primary" id="btnGraphSearch">Rechercher</button>
+            <input id="graphQueryInput" placeholder="Rechercher un symbole ou un concept (ex. OidcVerifier, authentification)…" style="flex:1">
+            <button class="primary" id="btnGraphSearch">Rechercher AST</button>
+            <button class="ok" id="btnGraphSemanticSearch" title="Recherche sémantique Qdrant avec repli SQLite">✦ Sémantique</button>
+          </div>
+          <div class="row">
+            <input id="graphFilterRepo" placeholder="repo_id (optionnel)" style="width:140px">
+            <select id="graphFilterLang" title="Langage AST">
+              <option value="">Tous langages</option>
+              <option value="rust">rust</option>
+              <option value="typescript">typescript</option>
+              <option value="javascript">javascript</option>
+              <option value="python">python</option>
+              <option value="go">go</option>
+              <option value="c">c</option>
+              <option value="cpp">cpp</option>
+              <option value="java">java</option>
+              <option value="c_sharp">c_sharp</option>
+            </select>
+            <input id="graphFilterPrefix" placeholder="path_prefix (ex. src/api/)" style="flex:1;min-width:130px">
+            <span class="badge" id="graphSearchSourceBadge">AST SQLite</span>
           </div>
           <div id="graphResultsList" style="max-height:300px;overflow-y:auto" class="empty">Saisissez un nom de symbole ou cliquez sur Rechercher.</div>
         </div>
@@ -396,6 +422,20 @@ body.oidc-locked .view{display:none!important}
             <button class="primary" id="btnMemSearch">Interroger</button>
           </div>
           <div id="memSearchResult" class="empty">Fonctionne avec Qdrant ou en repli gracieux SQLite si les embeddings sont en mode off.</div>
+          <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
+            <div class="between" style="margin-bottom:6px">
+              <strong style="font-size:12.5px">Explorateur Vaults Obsidian (`vault_list` / `vault_read`)</strong>
+              <div class="row">
+                <button class="sm" id="btnVaultRefresh">Lister les notes</button>
+                <button class="sm ok" id="btnVaultIndexAll" title="Indexer tous les vaults dans Qdrant">Indexer vaults</button>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:6px">
+              <select id="vaultFilterSelect" style="width:155px"><option value="">Tous les vaults</option></select>
+              <input id="vaultPrefixInput" placeholder="préfixe (ex. 01-Plan)" style="flex:1">
+            </div>
+            <div id="vaultNotesList" style="max-height:170px;overflow-y:auto" class="empty">Cliquez sur « Lister les notes » pour parcourir les vaults du projet.</div>
+          </div>
         </div>
         <div class="panel">
           <div class="panel-head">
@@ -478,6 +518,237 @@ body.oidc-locked .view{display:none!important}
       </div>
     </section>
 
+    <!-- 6b. RESSOURCES & TECH RADAR (LOT 4) -->
+    <section class="view" id="view-radar">
+      <div class="banner-info" style="margin-bottom:14px">
+        <span><strong>Catalogue de Ressources &amp; Agent de Veille Technologique</strong> (Pilier 3, <span class="mono">advisory_only: true</span>) — Consultez les briques approuvées et triez les découvertes de veille (rôle <strong>human</strong> requis pour scanner ou promouvoir sous OIDC).</span>
+        <div class="row">
+          <input id="radarCustomQueries" placeholder="Requêtes veille optionnelles (séparées par ,)" style="width:240px">
+          <input id="radarMaxStars" type="number" value="5000" min="10" max="500000" style="width:95px" title="Plafond d'étoiles anti-mégaprojets">
+          <button class="primary sm" id="btnRadarScan">⚡ Lancer un scan Veille</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Catalogue de Ressources (`resources.yaml`) <span class="badge accent" id="resCountBadge">0</span></h2>
+            <div class="row">
+              <select id="resStatusFilter">
+                <option value="">Tous statuts</option>
+                <option value="adopte">adopte</option>
+                <option value="evaluation">evaluation</option>
+                <option value="radar">radar</option>
+                <option value="archive">archive</option>
+              </select>
+              <select id="resCatFilter"><option value="">Toutes catégories</option></select>
+            </div>
+          </div>
+          <div class="row">
+            <input id="resSearchInput" placeholder="Rechercher une bibliothèque, un tag, un usage…" style="flex:1">
+            <button class="sm primary" id="btnResSearch">Filtrer</button>
+          </div>
+          <div id="resourcesListBox" style="max-height:520px;overflow-y:auto" class="empty">Chargement…</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Fiches de Veille Tech Radar <span class="badge warn" id="radarFindingsBadge">0</span></h2>
+            <div class="row">
+              <select id="radarStatusFilter">
+                <option value="">Tous statuts</option>
+                <option value="new" selected>À trier (new)</option>
+                <option value="promoted_resource">Promues ressource</option>
+                <option value="promoted_task">Promues tâche</option>
+                <option value="dismissed">Ignorées</option>
+              </select>
+              <button class="sm" id="btnRadarReload">↻</button>
+            </div>
+          </div>
+          <div id="radarScanSummary" class="meta">Aucun scan lancé dans cette session.</div>
+          <div id="radarFindingsList" style="max-height:500px;overflow-y:auto" class="empty">Aucune fiche de veille.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6c. PROJETS & STEP 0 NEOPHYTE (LOT 3) -->
+    <section class="view" id="view-projects">
+      <div class="banner-info" style="margin-bottom:14px">
+        <span><strong>Step 0 Néophyte — Gestion de Projets sans YAML manuel</strong> : les projets créés ici sont stockés de façon persistante dans <span class="mono">/data/packs</span> (fusionnés sans écrasement silencieux avec <span class="mono">/config/packs:ro</span>, rôle <strong>human</strong> requis sous OIDC).</span>
+        <div class="row">
+          <button class="primary sm" id="btnWizNew">+ Nouveau projet</button>
+          <button class="sm" id="btnWizBootstrapPanel">📋 Kit AGENTS.md / CLAUDE.md &amp; MCP</button>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:14px;grid-template-columns:minmax(280px,360px) 1fr">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Projets enregistrés</h2>
+            <span class="badge" id="projListCount">0</span>
+          </div>
+          <div id="projMergeConflicts"></div>
+          <div id="projectsManageList" class="empty">Chargement…</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title" id="wizHeaderTitle">Nouveau projet (Step 0)</h2>
+            <span class="badge accent" id="wizModeBadge">création → /data/packs</span>
+          </div>
+          <div class="tabs" id="wizTabs">
+            <button class="tab active" data-wstep="1">1. Gouvernance</button>
+            <button class="tab" data-wstep="2">2. Sécurité &amp; Règles</button>
+            <button class="tab" data-wstep="3">3. Dépôts Git</button>
+            <button class="tab" data-wstep="4">4. Vaults Obsidian</button>
+            <button class="tab" data-wstep="5">5. Ressources</button>
+            <button class="tab" data-wstep="6">6. Inférence IA</button>
+          </div>
+
+          <div id="wizStep-1" class="wiz-pane" style="display:flex;flex-direction:column;gap:10px">
+            <div class="grid-2" style="gap:8px">
+              <div class="field"><label>Identifiant du projet (project_id)</label><input id="wizProjectId" placeholder="ex. mon-produit (lettres, chiffres, -, _)"></div>
+              <div class="field"><label>Nom lisible</label><input id="wizProjectName" placeholder="ex. Mon Produit"></div>
+            </div>
+            <div class="field"><label>Description</label><textarea id="wizProjectDesc" placeholder="But du projet et périmètre…"></textarea></div>
+            <div class="field">
+              <label>Step 0.1 — Modèle de Gouvernance / Protocole à portes</label>
+              <select id="wizProtoPreset">
+                <option value="standard">Standard équilibré (plan validé, tests + lint, CI verte, validation humaine sur critique)</option>
+                <option value="strict">Haute sûreté / Strict (validation humaine plan + clôture dès le profil standard)</option>
+                <option value="agile">Agile léger (tests unitaires + lint, validation humaine uniquement sur critique)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="wizStep-2" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
+            <div class="meta">Step 0.2 — Activez ou personnalisez les règles de sécurité et de qualité injectées <em>Just-In-Time</em> aux agents :</div>
+            <div id="wizRulesList" style="display:flex;flex-direction:column;gap:8px"></div>
+            <div class="row">
+              <input id="wizNewRuleId" placeholder="ID (ex. R-ARCH-01)" style="width:130px">
+              <input id="wizNewRuleTitle" placeholder="Titre court" style="width:180px">
+              <select id="wizNewRuleLevel"><option value="must">must</option><option value="should">should</option><option value="info">info</option></select>
+              <input id="wizNewRuleInstr" placeholder="Instruction claire pour l'agent…" style="flex:1;min-width:180px">
+              <button class="sm ok" id="btnWizAddRule">+ Ajouter règle</button>
+            </div>
+          </div>
+
+          <div id="wizStep-3" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
+            <div class="meta">Déclarez vos dépôts Git (accès 100 % éphémère D012, secrets uniquement via nom de variable d'env / <span class="mono">*_FILE</span>) :</div>
+            <div id="wizReposList" style="display:flex;flex-direction:column;gap:8px"></div>
+            <div class="grid-2" style="gap:8px">
+              <input id="wizRepoId" placeholder="repo_id (ex. backend)">
+              <select id="wizRepoProvider">
+                <option value="github">github</option><option value="forgejo">forgejo</option><option value="gitlab">gitlab</option>
+                <option value="gitea">gitea</option><option value="codeberg">codeberg</option><option value="bitbucket">bitbucket</option>
+                <option value="azure_devops">azure_devops</option><option value="gogs">gogs</option><option value="generic_git">generic_git</option>
+              </select>
+              <input id="wizRepoSlug" placeholder="org/depot (ex. mon-org/backend)">
+              <input id="wizRepoUrl" placeholder="https://github.com/mon-org/backend.git">
+              <input id="wizRepoTokenEnv" placeholder="token_env optionnel (ex. GITHUB_TOKEN)">
+              <input id="wizRepoBranch" placeholder="branche codegraph (ex. main)">
+            </div>
+            <div class="row">
+              <label class="row" style="font-size:12.5px"><input type="checkbox" id="wizRepoCg" checked> Indexer le graphe AST (codegraph)</label>
+              <button class="sm ok" id="btnWizAddRepo">+ Ajouter dépôt</button>
+            </div>
+          </div>
+
+          <div id="wizStep-4" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
+            <div class="meta">Connectez un ou plusieurs vaults Obsidian (confinés sous <span class="mono">TRIMTAB_VAULT_ROOT</span>, défaut <span class="mono">/vault</span>) :</div>
+            <div id="wizVaultsList" style="display:flex;flex-direction:column;gap:8px"></div>
+            <div class="row">
+              <input id="wizVaultId" placeholder="id (ex. principal)" style="width:130px">
+              <input id="wizVaultName" placeholder="Nom (ex. Vault Projet)" style="width:170px">
+              <input id="wizVaultPath" placeholder="Chemin (/vault ou /vault/projet)" style="flex:1;min-width:160px">
+              <input id="wizVaultRole" value="docs" placeholder="rôle (docs/adr/veille)" style="width:120px">
+              <button class="sm ok" id="btnWizAddVault">+ Ajouter vault</button>
+            </div>
+          </div>
+
+          <div id="wizStep-5" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
+            <div class="meta">Alimentez le Catalogue de Ressources approuvées (<span class="mono">resources.yaml</span>) et les requêtes de veille :</div>
+            <div id="wizResourcesList" style="display:flex;flex-direction:column;gap:8px"></div>
+            <div class="grid-2" style="gap:8px">
+              <input id="wizResId" placeholder="id (ex. qdrant)">
+              <input id="wizResName" placeholder="Nom (ex. Qdrant)">
+              <input id="wizResUrl" placeholder="https://github.com/qdrant/qdrant">
+              <input id="wizResCategory" placeholder="catégorie (ex. vector-db)">
+              <select id="wizResStatus"><option value="adopte">adopte</option><option value="evaluation">evaluation</option><option value="radar">radar</option><option value="archive">archive</option></select>
+              <input id="wizResTags" placeholder="tags séparés par , (rust, docker)">
+              <input id="wizResWhy" placeholder="Pourquoi cette ressource ?">
+              <input id="wizResWatch" placeholder="watch_queries séparées par ,">
+            </div>
+            <div><button class="sm ok" id="btnWizAddRes">+ Ajouter ressource</button></div>
+          </div>
+
+          <div id="wizStep-6" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
+            <div class="meta">Configurez vos modèles locaux (LM Studio, Ollama) ou API cloud (zéro clé en dur : indiquez uniquement <span class="mono">api_key_env</span>) :</div>
+            <div class="item-card">
+              <strong>Embeddings Code (et Docs)</strong>
+              <div class="grid-2" style="gap:8px">
+                <select id="wizEmbPreset">
+                  <option value="off">off (100 % déterministe sans LLM)</option>
+                  <option value="lmstudio">LM Studio (local http://host.docker.internal:1234/v1)</option>
+                  <option value="ollama">Ollama (local http://host.docker.internal:11434)</option>
+                  <option value="openai">OpenAI API</option>
+                  <option value="huggingface">HuggingFace / TEI</option>
+                </select>
+                <input id="wizEmbModel" placeholder="Modèle (ex. nomic-embed-code)">
+                <input id="wizEmbUrl" placeholder="base_url optionnel (surcharge preset)">
+                <input id="wizEmbKeyEnv" placeholder="api_key_env optionnel (ex. OPENAI_API_KEY)">
+              </div>
+              <label class="row" style="font-size:12px"><input type="checkbox" id="wizDocsInherit" checked> Réutiliser ce modèle pour les embeddings du vault (docs_embeddings)</label>
+            </div>
+            <div class="item-card">
+              <strong>Conseiller Cognitif &amp; Synthèse Tech Radar (advisory_only)</strong>
+              <div class="grid-2" style="gap:8px">
+                <select id="wizAdvPreset">
+                  <option value="off">off (mode structuré déterministe)</option>
+                  <option value="lmstudio">LM Studio (local)</option>
+                  <option value="ollama">Ollama (local)</option>
+                  <option value="openai">OpenAI API</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openrouter">OpenRouter</option>
+                </select>
+                <input id="wizAdvModel" placeholder="Modèle (ex. qwen2.5-coder:14b)">
+                <input id="wizAdvUrl" placeholder="base_url optionnel">
+                <input id="wizAdvKeyEnv" placeholder="api_key_env optionnel">
+              </div>
+            </div>
+          </div>
+
+          <div class="between" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
+            <div class="row">
+              <button class="sm" id="btnWizPrev">← Précédent</button>
+              <button class="sm" id="btnWizNext">Suivant →</button>
+            </div>
+            <div class="row">
+              <button class="sm" id="btnWizValidate">✓ Valider (live)</button>
+              <button class="primary" id="btnWizSave">💾 Enregistrer &amp; recharger à chaud</button>
+            </div>
+          </div>
+          <div id="wizValidationBox"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="wizQuickBootstrap">
+        <div class="panel-head">
+          <h2 class="panel-title">Branchement 1 clic des agents IA — Projet <span class="badge accent" id="wizBootProj">—</span></h2>
+          <div class="row">
+            <button class="sm primary" id="btnWizCopyAgents">📋 Copier AGENTS.md</button>
+            <button class="sm primary" id="btnWizCopyClaude">📋 Copier CLAUDE.md</button>
+            <button class="sm ok" id="btnWizCopyMcp">📋 Copier snippet MCP</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <pre id="wizBootAgentsPre">Chargement…</pre>
+          <pre id="wizBootMcpPre">Chargement…</pre>
+        </div>
+      </div>
+    </section>
+
     <!-- 7. AUDIT -->
     <section class="view" id="view-audit">
       <div class="panel">
@@ -532,6 +803,8 @@ body.oidc-locked .view{display:none!important}
           <div class="tabs" id="adminPackTabs">
             <button class="tab active" data-ptab="protocol">Protocole &amp; Portes</button>
             <button class="tab" data-ptab="rules">Règles atomiques</button>
+            <button class="tab" data-ptab="vaults">Vaults</button>
+            <button class="tab" data-ptab="resources">Ressources</button>
             <button class="tab" data-ptab="inference">Inférence (D006)</button>
             <button class="tab" data-ptab="repos">Dépôts (D008)</button>
             <button class="tab" data-ptab="tables">Tables SQLite</button>
@@ -543,8 +816,11 @@ body.oidc-locked .view{display:none!important}
       <div class="grid-2">
         <div class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">Kit Bootstrap `AGENTS.md` généré</h2>
-            <button class="sm" id="btnCopyAgentsMd">Copier AGENTS.md</button>
+            <h2 class="panel-title">Kit Bootstrap `AGENTS.md` / `CLAUDE.md` généré</h2>
+            <div class="row">
+              <button class="sm" id="btnCopyAgentsMd">Copier AGENTS.md</button>
+              <button class="sm" id="btnCopyClaudeMd">Copier CLAUDE.md</button>
+            </div>
           </div>
           <pre id="adminAgentsMd">Chargement…</pre>
         </div>
@@ -593,6 +869,14 @@ const state = {
   selectedTaskJit: null,
   graphSymbols: [],
   selectedSymbol: null,
+  resourcesData: { categories: [], resources: [] },
+  radarFindings: [],
+  wizStep: 1,
+  wizEditMode: false,
+  wizRules: [],
+  wizRepos: [],
+  wizVaults: [],
+  wizResources: [],
   oidcEnabled: false,
   authConfig: null,
   oidcToken: "",
@@ -606,6 +890,8 @@ const VIEW_TITLES = {
   graph: "Graphe de code AST & Mémoire Qdrant",
   repos: "Dépôts & Réplication événementielle",
   advisor: "Conseiller Cognitif & JiT Catching Tests",
+  radar: "Catalogue de Ressources & Veille Tech Radar",
+  projects: "Projets & Parcours Guidé Step 0",
   audit: "Journal d'Audit immuable",
   admin: "Administration du moteur Trimtab"
 };
@@ -1000,6 +1286,11 @@ function setView(viewName) {
   $("sidebar").classList.remove("open");
   if (viewName === "admin") loadAdminData().catch(e => toast(e.message, "err"));
   if (viewName === "graph" && !state.graphSymbols.length) runGraphSearch("").catch(() => {});
+  if (viewName === "radar") loadRadarAndResources().catch(e => toast(e.message, "err"));
+  if (viewName === "projects") {
+    renderProjectsManager();
+    loadQuickBootstrap(state.project).catch(() => {});
+  }
 }
 
 async function init() {
@@ -1117,9 +1408,13 @@ function renderAll() {
   renderKanban();
   renderWaitsAndInbox(openInbox);
   renderRepos();
-  renderAdvisorSelector();
-  renderAudit();
-  renderAdmin();
+    renderAdvisorSelector();
+    renderAudit();
+    renderAdmin();
+    renderProjectsManager();
+    populateVaultSelector();
+    if (state.view === "radar") loadRadarAndResources().catch(() => {});
+    if (state.view === "projects") loadQuickBootstrap(state.project).catch(() => {});
 }
 
 function renderDashboard(m, activeTasks, openInbox) {
@@ -1454,17 +1749,78 @@ function renderWaitsAndInbox(openInbox) {
     : '<div class="empty">Inbox vide.</div>';
 }
 
-async function runGraphSearch(query) {
+async function runGraphSearch(query, semantic = false) {
   const p = encodeURIComponent(state.project);
-  const res = await api(`/v1/projects/${p}/graph/search?q=${encodeURIComponent(query)}&limit=40`);
-  state.graphSymbols = res.symbols || [];
+  const params = new URLSearchParams({ q: query || "", limit: "40" });
+  const repo = $("graphFilterRepo")?.value.trim();
+  const lang = $("graphFilterLang")?.value.trim();
+  const pfx = $("graphFilterPrefix")?.value.trim();
+  if (repo) params.set("repo_id", repo);
+  if (lang) params.set("language", lang);
+  if (pfx) params.set("path_prefix", pfx);
+
+  if (semantic) {
+    const res = await api(`/v1/projects/${p}/graph/semantic-search?${params.toString()}`);
+    const hits = res.hits || [];
+    state.graphSymbols = hits.map(h => Object.assign({}, h.symbol, { _score: h.score }));
+    if ($("graphSearchSourceBadge")) {
+      $("graphSearchSourceBadge").textContent = res.source === "qdrant_semantic" ? "Qdrant Sémantique" : "Repli SQLite";
+      $("graphSearchSourceBadge").className = res.source === "qdrant_semantic" ? "badge ok" : "badge warn";
+    }
+  } else {
+    const res = await api(`/v1/projects/${p}/graph/search?${params.toString()}`);
+    state.graphSymbols = res.symbols || [];
+    if ($("graphSearchSourceBadge")) {
+      $("graphSearchSourceBadge").textContent = "AST SQLite";
+      $("graphSearchSourceBadge").className = "badge";
+    }
+  }
   $("graphResultsList").innerHTML = state.graphSymbols.length
     ? state.graphSymbols.map((s, idx) => `
       <div class="item-card ${state.selectedSymbol?.id === s.id ? "selected" : ""}" data-sym-idx="${idx}" style="cursor:pointer;margin-bottom:6px">
-        <div class="between"><strong class="mono">${esc(s.name)}</strong><div class="row"><span class="badge accent">${esc(s.kind)}</span><span class="badge">${esc(s.language)}</span></div></div>
-        <div class="meta mono">${esc(s.file_path)}:${s.start_line}-${s.end_line}</div>
+        <div class="between"><strong class="mono">${esc(s.name)}</strong><div class="row">${typeof s._score === "number" ? `<span class="badge ok">${s._score.toFixed(2)}</span>` : ""}<span class="badge accent">${esc(s.kind)}</span><span class="badge">${esc(s.language)}</span></div></div>
+        <div class="meta mono">${esc(s.repo_id)} • ${esc(s.file_path)}:${s.start_line}-${s.end_line}</div>
       </div>`).join("")
-    : '<div class="empty">Aucun symbole trouvé. Pensez à lancer une indexation Git éphémère ci-dessous.</div>';
+    : '<div class="empty">Aucun symbole trouvé. Vérifiez les filtres ou lancez une indexation Git ci-dessous.</div>';
+}
+
+function populateVaultSelector() {
+  const sel = $("vaultFilterSelect");
+  if (!sel) return;
+  const vaults = state.packDetail?.vaults || [];
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">Tous les vaults</option>' +
+    vaults.map(v => `<option value="${esc(v.id)}">${esc(v.name || v.id)} (${esc(v.role)})</option>`).join("");
+  if (prev && vaults.some(v => v.id === prev)) sel.value = prev;
+}
+
+async function loadVaultNotes() {
+  const p = encodeURIComponent(state.project);
+  const params = new URLSearchParams({ limit: "80" });
+  const vid = $("vaultFilterSelect")?.value.trim();
+  const pfx = $("vaultPrefixInput")?.value.trim();
+  if (vid) params.set("vault_id", vid);
+  if (pfx) params.set("prefix", pfx);
+  const res = await api(`/v1/projects/${p}/vault/list?${params.toString()}`);
+  const notes = res.notes || [];
+  $("vaultNotesList").innerHTML = notes.length
+    ? notes.map(n => `
+      <div class="item-card" style="margin-bottom:5px;cursor:pointer" data-read-vault="${esc(n.vault_id)}" data-read-path="${esc(n.path)}">
+        <div class="between"><strong>${esc(n.title)}</strong><span class="badge accent">${esc(n.vault_id)}</span></div>
+        <div class="meta mono">${esc(n.path)} • ${fmtBytes(n.size_bytes)}</div>
+      </div>`).join("")
+    : '<div class="empty">Aucune note trouvée (vérifiez la déclaration vaults dans pack.yaml et le montage TRIMTAB_VAULT_DIR).</div>';
+}
+
+async function openVaultNoteModal(vaultId, notePath) {
+  const p = encodeURIComponent(state.project);
+  const params = new URLSearchParams({ path: notePath });
+  if (vaultId) params.set("vault_id", vaultId);
+  const note = await api(`/v1/projects/${p}/vault/read?${params.toString()}`);
+  openModal(`${note.vault_id} — ${note.path}`, `
+    <div class="meta" style="margin-bottom:8px"><span>Rôle: ${esc(note.role)}</span><span>Taille: ${fmtBytes(note.size_bytes)}</span>${note.truncated ? '<span class="badge warn">tronqué</span>' : ""}</div>
+    <pre style="max-height:60vh">${esc(note.content)}</pre>
+  `);
 }
 
 async function inspectSymbol(sym) {
@@ -1706,6 +2062,27 @@ function renderAdminPackTab(pk, st) {
         <td class="mono">${esc((r.scope?.stages || []).join(","))}</td>
         <td><strong>${esc(r.title)}</strong><div class="meta">${esc(r.instruction)}</div></td>
       </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune règle définie.</div>';
+  } else if (tab === "vaults") {
+    const vaults = pk.vaults || [];
+    box.innerHTML = vaults.length ? `<table>
+      <thead><tr><th>ID</th><th>Nom</th><th>Rôle</th><th>Chemin résolu</th></tr></thead>
+      <tbody>${vaults.map(v => `<tr>
+        <td class="mono"><strong>${esc(v.id)}</strong></td>
+        <td>${esc(v.name)}</td>
+        <td><span class="badge accent">${esc(v.role)}</span></td>
+        <td class="mono">${esc(v.path)}</td>
+      </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucun vault Obsidian configuré sur ce projet.</div>';
+  } else if (tab === "resources") {
+    const resources = pk.resources?.resources || [];
+    box.innerHTML = resources.length ? `<table>
+      <thead><tr><th>ID</th><th>Nom</th><th>Statut</th><th>Catégorie</th><th>URL</th></tr></thead>
+      <tbody>${resources.map(r => `<tr>
+        <td class="mono"><strong>${esc(r.id)}</strong></td>
+        <td>${esc(r.name)}</td>
+        <td><span class="badge ${r.status === "adopte" ? "ok" : r.status === "evaluation" ? "accent" : ""}">${esc(r.status)}</span></td>
+        <td>${esc(r.category)}</td>
+        <td><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a></td>
+      </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune ressource déclarée dans resources.yaml.</div>';
   } else if (tab === "inference") {
     const inf = pk.inference || {};
     box.innerHTML = `<table>
@@ -1887,8 +2264,24 @@ $("btnAddInbox").addEventListener("click", async () => {
 
 $("btnInboxTriageAdvisor").addEventListener("click", () => { setView("advisor"); runAdvisor("triage-inbox"); });
 
-$("btnGraphSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim()).catch(e => toast(e.message, "err")));
+$("btnGraphSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim(), false).catch(e => toast(e.message, "err")));
+$("btnGraphSemanticSearch").addEventListener("click", () => runGraphSearch($("graphQueryInput").value.trim(), true).catch(e => toast(e.message, "err")));
 $("graphQueryInput").addEventListener("keydown", e => { if (e.key === "Enter") $("btnGraphSearch").click(); });
+$("btnVaultRefresh").addEventListener("click", () => loadVaultNotes().catch(e => toast(e.message, "err")));
+$("btnVaultIndexAll").addEventListener("click", async () => {
+  try {
+    const vid = $("vaultFilterSelect").value.trim() || null;
+    const rep = await api(`/v1/projects/${encodeURIComponent(state.project)}/memory/index-vault`, {
+      method: "POST",
+      body: JSON.stringify(vid ? { vault_id: vid } : { all: true })
+    });
+    toast(`Vault indexé : ${rep.files_indexed} fichier(s), ${rep.chunks_upserted} chunk(s)`, "ok");
+  } catch (e) { toast(e.message, "err"); }
+});
+$("btnTopNewProject").addEventListener("click", () => {
+  resetProjectWizard();
+  setView("projects");
+});
 $("impactDepthSelect").addEventListener("change", () => { if (state.selectedSymbol) inspectSymbol(state.selectedSymbol).catch(e => toast(e.message, "err")); });
 
 $("btnMemSearch").addEventListener("click", async () => {
@@ -1978,8 +2371,407 @@ $("adminPackTabs").addEventListener("click", e => {
 });
 
 $("btnCopyAgentsMd").addEventListener("click", () => copyText($("adminAgentsMd").textContent, "AGENTS.md copié"));
+$("btnCopyClaudeMd").addEventListener("click", () => copyText(state.bootstrapKit?.claude_md || $("adminAgentsMd").textContent, "CLAUDE.md copié"));
 $("btnCopyMcpCfg").addEventListener("click", () => copyText($("adminMcpCfg").textContent, "Configuration MCP copiée"));
 $("btnCopyAdvisor").addEventListener("click", () => copyText($("advisorOutput").textContent, "Rapport Conseiller copié"));
+
+/* ---------------- LOT 4 : RESSOURCES & TECH RADAR ---------------- */
+async function loadRadarAndResources() {
+  const p = encodeURIComponent(state.project);
+  const rq = new URLSearchParams({ limit: "100" });
+  const rStatus = $("resStatusFilter")?.value.trim();
+  const rCat = $("resCatFilter")?.value.trim();
+  const rQuery = $("resSearchInput")?.value.trim();
+  if (rStatus) rq.set("status", rStatus);
+  if (rCat) rq.set("category", rCat);
+  if (rQuery) rq.set("q", rQuery);
+
+  const fq = new URLSearchParams({ limit: "60" });
+  const fStatus = $("radarStatusFilter")?.value.trim();
+  if (fStatus) fq.set("status", fStatus);
+
+  const [resData, radData] = await Promise.all([
+    api(`/v1/projects/${p}/resources?${rq.toString()}`),
+    api(`/v1/projects/${p}/radar/findings?${fq.toString()}`)
+  ]);
+  state.resourcesData = resData;
+  state.radarFindings = radData.findings || [];
+
+  const catSel = $("resCatFilter");
+  if (catSel) {
+    const prev = catSel.value;
+    const cats = resData.categories || [];
+    catSel.innerHTML = '<option value="">Toutes catégories</option>' +
+      cats.map(c => `<option value="${esc(c.id)}">${esc(c.name || c.id)}</option>`).join("");
+    if (prev && cats.some(c => c.id === prev)) catSel.value = prev;
+  }
+
+  const list = resData.resources || [];
+  $("resCountBadge").textContent = list.length;
+  $("resourcesListBox").innerHTML = list.length
+    ? list.map(r => `
+      <div class="item-card" style="margin-bottom:7px">
+        <div class="between">
+          <a href="${esc(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.name)}</strong></a>
+          <div class="row">
+            <span class="badge ${r.status === "adopte" ? "ok" : r.status === "evaluation" ? "accent" : r.status === "radar" ? "warn" : ""}">${esc(r.status)}</span>
+            <span class="badge">${esc(r.category || "général")}</span>
+          </div>
+        </div>
+        ${r.why ? `<div>${esc(r.why)}</div>` : ""}
+        ${r.notes ? `<div class="meta">${esc(r.notes)}</div>` : ""}
+        <div class="row">${(r.tags || []).map(t => `<span class="badge mono">${esc(t)}</span>`).join("")}</div>
+      </div>`).join("")
+    : '<div class="empty">Aucune ressource dans ce filtre. Ajoutez-en via Projets &amp; Step 0 ou promouvez une découverte Radar.</div>';
+
+  const newCount = state.radarFindings.filter(f => f.status === "new").length;
+  $("radarFindingsBadge").textContent = state.radarFindings.length;
+  if ($("navRadarCount")) $("navRadarCount").textContent = newCount;
+  $("radarFindingsList").innerHTML = state.radarFindings.length
+    ? state.radarFindings.map(f => `
+      <div class="item-card ${f.status === "new" ? "blocking" : ""}" style="margin-bottom:8px">
+        <div class="between">
+          <a href="${esc(f.url)}" target="_blank" rel="noopener"><strong>${esc(f.title)}</strong></a>
+          <div class="row">
+            <span class="badge accent">${esc(f.kind)}</span>
+            <span class="badge">${esc(f.status)}</span>
+            <span class="badge">advisory_only</span>
+          </div>
+        </div>
+        <div class="meta">
+          <span>${esc(f.source_provider)}</span>
+          ${f.category ? `<span>cat: ${esc(f.category)}</span>` : ""}
+          ${f.stars != null ? `<span>★ ${f.stars}</span>` : ""}
+          ${f.latest_release ? `<span class="mono">release: ${esc(f.latest_release)}</span>` : ""}
+        </div>
+        <div>${esc(f.summary)}</div>
+        <div class="meta" style="color:var(--text);background:var(--panel);padding:7px 9px;border-radius:6px;border:1px solid var(--line)">${esc(f.advisor_synthesis)}</div>
+        <div class="row">
+          <button class="sm ok" data-radar-promote-res="${esc(f.id)}">+ Promouvoir en ressource</button>
+          <button class="sm primary" data-radar-promote-task="${esc(f.id)}">Créer une tâche</button>
+          <button class="sm" data-radar-export-md="${esc(f.id)}">Exporter MD</button>
+          <button class="sm danger" data-radar-dismiss="${esc(f.id)}">Ignorer</button>
+        </div>
+      </div>`).join("")
+    : '<div class="empty">Aucune fiche de veille pour ce filtre. Cliquez sur « Lancer un scan Veille ».</div>';
+}
+
+$("btnResSearch").addEventListener("click", () => loadRadarAndResources().catch(e => toast(e.message, "err")));
+$("resStatusFilter").addEventListener("change", () => loadRadarAndResources().catch(e => toast(e.message, "err")));
+$("resCatFilter").addEventListener("change", () => loadRadarAndResources().catch(e => toast(e.message, "err")));
+$("radarStatusFilter").addEventListener("change", () => loadRadarAndResources().catch(e => toast(e.message, "err")));
+$("btnRadarReload").addEventListener("click", () => loadRadarAndResources().catch(e => toast(e.message, "err")));
+$("btnRadarScan").addEventListener("click", async () => {
+  const p = encodeURIComponent(state.project);
+  const queries = ($("radarCustomQueries").value || "").split(",").map(s => s.trim()).filter(Boolean);
+  const maxStars = Number($("radarMaxStars").value || 5000);
+  $("radarScanSummary").textContent = "Scan Tech Radar en cours…";
+  try {
+    const rep = await api(`/v1/projects/${p}/radar/scan`, {
+      method: "POST",
+      body: JSON.stringify({ queries, max_stars: maxStars })
+    });
+    $("radarScanSummary").textContent = `Scan terminé (advisory_only=true, advisor=${rep.advisor_enabled ? "LLM" : "structuré"}) : ${rep.resources_checked} ressource(s) vérifiée(s), ${rep.queries_executed} requête(s), ${rep.findings_created} nouvelle(s) fiche(s), ${rep.findings_skipped_duplicate} doublon(s).`;
+    toast(`${rep.findings_created} nouvelle(s) fiche(s) Tech Radar`, "ok");
+    await loadRadarAndResources();
+  } catch (e) {
+    $("radarScanSummary").textContent = `Erreur scan : ${e.message}`;
+    toast(e.message, "err");
+  }
+});
+
+/* ---------------- LOT 3 : WIZARD STEP 0 & GESTION PROJETS UI ---------------- */
+function defaultWizardRules() {
+  return [
+    { id: "R-SEC-01", title: "Aucun secret dans Git ni le vault", level: "must", scope: { stages: ["plan", "execution", "verification"], domains: ["*"], profiles: ["leger", "standard", "critique"] }, instruction: "Référencer les secrets uniquement via variable d'environnement ou *_FILE." },
+    { id: "R-DESTR-01", title: "Validation explicite avant action irréversible", level: "must", scope: { stages: ["plan", "execution"], domains: ["*"], profiles: ["standard", "critique"] }, instruction: "Ouvrir une user_wait bloquante avant toute suppression ou migration destructrice." },
+    { id: "R-QUAL-01", title: "Tests et zéro avertissement avant vérification", level: "must", scope: { stages: ["execution", "verification"], domains: ["*"], profiles: ["standard", "critique"] }, instruction: "Fournir une preuve de tests verts et lint sans avertissement." }
+  ];
+}
+
+function setWizStep(step) {
+  state.wizStep = Math.max(1, Math.min(6, Number(step)));
+  for (let i = 1; i <= 6; i++) {
+    const pane = $(`wizStep-${i}`);
+    if (pane) pane.style.display = i === state.wizStep ? "flex" : "none";
+  }
+  document.querySelectorAll("#wizTabs .tab").forEach(t => t.classList.toggle("active", Number(t.dataset.wstep) === state.wizStep));
+}
+
+function resetProjectWizard() {
+  state.wizEditMode = false;
+  $("wizHeaderTitle").textContent = "Nouveau projet (Step 0)";
+  $("wizModeBadge").textContent = "création → /data/packs";
+  $("wizProjectId").value = "";
+  $("wizProjectId").disabled = false;
+  $("wizProjectName").value = "";
+  $("wizProjectDesc").value = "";
+  $("wizProtoPreset").value = "standard";
+  state.wizRules = defaultWizardRules();
+  state.wizRepos = [];
+  state.wizVaults = [{ id: "principal", name: "Vault Projet", path: "/vault", role: "docs" }];
+  state.wizResources = [];
+  $("wizEmbPreset").value = "off"; $("wizEmbModel").value = ""; $("wizEmbUrl").value = ""; $("wizEmbKeyEnv").value = "";
+  $("wizDocsInherit").checked = true;
+  $("wizAdvPreset").value = "off"; $("wizAdvModel").value = ""; $("wizAdvUrl").value = ""; $("wizAdvKeyEnv").value = "";
+  $("wizValidationBox").innerHTML = "";
+  renderWizLists();
+  setWizStep(1);
+}
+
+async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
+  const pk = await api(`/v1/admin/projects/${encodeURIComponent(projectId)}/pack`);
+  state.wizEditMode = !duplicateAsNew && Boolean(pk.editable);
+  $("wizHeaderTitle").textContent = state.wizEditMode ? `Édition du projet « ${pk.project_id} »` : `Cloner « ${pk.project_id} » vers /data/packs`;
+  $("wizModeBadge").textContent = state.wizEditMode ? "édition → /data/packs" : "nouveau clone → /data/packs";
+  $("wizProjectId").value = state.wizEditMode ? pk.project_id : `${pk.project_id}-custom`;
+  $("wizProjectId").disabled = state.wizEditMode;
+  $("wizProjectName").value = pk.manifest?.name || pk.project_id;
+  $("wizProjectDesc").value = pk.manifest?.description || "";
+  $("wizProtoPreset").value = "standard";
+  state.wizRules = (pk.rules?.rules || []).length ? pk.rules.rules.map(r => Object.assign({}, r)) : defaultWizardRules();
+  state.wizRepos = (pk.repos?.repositories || []).map(r => Object.assign({}, r));
+  state.wizVaults = (pk.manifest?.vaults || []).length
+    ? pk.manifest.vaults.map(v => Object.assign({}, v))
+    : (pk.vaults || []).map(v => ({ id: v.id, name: v.name, path: v.path, role: v.role }));
+  state.wizResources = (pk.resources?.resources || []).map(r => Object.assign({}, r));
+
+  const emb = pk.inference?.code_embeddings || {};
+  $("wizEmbPreset").value = emb.preset && emb.preset !== "off" ? emb.preset : "off";
+  $("wizEmbModel").value = emb.model || "";
+  $("wizEmbUrl").value = emb.base_url || "";
+  $("wizEmbKeyEnv").value = emb.api_key_env || "";
+  $("wizDocsInherit").checked = true;
+
+  const adv = pk.inference?.advisor || {};
+  $("wizAdvPreset").value = adv.preset && adv.preset !== "off" ? adv.preset : "off";
+  $("wizAdvModel").value = adv.model || "";
+  $("wizAdvUrl").value = adv.base_url || "";
+  $("wizAdvKeyEnv").value = adv.api_key_env || "";
+
+  $("wizValidationBox").innerHTML = "";
+  renderWizLists();
+  setWizStep(1);
+}
+
+function renderWizLists() {
+  $("wizRulesList").innerHTML = state.wizRules.length
+    ? state.wizRules.map((r, i) => `
+      <div class="item-card"><div class="between"><span><strong class="mono">${esc(r.id)}</strong> — ${esc(r.title)} <span class="badge">${esc(r.level)}</span></span>
+        <button class="sm danger" data-wiz-del-rule="${i}">✕</button></div>
+        <div class="meta">${esc(r.instruction)}</div></div>`).join("")
+    : '<div class="empty">Aucune règle définie.</div>';
+
+  $("wizReposList").innerHTML = state.wizRepos.length
+    ? state.wizRepos.map((r, i) => `
+      <div class="item-card"><div class="between"><span><strong>${esc(r.id)}</strong> <span class="badge accent">${esc(r.source.provider)}</span></span>
+        <button class="sm danger" data-wiz-del-repo="${i}">✕</button></div>
+        <div class="meta mono">${esc(r.source.repo)} • ${esc(r.source.clone_url)} • codegraph=${r.codegraph?.enabled ? "oui" : "non"}</div></div>`).join("")
+    : '<div class="empty">Aucun dépôt déclaré.</div>';
+
+  $("wizVaultsList").innerHTML = state.wizVaults.length
+    ? state.wizVaults.map((v, i) => `
+      <div class="item-card"><div class="between"><span><strong class="mono">${esc(v.id)}</strong> — ${esc(v.name || v.id)} <span class="badge accent">${esc(v.role || "docs")}</span></span>
+        <button class="sm danger" data-wiz-del-vault="${i}">✕</button></div>
+        <div class="meta mono">${esc(v.path)}</div></div>`).join("")
+    : '<div class="empty">Aucun vault Obsidian déclaré.</div>';
+
+  $("wizResourcesList").innerHTML = state.wizResources.length
+    ? state.wizResources.map((r, i) => `
+      <div class="item-card"><div class="between"><span><strong>${esc(r.name)}</strong> <span class="badge">${esc(r.status)}</span></span>
+        <button class="sm danger" data-wiz-del-res="${i}">✕</button></div>
+        <div class="meta mono">${esc(r.url)} • cat=${esc(r.category)}</div></div>`).join("")
+    : '<div class="empty">Aucune ressource déclarée dans le catalogue.</div>';
+}
+
+function collectWizardDraft() {
+  const embPreset = $("wizEmbPreset").value || "off";
+  const advPreset = $("wizAdvPreset").value || "off";
+  return {
+    project_id: $("wizProjectId").value.trim(),
+    name: $("wizProjectName").value.trim(),
+    description: $("wizProjectDesc").value.trim(),
+    protocol_preset: $("wizProtoPreset").value || "standard",
+    rules: state.wizRules,
+    vaults: state.wizVaults,
+    repos: state.wizRepos,
+    categories: [],
+    resources: state.wizResources,
+    inference: {
+      code_embeddings: {
+        preset: embPreset,
+        model: $("wizEmbModel").value.trim() || null,
+        base_url: $("wizEmbUrl").value.trim() || null,
+        api_key_env: $("wizEmbKeyEnv").value.trim() || null
+      },
+      docs_embeddings_inherit: $("wizDocsInherit").checked,
+      advisor: {
+        preset: advPreset,
+        model: $("wizAdvModel").value.trim() || null,
+        base_url: $("wizAdvUrl").value.trim() || null,
+        api_key_env: $("wizAdvKeyEnv").value.trim() || null
+      }
+    }
+  };
+}
+
+function renderProjectsManager() {
+  const projs = state.overview?.projects || [];
+  if ($("projListCount")) $("projListCount").textContent = projs.length;
+  const conflicts = state.overview?.engine?.merge_conflicts || [];
+  if ($("projMergeConflicts")) {
+    $("projMergeConflicts").innerHTML = conflicts.length
+      ? `<div class="item-card danger" style="margin-bottom:8px"><strong>Conflits de fusion détectés (aucun écrasement silencieux) :</strong>${conflicts.map(c => `<div class="meta">${esc(c)}</div>`).join("")}</div>`
+      : "";
+  }
+  if ($("projectsManageList")) {
+    $("projectsManageList").innerHTML = projs.length
+      ? projs.map(p => `
+        <div class="item-card ${p.project_id === state.project ? "selected" : ""}" style="margin-bottom:8px">
+          <div class="between">
+            <strong>${esc(p.name || p.project_id)}</strong>
+            <span class="badge ${p.editable ? "ok" : ""}">${p.editable ? "/data/packs (UI)" : "/config/packs:ro"}</span>
+          </div>
+          <div class="meta mono">${esc(p.project_id)} • ${p.vaults_count ?? 0} vault(s) • ${p.repos_count ?? 0} dépôt(s) • ${p.resources_count ?? 0} ressource(s)</div>
+          <div class="row">
+            ${p.editable
+              ? `<button class="sm primary" data-wiz-edit="${esc(p.project_id)}">Éditer</button>`
+              : `<button class="sm" data-wiz-clone="${esc(p.project_id)}">Cloner en UI</button>`}
+            <button class="sm ok" data-wiz-boot="${esc(p.project_id)}">Kit Agents &amp; MCP</button>
+          </div>
+        </div>`).join("")
+      : '<div class="empty">Aucun projet chargé.</div>';
+  }
+}
+
+async function loadQuickBootstrap(projectId) {
+  const apiUrl = location.origin;
+  const kit = await api(`/v1/admin/bootstrap?project_id=${encodeURIComponent(projectId)}&api_url=${encodeURIComponent(apiUrl)}`);
+  state.bootstrapKit = kit;
+  $("wizBootProj").textContent = projectId;
+  $("wizBootAgentsPre").textContent = kit.agents_md || "";
+  $("wizBootMcpPre").textContent = kit.mcp_config_json || "";
+}
+
+$("wizTabs").addEventListener("click", e => {
+  const tab = e.target.closest(".tab");
+  if (tab) setWizStep(tab.dataset.wstep);
+});
+$("btnWizPrev").addEventListener("click", () => setWizStep(state.wizStep - 1));
+$("btnWizNext").addEventListener("click", () => setWizStep(state.wizStep + 1));
+$("btnWizNew").addEventListener("click", resetProjectWizard);
+$("btnWizBootstrapPanel").addEventListener("click", () => {
+  loadQuickBootstrap(state.project).then(() => $("wizQuickBootstrap").scrollIntoView({ behavior: "smooth" })).catch(e => toast(e.message, "err"));
+});
+$("btnWizCopyAgents").addEventListener("click", () => copyText($("wizBootAgentsPre").textContent, "AGENTS.md copié"));
+$("btnWizCopyClaude").addEventListener("click", () => copyText(state.bootstrapKit?.claude_md || $("wizBootAgentsPre").textContent, "CLAUDE.md copié"));
+$("btnWizCopyMcp").addEventListener("click", () => copyText($("wizBootMcpPre").textContent, "Snippet MCP copié"));
+
+$("btnWizAddRule").addEventListener("click", () => {
+  const id = $("wizNewRuleId").value.trim();
+  const title = $("wizNewRuleTitle").value.trim();
+  const instr = $("wizNewRuleInstr").value.trim();
+  if (!id || !instr) { toast("ID et instruction requis pour une règle", "err"); return; }
+  state.wizRules.push({
+    id, title: title || id, level: $("wizNewRuleLevel").value || "must",
+    scope: { stages: ["plan", "execution", "verification"], domains: ["*"], profiles: ["leger", "standard", "critique"] },
+    instruction: instr
+  });
+  $("wizNewRuleId").value = ""; $("wizNewRuleTitle").value = ""; $("wizNewRuleInstr").value = "";
+  renderWizLists();
+});
+
+$("btnWizAddRepo").addEventListener("click", () => {
+  const id = $("wizRepoId").value.trim();
+  const clone_url = $("wizRepoUrl").value.trim();
+  const repo = $("wizRepoSlug").value.trim();
+  if (!id || !clone_url || !repo) { toast("repo_id, org/depot et clone_url requis", "err"); return; }
+  state.wizRepos.push({
+    id,
+    source: {
+      provider: $("wizRepoProvider").value || "github",
+      clone_url,
+      repo,
+      token_env: $("wizRepoTokenEnv").value.trim() || null
+    },
+    mirrors: [],
+    codegraph: {
+      enabled: $("wizRepoCg").checked,
+      branch: $("wizRepoBranch").value.trim() || null
+    }
+  });
+  $("wizRepoId").value = ""; $("wizRepoUrl").value = ""; $("wizRepoSlug").value = ""; $("wizRepoTokenEnv").value = ""; $("wizRepoBranch").value = "";
+  renderWizLists();
+});
+
+$("btnWizAddVault").addEventListener("click", () => {
+  const id = $("wizVaultId").value.trim();
+  const path = $("wizVaultPath").value.trim();
+  if (!id || !path) { toast("id et chemin du vault requis", "err"); return; }
+  state.wizVaults.push({
+    id,
+    name: $("wizVaultName").value.trim() || id,
+    path,
+    role: $("wizVaultRole").value.trim() || "docs"
+  });
+  $("wizVaultId").value = ""; $("wizVaultName").value = ""; $("wizVaultPath").value = "";
+  renderWizLists();
+});
+
+$("btnWizAddRes").addEventListener("click", () => {
+  const id = $("wizResId").value.trim();
+  const name = $("wizResName").value.trim();
+  const url = $("wizResUrl").value.trim();
+  if (!id || !name || !url) { toast("id, nom et URL requis", "err"); return; }
+  state.wizResources.push({
+    id, name, url,
+    provider: url.includes("gitlab") ? "gitlab" : "github",
+    category: $("wizResCategory").value.trim() || "socle",
+    status: $("wizResStatus").value || "evaluation",
+    tags: ($("wizResTags").value || "").split(",").map(s => s.trim()).filter(Boolean),
+    why: $("wizResWhy").value.trim(),
+    notes: "",
+    watch_queries: ($("wizResWatch").value || "").split(",").map(s => s.trim()).filter(Boolean)
+  });
+  $("wizResId").value = ""; $("wizResName").value = ""; $("wizResUrl").value = ""; $("wizResTags").value = ""; $("wizResWhy").value = ""; $("wizResWatch").value = "";
+  renderWizLists();
+});
+
+$("btnWizValidate").addEventListener("click", async () => {
+  try {
+    const rep = await api("/v1/admin/projects/validate", { method: "POST", body: JSON.stringify(collectWizardDraft()) });
+    $("wizValidationBox").innerHTML = `
+      <div class="item-card ${rep.valid ? "" : "danger"}">
+        <div class="between"><strong>${rep.valid ? "✓ Pack valide et prêt à enregistrer" : "✕ Erreurs de validation détectées"}</strong>
+          <span class="badge ${rep.valid ? "ok" : "danger"}">${rep.valid ? "VALIDE" : `${(rep.errors || []).length} erreur(s)`}</span></div>
+        ${(rep.errors || []).map(err => `<div class="meta" style="color:var(--danger)">• ${esc(err)}</div>`).join("")}
+        ${(rep.warnings || []).map(w => `<div class="meta" style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}
+      </div>`;
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnWizSave").addEventListener("click", async () => {
+  const draft = collectWizardDraft();
+  if (!draft.project_id || !draft.name) { toast("Renseignez l'identifiant et le nom du projet (étape 1)", "err"); setWizStep(1); return; }
+  try {
+    const endpoint = state.wizEditMode
+      ? `/v1/admin/projects/${encodeURIComponent(draft.project_id)}`
+      : "/v1/admin/projects";
+    const method = state.wizEditMode ? "PUT" : "POST";
+    const res = await api(endpoint, { method, body: JSON.stringify(draft) });
+    toast(`Projet '${res.project_id}' enregistré dans /data/packs et rechargé à chaud`, "ok");
+    await loadProjects();
+    state.project = res.project_id;
+    $("projectSelect").value = res.project_id;
+    await refreshAll();
+    await loadQuickBootstrap(res.project_id);
+    state.wizEditMode = true;
+    $("wizProjectId").disabled = true;
+    $("wizValidationBox").innerHTML = `<div class="item-card"><span class="badge ok">Enregistré (sha256: ${esc((res.sha256 || "").slice(0, 12))})</span>${(res.warnings || []).map(w => `<div class="meta" style="color:var(--warn)">⚠ ${esc(w)}</div>`).join("")}</div>`;
+  } catch (e) { toast(e.message, "err"); }
+});
+
+resetProjectWizard();
 
 /* Delegated clicks for dynamic lists */
 document.addEventListener("click", async e => {
@@ -2048,7 +2840,83 @@ document.addEventListener("click", async e => {
   }
 
   const advBtn = e.target.closest("[data-advisor]");
-  if (advBtn) { runAdvisor(advBtn.dataset.advisor); }
+  if (advBtn) { runAdvisor(advBtn.dataset.advisor); return; }
+
+  const readVault = e.target.closest("[data-read-vault]");
+  if (readVault) {
+    openVaultNoteModal(readVault.dataset.readVault, readVault.dataset.readPath).catch(err => toast(err.message, "err"));
+    return;
+  }
+
+  const rPromRes = e.target.closest("[data-radar-promote-res]");
+  if (rPromRes) {
+    const fid = rPromRes.dataset.radarPromoteRes;
+    try {
+      const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/radar/findings/${encodeURIComponent(fid)}/promote-resource`, { method: "POST", body: "{}" });
+      if (res.persisted_to_pack) {
+        toast(`Ressource '${res.resource.id}' ajoutée à resources.yaml et rechargée`, "ok");
+      } else {
+        openModal("Snippet YAML à ajouter dans resources.yaml (/config/packs:ro)", `<div class="meta">Ce projet est monté en lecture seule : copiez ce bloc dans votre resources.yaml :</div><pre>${esc(res.yaml_snippet)}</pre><button class="primary sm" id="btnCopyYamlSnippet">Copier le YAML</button>`);
+        $("btnCopyYamlSnippet")?.addEventListener("click", () => copyText(res.yaml_snippet, "Snippet YAML copié"));
+      }
+      await loadRadarAndResources();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const rPromTask = e.target.closest("[data-radar-promote-task]");
+  if (rPromTask) {
+    const fid = rPromTask.dataset.radarPromoteTask;
+    try {
+      const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/radar/findings/${encodeURIComponent(fid)}/promote-task`, { method: "POST", body: JSON.stringify({ profile: "leger" }) });
+      toast(`Tâche ${res.task.id} créée depuis la fiche Radar`, "ok");
+      await refreshAll();
+      await loadRadarAndResources();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const rExpMd = e.target.closest("[data-radar-export-md]");
+  if (rExpMd) {
+    const fid = rExpMd.dataset.radarExportMd;
+    try {
+      const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/radar/findings/${encodeURIComponent(fid)}/export-markdown`, { method: "POST", body: "{}" });
+      if (res.written_to_vault) {
+        toast(`Exporté dans ${res.relative_path}`, "ok");
+      } else {
+        openModal(`Fiche Markdown (${res.relative_path})`, `<div class="meta">${esc(res.note || "")}</div><pre style="max-height:55vh">${esc(res.markdown)}</pre><button class="primary sm" id="btnCopyRadarMd">Copier Markdown</button>`);
+        $("btnCopyRadarMd")?.addEventListener("click", () => copyText(res.markdown, "Fiche Markdown copiée"));
+      }
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const rDis = e.target.closest("[data-radar-dismiss]");
+  if (rDis) {
+    const fid = rDis.dataset.radarDismiss;
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/radar/findings/${encodeURIComponent(fid)}/dismiss`, { method: "POST" });
+      toast(`Fiche ${fid} ignorée`, "ok");
+      await loadRadarAndResources();
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+
+  const wEdit = e.target.closest("[data-wiz-edit]");
+  if (wEdit) { loadProjectIntoWizard(wEdit.dataset.wizEdit, false).catch(err => toast(err.message, "err")); return; }
+  const wClone = e.target.closest("[data-wiz-clone]");
+  if (wClone) { loadProjectIntoWizard(wClone.dataset.wizClone, true).catch(err => toast(err.message, "err")); return; }
+  const wBoot = e.target.closest("[data-wiz-boot]");
+  if (wBoot) { loadQuickBootstrap(wBoot.dataset.wizBoot).then(() => $("wizQuickBootstrap").scrollIntoView({ behavior: "smooth" })).catch(err => toast(err.message, "err")); return; }
+
+  const delRule = e.target.closest("[data-wiz-del-rule]");
+  if (delRule) { state.wizRules.splice(Number(delRule.dataset.wizDelRule), 1); renderWizLists(); return; }
+  const delRepo = e.target.closest("[data-wiz-del-repo]");
+  if (delRepo) { state.wizRepos.splice(Number(delRepo.dataset.wizDelRepo), 1); renderWizLists(); return; }
+  const delVault = e.target.closest("[data-wiz-del-vault]");
+  if (delVault) { state.wizVaults.splice(Number(delVault.dataset.wizDelVault), 1); renderWizLists(); return; }
+  const delRes = e.target.closest("[data-wiz-del-res]");
+  if (delRes) { state.wizResources.splice(Number(delRes.dataset.wizDelRes), 1); renderWizLists(); return; }
 });
 
 document.addEventListener("keydown", e => {

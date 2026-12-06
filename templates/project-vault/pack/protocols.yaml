@@ -1,0 +1,61 @@
+version: 1
+protocol:
+  id: {{PROJECT_ID}}-v1
+  states:
+    - triage
+    - plan
+    - execution
+    - verification
+    - clos
+    - suspendue
+    - en_attente_utilisateur
+  profiles:
+    leger:
+      required_gates:
+        verification->clos:
+          - tests_unitaires
+    standard:
+      required_gates:
+        plan->execution:
+          - plan_valide
+        execution->verification:
+          - tests_unitaires
+          - lint_zero_warning
+        verification->clos:
+          - ci_locale_verte
+    critique:
+      required_gates:
+        plan->execution:
+          - plan_valide
+          - validation_humaine_plan
+        execution->verification:
+          - tests_unitaires
+          - lint_zero_warning
+        verification->clos:
+          - ci_locale_verte
+          - validation_humaine_cloture
+
+gates:
+  - id: plan_valide
+    kind: manual
+    description: "Plan court enregistré avant modification de code."
+  - id: validation_humaine_plan
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Accord explicite de l'utilisateur requis avant exécution critique."
+  - id: tests_unitaires
+    kind: test
+    description: "Suite de tests exécutée avec code de retour 0."
+  - id: lint_zero_warning
+    kind: test
+    description: "Compilation et linter sans avertissement."
+  - id: ci_locale_verte
+    kind: ci
+    source: forge_webhook
+    description: "Pipeline CI vert sur la forge source pour le commit courant."
+  - id: validation_humaine_cloture
+    kind: user_wait
+    wait_kind: validation
+    blocking: true
+    description: "Validation humaine explicite avant clôture."

@@ -1,6 +1,6 @@
 use clap::Subcommand;
 
-use crate::codegraph::{CodeGraphEngine, ReindexRepoCmd};
+use crate::codegraph::{CodeGraphEngine, MemoryEngine, ReindexRepoCmd, SymbolSearchFilter};
 use crate::domain::ActorContext;
 
 #[derive(Debug, Subcommand)]
@@ -25,14 +25,34 @@ pub enum GraphSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// Recherche des symboles dans le graphe de code.
+    /// Recherche des symboles dans le graphe de code (filtrable par repo, langage et préfixe de chemin).
     Search {
         #[arg(long, default_value = "default")]
         project: String,
         query: String,
         #[arg(long)]
         repo: Option<String>,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        path_prefix: Option<String>,
         #[arg(long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recherche sémantique vectorielle sur les symboles du graphe de code (Qdrant + repli SQLite).
+    SemanticSearch {
+        #[arg(long, default_value = "default")]
+        project: String,
+        query: String,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        path_prefix: Option<String>,
+        #[arg(long, default_value_t = 15)]
         limit: usize,
         #[arg(long)]
         json: bool,
@@ -81,8 +101,9 @@ pub enum GraphSubcommand {
     },
 }
 
-pub fn handle_graph_cmd(
+pub async fn handle_graph_cmd(
     codegraph: &CodeGraphEngine,
+    memory: &MemoryEngine,
     actor: &ActorContext,
     sub: GraphSubcommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -97,7 +118,14 @@ pub fn handle_graph_cmd(
             json,
         } => {
             if all {
-                let batch = codegraph.reindex_all_enabled(actor, &project)?;
+                let mut batch = codegraph.reindex_all_enabled(actor, &project)?;
+                for rep in &mut batch.reports {
+                    let (sync_rep, sync_warn) = memory
+                        .sync_code_vectors_if_enabled(actor, &project, &rep.repo_id)
+                        .await;
+                    rep.vector_sync = sync_rep;
+                    rep.vector_sync_warning = sync_warn;
+                }
                 if json {
                     println!("{}", serde_json::to_string_pretty(&batch)?);
                 } else {
@@ -110,16 +138,21 @@ pub fn handle_graph_cmd(
             }
             let repo_id = repo
                 .ok_or("spécifiez --repo <id> (résolu dans repos.yaml ou avec --url) ou --all")?;
-            let report = codegraph.reindex_configured_repo(
+            let mut report = codegraph.reindex_configured_repo(
                 actor,
                 ReindexRepoCmd {
-                    project_id: project,
-                    repo_id,
+                    project_id: project.clone(),
+                    repo_id: repo_id.clone(),
                     clone_url: url,
                     branch,
                     auth_token_env: token_env,
                 },
             )?;
+            let (sync_rep, sync_warn) = memory
+                .sync_code_vectors_if_enabled(actor, &project, &repo_id)
+                .await;
+            report.vector_sync = sync_rep;
+            report.vector_sync_warning = sync_warn;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -141,11 +174,63 @@ pub fn handle_graph_cmd(
             project,
             query,
             repo,
+            language,
+            path_prefix,
             limit,
             json,
         } => {
-            let symbols = codegraph.search_symbols(&project, &query, repo.as_deref(), limit)?;
+            let symbols = codegraph.search_symbols_filtered(
+                &project,
+                &query,
+                SymbolSearchFilter {
+                    repo_id: repo.as_deref(),
+                    language: language.as_deref(),
+                    path_prefix: path_prefix.as_deref(),
+                },
+                limit,
+            )?;
             print_symbols(&symbols, json)
+        }
+        GraphSubcommand::SemanticSearch {
+            project,
+            query,
+            repo,
+            language,
+            path_prefix,
+            limit,
+            json,
+        } => {
+            let res = memory
+                .semantic_code_search(
+                    &project,
+                    &query,
+                    SymbolSearchFilter {
+                        repo_id: repo.as_deref(),
+                        language: language.as_deref(),
+                        path_prefix: path_prefix.as_deref(),
+                    },
+                    limit,
+                )
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res.hits.is_empty() {
+                println!("Aucun symbole trouvé (source={}).", res.source);
+            } else {
+                println!("Source={} ({} résultat(s)) :", res.source, res.hits.len());
+                for h in &res.hits {
+                    println!(
+                        "  [{:.2}] [{}] {} ({}:{}-{})",
+                        h.score,
+                        h.symbol.kind.as_str(),
+                        h.symbol.qualified_name,
+                        h.symbol.file_path,
+                        h.symbol.start_line,
+                        h.symbol.end_line
+                    );
+                }
+            }
+            Ok(())
         }
         GraphSubcommand::Symbol {
             project,
