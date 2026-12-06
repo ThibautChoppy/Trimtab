@@ -266,6 +266,9 @@ impl EmbeddingProvider for EmbeddingClient {
             if texts.is_empty() {
                 return Ok(Vec::new());
             }
+            if self.profile.auto_manage_models {
+                let _ = crate::inference::ensure_model_loaded(&self.profile).await?;
+            }
             match self.profile.protocol {
                 InferenceProtocol::Off => Err(InferenceError::Disabled),
                 InferenceProtocol::OpenaiCompat | InferenceProtocol::OpenaiResponses => {

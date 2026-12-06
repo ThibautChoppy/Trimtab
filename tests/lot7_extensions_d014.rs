@@ -314,6 +314,10 @@ fn make_profile(
         temperature: None,
         max_tokens: None,
         model_dir: None,
+        auto_manage_models: false,
+        exclusive_vram: false,
+        context_length: None,
+        flash_attention: None,
     }
 }
 

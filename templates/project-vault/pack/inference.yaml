@@ -5,10 +5,14 @@ inference:
   code_embeddings:
     preset: off
     protocol: off
-    # Exemple LM Studio :
+    # Exemple LM Studio avec gestion automatique du cycle de vie VRAM (opt-in) :
     # preset: lmstudio
     # model: "nomic-embed-code"
     # dimensions: 768
+    # auto_manage_models: true
+    # exclusive_vram: true
+    # context_length: 8192
+    # flash_attention: true
   docs_embeddings:
     inherit: code_embeddings
   code_summarizer:
@@ -17,6 +21,8 @@ inference:
   advisor:
     preset: off
     protocol: off
-    # Exemple Ollama :
+    # Exemple Ollama avec gestion automatique VRAM (opt-in) :
     # preset: ollama
     # model: "qwen2.5-coder:14b"
+    # auto_manage_models: true
+    # exclusive_vram: true

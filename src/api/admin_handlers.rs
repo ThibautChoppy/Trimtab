@@ -15,6 +15,11 @@ use crate::api::auth::{extract_actor, require_human_admin, ApiErrorResponse};
 use crate::api::AppState;
 use crate::cli::bootstrap::render_bootstrap_markdown;
 use crate::config::AppConfig;
+use crate::inference::lifecycle::model_matches;
+use crate::inference::{
+    detect_local_server, discover_server_models, ensure_model_loaded_with_options, InferenceError,
+    InferenceRole, LocalServerKind, ServerModelsDiscovery,
+};
 use crate::mcp::tools_catalog;
 use crate::pack::{
     validate_and_render_draft, write_project_pack_to_data_dir, PackRegistry, PackSource,
@@ -502,8 +507,288 @@ fn profile_summary(p: &crate::pack::ResolvedModelProfile) -> Value {
         "api_key_env": p.api_key_env,
         "timeout_ms": p.timeout_ms,
         "model_fingerprint": p.model_fingerprint(),
-        "model_dir": p.model_dir
+        "model_dir": p.model_dir,
+        "auto_manage_models": p.auto_manage_models,
+        "exclusive_vram": p.exclusive_vram,
+        "context_length": p.context_length,
+        "flash_attention": p.flash_attention
     })
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DiscoverModelsQuery {
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SyncInferenceBody {
+    pub role: String,
+    #[serde(default)]
+    pub exclusive_vram: Option<bool>,
+}
+
+/// `GET /v1/admin/inference/discover` : découvre en direct les modèles installés/chargés d'un serveur local (LM Studio v1 ou Ollama).
+pub async fn discover_local_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DiscoverModelsQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let preset = q.preset.as_deref().unwrap_or("lmstudio").trim();
+    let (kind, default_url) = if preset.eq_ignore_ascii_case("ollama") {
+        (LocalServerKind::Ollama, "http://host.docker.internal:11434")
+    } else {
+        (
+            LocalServerKind::LmStudio,
+            "http://host.docker.internal:1234/v1",
+        )
+    };
+    let base_url = q
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_url);
+    let api_key = match q
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(var) => crate::security::resolve_secret(var).ok().flatten(),
+        None => None,
+    };
+    let discovery = discover_server_models(kind, base_url, api_key.as_deref()).await;
+    Ok(Json(json!(discovery)))
+}
+
+/// `GET /v1/admin/projects/{project_id}/inference/models` : découverte live des modèles installés/chargés
+/// sur les serveurs locaux du projet, avec état de chaque rôle (`installed`, `loaded`, `vram_conflict`).
+pub async fn inspect_project_inference_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<DiscoverModelsQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+
+    // Mode découverte directe si `preset` ou `base_url` est passé en query param (pratique depuis l'UI)
+    if q.preset.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || q.base_url.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        return discover_local_models(State(state), headers, Query(q)).await;
+    }
+
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+
+    let profiles = [
+        &pack.inference.code_embeddings,
+        &pack.inference.docs_embeddings,
+        &pack.inference.code_summarizer,
+        &pack.inference.advisor,
+    ];
+
+    let mut discovered_by_key: std::collections::BTreeMap<
+        String,
+        (LocalServerKind, ServerModelsDiscovery),
+    > = std::collections::BTreeMap::new();
+    let mut role_statuses = Vec::new();
+
+    for prof in profiles {
+        let local_kind = detect_local_server(prof).or_else(|| {
+            if prof.preset.eq_ignore_ascii_case("lmstudio") {
+                Some(LocalServerKind::LmStudio)
+            } else if prof.protocol == crate::inference::InferenceProtocol::Ollama {
+                Some(LocalServerKind::Ollama)
+            } else {
+                None
+            }
+        });
+
+        let Some(kind) = local_kind else {
+            role_statuses.push(json!({
+                "role": prof.role.as_str(),
+                "enabled": prof.is_enabled(),
+                "local_managed": false,
+                "preset": prof.preset,
+                "protocol": prof.protocol.as_str(),
+                "model": prof.model,
+                "auto_manage_models": prof.auto_manage_models,
+                "exclusive_vram": prof.exclusive_vram
+            }));
+            continue;
+        };
+
+        let Some(url) = prof
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let key = format!("{}:{url}", kind.as_str());
+        if !discovered_by_key.contains_key(&key) {
+            let api_key = prof
+                .api_key_env
+                .as_deref()
+                .and_then(|v| crate::security::resolve_secret(v).ok().flatten());
+            let disc = discover_server_models(kind, url, api_key.as_deref()).await;
+            discovered_by_key.insert(key.clone(), (kind, disc));
+        }
+
+        if let Some((srv_kind, disc)) = discovered_by_key.get(&key) {
+            let declared = prof.model.as_deref().unwrap_or("");
+            let matched = disc
+                .models
+                .iter()
+                .find(|m| model_matches(*srv_kind, m, declared));
+            let installed = matched.is_some();
+            let loaded = matched.is_some_and(|m| m.loaded);
+            let other_loaded: Vec<&str> = disc
+                .models
+                .iter()
+                .filter(|m| m.loaded && !model_matches(*srv_kind, m, declared))
+                .map(|m| m.id.as_str())
+                .collect();
+            let vram_conflict = !other_loaded.is_empty() && !prof.exclusive_vram;
+            role_statuses.push(json!({
+                "role": prof.role.as_str(),
+                "enabled": prof.is_enabled(),
+                "local_managed": true,
+                "server_kind": srv_kind.as_str(),
+                "base_url": url,
+                "reachable": disc.reachable,
+                "model": prof.model,
+                "installed": installed,
+                "loaded": loaded,
+                "other_loaded_models": other_loaded,
+                "vram_conflict": vram_conflict,
+                "auto_manage_models": prof.auto_manage_models,
+                "exclusive_vram": prof.exclusive_vram,
+                "context_length": prof.context_length,
+                "flash_attention": prof.flash_attention
+            }));
+        }
+    }
+
+    let servers: Vec<&ServerModelsDiscovery> = discovered_by_key.values().map(|(_, d)| d).collect();
+
+    Ok(Json(json!({
+        "project_id": project_id,
+        "servers": servers,
+        "roles": role_statuses
+    })))
+}
+
+/// `POST /v1/admin/projects/{project_id}/inference/sync` : vérifie et pré-charge explicitement
+/// le modèle d'un rôle sur LM Studio / Ollama (humain uniquement, D010).
+pub async fn sync_project_inference_model(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(body): Json<SyncInferenceBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let Some(pack) = state.packs.get(&project_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "not_found",
+                "message": format!("projet introuvable : '{project_id}'")
+            })),
+        ));
+    };
+
+    let Some(role) = InferenceRole::from_str_slug(&body.role) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_role",
+                "message": format!(
+                    "rôle d'inférence inconnu '{}' (attendu: code_embeddings, docs_embeddings, code_summarizer, advisor)",
+                    body.role
+                )
+            })),
+        ));
+    };
+
+    let prof = pack.inference.profile_for_role(role);
+    let exclusive = body.exclusive_vram.unwrap_or(prof.exclusive_vram);
+    let report = ensure_model_loaded_with_options(prof, exclusive)
+        .await
+        .map_err(map_inference_lifecycle_error)?;
+
+    let details = json!({
+        "role": role.as_str(),
+        "model": report.model,
+        "server_kind": report.server_kind,
+        "already_loaded": report.already_loaded,
+        "loaded_now": report.loaded_now,
+        "unloaded_instances": report.unloaded_instances
+    })
+    .to_string();
+    let _ = state.db.with_conn::<(), StorageError>(|conn| {
+        let tx = conn.transaction()?;
+        let _ = insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id: &pack.project_id,
+                entity_type: "system",
+                entity_id: role.as_str(),
+                action: "admin_inference_model_synced",
+                actor: &actor,
+                pack_sha256: Some(&pack.sha256),
+                details_json: &details,
+            },
+        );
+        tx.commit()?;
+        Ok(())
+    });
+
+    Ok(Json(json!({
+        "synced": true,
+        "project_id": project_id,
+        "role": role.as_str(),
+        "report": report
+    })))
+}
+
+fn map_inference_lifecycle_error(err: InferenceError) -> ApiErrorResponse {
+    let (status, code) = match &err {
+        InferenceError::Disabled
+        | InferenceError::InvalidConfig(_)
+        | InferenceError::LifecycleUnsupported(_) => {
+            (StatusCode::BAD_REQUEST, "inference_config_error")
+        }
+        InferenceError::ModelNotInstalled { .. } => (StatusCode::NOT_FOUND, "model_not_installed"),
+        InferenceError::Http(_) | InferenceError::RemoteStatus { .. } => {
+            (StatusCode::BAD_GATEWAY, "inference_server_error")
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "inference_error"),
+    };
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": err.to_string()
+        })),
+    )
 }
 
 pub(crate) async fn probe_qdrant(qdrant_url: &str) -> bool {

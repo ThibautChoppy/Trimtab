@@ -117,8 +117,17 @@ curl "http://127.0.0.1:7420/v1/projects/<projet>/radar/findings?status=new"
 ### D. Monitoring Prometheus / VictoriaMetrics
 Scrapez directement `GET /metrics` (`text/plain; version=0.0.4`) : `trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_inbox_open`, `trimtab_code_files`, `trimtab_code_symbols`, `trimtab_code_edges`, `trimtab_replication_jobs`, `trimtab_repo_sync_status`, `trimtab_qdrant_reachable`, `trimtab_sqlite_db_bytes`, `trimtab_sqlite_wal_bytes`.
 
-### E. Brancher LM Studio ou Ollama (optionnel)
-Trimtab fonctionne intégralement sans LLM (`off`). Pour activer les embeddings Qdrant ou le Conseiller Cognitif avec un serveur local sur votre machine hôte, renseignez `http://host.docker.internal:1234/v1` (LM Studio) ou `http://host.docker.internal:11434` (Ollama) dans `packs/<projet>/inference.yaml`.
+### E. Brancher LM Studio ou Ollama + gestion native du cycle de vie VRAM (opt-in)
+Trimtab fonctionne intégralement sans LLM (`off`). Pour activer les embeddings Qdrant ou le Conseiller Cognitif / Tech Radar avec un serveur local sur votre machine hôte, renseignez `http://host.docker.internal:1234/v1` (LM Studio) ou `http://host.docker.internal:11434` (Ollama) dans `packs/<projet>/inference.yaml` — ou utilisez le bouton **« Découvrir les modèles »** dans l'UI Web (**Projets & Step 0 → Inférence**) qui liste automatiquement les modèles installés avec leur état `Chargé` / `Disponible`.
+
+Pour éviter les erreurs 400, OOM VRAM ou débordements CPU silencieux lorsqu'un autre modèle occupe la carte graphique, activez explicitement les options opt-in dans `inference.yaml` :
+```yaml
+auto_manage_models: true   # défaut false (préserve les serveurs partagés)
+exclusive_vram: true       # décharge les autres instances actives avant chargement
+context_length: 8192       # optionnel (LM Studio context_length / Ollama num_ctx)
+flash_attention: true      # optionnel (LM Studio v1)
+```
+Trimtab pilote alors automatiquement **LM Studio REST API v1** (`/api/v1/models`, `/api/v1/models/unload`, `/api/v1/models/load`) ou **Ollama** (`/api/tags`, `/api/ps`, `keep_alive: 0`) sous verrou async anti-concurrence. Vous pouvez également inspecter et pré-charger un modèle depuis l'API Admin (`GET /v1/admin/projects/{id}/inference/models`, `POST /v1/admin/projects/{id}/inference/sync` rôle `human`) et vérifier la présence de chaque modèle déclaré via `trimtab doctor`.
 
 ---
 

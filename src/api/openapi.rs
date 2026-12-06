@@ -399,6 +399,30 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/admin/inference/discover",
+        &[(
+            "get",
+            "Découverte live des modèles installés/chargés sur un serveur local LM Studio v1 ou Ollama (?preset=&base_url=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/inference/models",
+        &[(
+            "get",
+            "Découverte live des modèles locaux du projet (installés, chargés en VRAM et conflits potentiels)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/projects/{project_id}/inference/sync",
+        &[(
+            "post",
+            "Pré-charge et synchronise le modèle d'un rôle sur LM Studio / Ollama (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/packs/reload",
         &[(
             "post",

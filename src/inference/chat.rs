@@ -402,6 +402,9 @@ impl ChatProvider for ChatClient {
     ) -> BoxFuture<'a, Result<ChatResponse, InferenceError>> {
         Box::pin(async move {
             let started = Instant::now();
+            if self.profile.auto_manage_models {
+                let _ = crate::inference::ensure_model_loaded(&self.profile).await?;
+            }
             let (content, prompt_tokens, completion_tokens) = match self.profile.protocol {
                 InferenceProtocol::Off => return Err(InferenceError::Disabled),
                 InferenceProtocol::OnnxEmbedded => {

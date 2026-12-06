@@ -10,6 +10,10 @@ use serde::Serialize;
 
 use crate::config::AppConfig;
 use crate::forge::{apply_git_http_auth, sanitize_git_stderr, GitProviderKind};
+use crate::inference::lifecycle::model_matches;
+use crate::inference::{
+    detect_local_server, discover_server_models, LocalServerKind, ServerModelsDiscovery,
+};
 use crate::pack::PackRegistry;
 use crate::security::resolve_secret;
 use crate::storage::Database;
@@ -264,14 +268,17 @@ async fn check_inference(
         };
     };
 
+    let mut active_profiles = Vec::new();
     let mut active_urls: BTreeSet<String> = BTreeSet::new();
     for pack in reg.projects.values() {
         for prof in [
             &pack.inference.code_embeddings,
             &pack.inference.docs_embeddings,
+            &pack.inference.code_summarizer,
             &pack.inference.advisor,
         ] {
             if prof.is_enabled() {
+                active_profiles.push((pack.project_id.as_str(), prof));
                 if let Some(u) = prof
                     .base_url
                     .as_deref()
@@ -284,7 +291,7 @@ async fn check_inference(
         }
     }
 
-    if active_urls.is_empty() {
+    if active_profiles.is_empty() {
         return DoctorCheck {
             name: "inference".to_string(),
             status: CheckStatus::Ok,
@@ -294,30 +301,124 @@ async fn check_inference(
         };
     }
 
-    let mut unreachable = Vec::new();
-    for url in &active_urls {
-        let ok = match http {
-            Some(client) => client.get(url).send().await.is_ok(),
-            None => false,
+    let mut discovered_cache: std::collections::BTreeMap<
+        String,
+        (LocalServerKind, ServerModelsDiscovery),
+    > = std::collections::BTreeMap::new();
+    let mut unreachable = BTreeSet::new();
+    let mut missing_models = Vec::new();
+    let mut vram_conflicts = Vec::new();
+
+    for (proj_id, prof) in &active_profiles {
+        let local_kind = detect_local_server(prof).or_else(|| {
+            if prof.preset.eq_ignore_ascii_case("lmstudio") {
+                Some(LocalServerKind::LmStudio)
+            } else if prof.protocol == crate::inference::InferenceProtocol::Ollama {
+                Some(LocalServerKind::Ollama)
+            } else {
+                None
+            }
+        });
+        let Some(url) = prof
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
         };
-        if !ok {
-            unreachable.push(url.clone());
+
+        if let Some(kind) = local_kind {
+            let key = format!("{}:{url}", kind.as_str());
+            if !discovered_cache.contains_key(&key) {
+                let api_key = prof
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|v| resolve_secret(v).ok().flatten());
+                let disc = discover_server_models(kind, url, api_key.as_deref()).await;
+                discovered_cache.insert(key.clone(), (kind, disc));
+            }
+            if let Some((srv_kind, disc)) = discovered_cache.get(&key) {
+                if !disc.reachable {
+                    unreachable.insert(url.to_string());
+                    continue;
+                }
+                if let Some(declared) = prof
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let matched = disc
+                        .models
+                        .iter()
+                        .find(|m| model_matches(*srv_kind, m, declared));
+                    if matched.is_none() {
+                        missing_models.push(format!(
+                            "{proj_id}/{}: '{}' absent sur {}",
+                            prof.role.as_str(),
+                            declared,
+                            url
+                        ));
+                    } else {
+                        let others: Vec<&str> = disc
+                            .models
+                            .iter()
+                            .filter(|m| m.loaded && !model_matches(*srv_kind, m, declared))
+                            .map(|m| m.id.as_str())
+                            .collect();
+                        if !others.is_empty() && !prof.exclusive_vram {
+                            vram_conflicts.push(format!(
+                                "{proj_id}/{}: autre(s) modèle(s) en VRAM ({}) sans exclusive_vram",
+                                prof.role.as_str(),
+                                others.join(", ")
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            let ok = match http {
+                Some(client) => client.get(url).send().await.is_ok(),
+                None => false,
+            };
+            if !ok {
+                unreachable.insert(url.to_string());
+            }
         }
     }
 
-    if unreachable.is_empty() {
+    if !missing_models.is_empty() {
         DoctorCheck {
             name: "inference".to_string(),
-            status: CheckStatus::Ok,
-            details: format!("{} endpoint(s) d'inférence joignable(s)", active_urls.len()),
+            status: CheckStatus::Fail,
+            details: format!(
+                "modèle(s) déclaré(s) introuvable(s) sur le serveur : {}",
+                missing_models.join(" ; ")
+            ),
+        }
+    } else if !unreachable.is_empty() || !vram_conflicts.is_empty() {
+        let mut parts = Vec::new();
+        if !unreachable.is_empty() {
+            let urls: Vec<&str> = unreachable.iter().map(String::as_str).collect();
+            parts.push(format!("endpoint(s) injoignable(s) : {}", urls.join(", ")));
+        }
+        if !vram_conflicts.is_empty() {
+            parts.push(format!("conflit(s) VRAM : {}", vram_conflicts.join(" ; ")));
+        }
+        DoctorCheck {
+            name: "inference".to_string(),
+            status: CheckStatus::Warn,
+            details: parts.join(" | "),
         }
     } else {
         DoctorCheck {
             name: "inference".to_string(),
-            status: CheckStatus::Warn,
+            status: CheckStatus::Ok,
             details: format!(
-                "endpoint(s) d'inférence injoignable(s) : {}",
-                unreachable.join(", ")
+                "{} endpoint(s) d'inférence joignable(s) et {} profil(s) vérifié(s)",
+                active_urls.len(),
+                active_profiles.len()
             ),
         }
     }

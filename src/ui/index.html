@@ -683,9 +683,12 @@ body.oidc-locked .view{display:none!important}
           </div>
 
           <div id="wizStep-6" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
-            <div class="meta">Configurez vos modèles locaux (LM Studio, Ollama) ou API cloud (zéro clé en dur : indiquez uniquement <span class="mono">api_key_env</span>) :</div>
+            <div class="meta">Configurez vos modèles locaux (LM Studio v1, Ollama) ou API cloud (zéro clé en dur : indiquez uniquement <span class="mono">api_key_env</span>). Cliquez sur <strong>Découvrir les modèles</strong> pour sélectionner directement un modèle installé sur votre serveur local :</div>
             <div class="item-card">
-              <strong>Embeddings Code (et Docs)</strong>
+              <div class="between">
+                <strong>Embeddings Code (et Docs)</strong>
+                <button class="sm ok" id="btnWizDiscoverEmb" type="button">🔍 Découvrir les modèles</button>
+              </div>
               <div class="grid-2" style="gap:8px">
                 <select id="wizEmbPreset">
                   <option value="off">off (100 % déterministe sans LLM)</option>
@@ -695,13 +698,24 @@ body.oidc-locked .view{display:none!important}
                   <option value="huggingface">HuggingFace / TEI</option>
                 </select>
                 <input id="wizEmbModel" placeholder="Modèle (ex. nomic-embed-code)">
+                <select id="wizEmbModelSelect" title="Modèles découverts sur le serveur local"><option value="">— Modèles découverts (cliquez Découvrir) —</option></select>
                 <input id="wizEmbUrl" placeholder="base_url optionnel (surcharge preset)">
                 <input id="wizEmbKeyEnv" placeholder="api_key_env optionnel (ex. OPENAI_API_KEY)">
+                <input id="wizEmbCtx" type="number" min="256" max="1048576" placeholder="context_length optionnel (ex. 8192)">
               </div>
-              <label class="row" style="font-size:12px"><input type="checkbox" id="wizDocsInherit" checked> Réutiliser ce modèle pour les embeddings du vault (docs_embeddings)</label>
+              <div id="wizEmbDiscoveredBadges" class="row"></div>
+              <div class="row" style="font-size:12px">
+                <label class="row"><input type="checkbox" id="wizDocsInherit" checked> Réutiliser pour docs_embeddings</label>
+                <label class="row" title="Charge automatiquement le modèle déclaré avant inférence (LM Studio v1 / Ollama)"><input type="checkbox" id="wizEmbAutoManage"> auto_manage_models</label>
+                <label class="row" title="Décharge les autres modèles en VRAM avant chargement (anti-OOM)"><input type="checkbox" id="wizEmbExclusiveVram"> exclusive_vram</label>
+                <label class="row" title="Active Flash Attention au chargement (LM Studio)"><input type="checkbox" id="wizEmbFlashAttn"> flash_attention</label>
+              </div>
             </div>
             <div class="item-card">
-              <strong>Conseiller Cognitif &amp; Synthèse Tech Radar (advisory_only)</strong>
+              <div class="between">
+                <strong>Conseiller Cognitif &amp; Synthèse Tech Radar (advisory_only)</strong>
+                <button class="sm ok" id="btnWizDiscoverAdv" type="button">🔍 Découvrir les modèles</button>
+              </div>
               <div class="grid-2" style="gap:8px">
                 <select id="wizAdvPreset">
                   <option value="off">off (mode structuré déterministe)</option>
@@ -713,8 +727,16 @@ body.oidc-locked .view{display:none!important}
                   <option value="openrouter">OpenRouter</option>
                 </select>
                 <input id="wizAdvModel" placeholder="Modèle (ex. qwen2.5-coder:14b)">
+                <select id="wizAdvModelSelect" title="Modèles découverts sur le serveur local"><option value="">— Modèles découverts (cliquez Découvrir) —</option></select>
                 <input id="wizAdvUrl" placeholder="base_url optionnel">
                 <input id="wizAdvKeyEnv" placeholder="api_key_env optionnel">
+                <input id="wizAdvCtx" type="number" min="256" max="1048576" placeholder="context_length optionnel (ex. 16384)">
+              </div>
+              <div id="wizAdvDiscoveredBadges" class="row"></div>
+              <div class="row" style="font-size:12px">
+                <label class="row" title="Charge automatiquement le modèle déclaré avant inférence (LM Studio v1 / Ollama)"><input type="checkbox" id="wizAdvAutoManage"> auto_manage_models</label>
+                <label class="row" title="Décharge les autres modèles en VRAM avant chargement (anti-OOM)"><input type="checkbox" id="wizAdvExclusiveVram"> exclusive_vram</label>
+                <label class="row" title="Active Flash Attention au chargement (LM Studio)"><input type="checkbox" id="wizAdvFlashAttn"> flash_attention</label>
               </div>
             </div>
           </div>
@@ -2085,15 +2107,52 @@ function renderAdminPackTab(pk, st) {
       </tr>`).join("")}</tbody></table>` : '<div class="empty">Aucune ressource déclarée dans resources.yaml.</div>';
   } else if (tab === "inference") {
     const inf = pk.inference || {};
-    box.innerHTML = `<table>
-      <thead><tr><th>Rôle</th><th>Protocole</th><th>Modèle</th><th>URL / Dossier</th><th>Empreinte</th></tr></thead>
-      <tbody>${Object.entries(inf).map(([role, p]) => `<tr>
-        <td class="mono"><strong>${esc(role)}</strong></td>
-        <td><span class="badge ${p.enabled ? "ok" : ""}">${esc(p.protocol)}</span></td>
-        <td class="mono">${esc(p.model || "—")}</td>
-        <td class="mono">${esc(p.base_url || p.model_dir || "—")}</td>
-        <td class="mono">${esc(p.model_fingerprint)}</td>
-      </tr>`).join("")}</tbody></table>`;
+    box.innerHTML = `
+      <div class="between" style="margin-bottom:8px">
+        <div class="meta">Cycle de vie VRAM opt-in (<span class="mono">auto_manage_models</span> / <span class="mono">exclusive_vram</span>) compatible LM Studio REST API v1 &amp; Ollama.</div>
+        <button class="sm ok" id="btnAdminInspectInferenceLive">🔍 Découvrir les modèles live</button>
+      </div>
+      <table>
+        <thead><tr><th>Rôle</th><th>Protocole</th><th>Modèle</th><th>Cycle de vie VRAM</th><th>URL / Dossier</th><th>Action</th></tr></thead>
+        <tbody>${Object.entries(inf).map(([role, p]) => `<tr>
+          <td class="mono"><strong>${esc(role)}</strong></td>
+          <td><span class="badge ${p.enabled ? "ok" : ""}">${esc(p.protocol)}</span></td>
+          <td class="mono">${esc(p.model || "—")}</td>
+          <td>
+            ${p.auto_manage_models ? '<span class="badge ok">auto_manage</span>' : '<span class="badge">manuel</span>'}
+            ${p.exclusive_vram ? '<span class="badge warn">exclusive_vram</span>' : ""}
+            ${p.context_length ? `<span class="badge mono">ctx:${p.context_length}</span>` : ""}
+          </td>
+          <td class="mono">${esc(p.base_url || p.model_dir || "—")}</td>
+          <td>${p.enabled ? `<button class="sm primary" data-sync-inference-role="${esc(role)}">⚡ Sync / Charger</button>` : "—"}</td>
+        </tr>`).join("")}</tbody>
+      </table>
+      <div id="adminInferenceLiveBox" style="margin-top:10px"></div>`;
+    $("btnAdminInspectInferenceLive")?.addEventListener("click", async () => {
+      const liveBox = $("adminInferenceLiveBox");
+      if (liveBox) liveBox.innerHTML = '<div class="meta">Interrogation des serveurs locaux…</div>';
+      try {
+        const res = await api(`/v1/admin/projects/${encodeURIComponent(pk.project_id)}/inference/models`);
+        const servers = res.servers || [];
+        const roles = res.roles || [];
+        liveBox.innerHTML = servers.length
+          ? servers.map(s => `
+            <div class="item-card" style="margin-bottom:8px">
+              <div class="between"><strong>${esc(s.server_kind)} — <span class="mono">${esc(s.base_url)}</span></strong>
+                <span class="badge ${s.reachable ? "ok" : "danger"}">${s.reachable ? `${s.models.length} dispo • ${s.loaded_count} chargé(s)` : "Injoignable"}</span></div>
+              ${s.error ? `<div class="meta" style="color:var(--danger)">${esc(s.error)}</div>` : ""}
+              <div class="row">${(s.models || []).map(m => `<span class="badge ${m.loaded ? "ok" : ""}">${m.loaded ? "Chargé" : "Disponible"} · ${esc(m.id)} (${esc(m.model_type)})</span>`).join("")}</div>
+            </div>`).join("") +
+            roles.filter(r => r.local_managed).map(r => `
+              <div class="meta">• <strong class="mono">${esc(r.role)}</strong> (${esc(r.model || "—")}) :
+                ${r.loaded ? '<span class="badge ok">Chargé en VRAM</span>' : r.installed ? '<span class="badge accent">Disponible (non chargé)</span>' : '<span class="badge danger">Absent du serveur</span>'}
+                ${r.vram_conflict ? `<span class="badge warn">Conflit VRAM potentiel (${(r.other_loaded_models || []).map(esc).join(", ")})</span>` : ""}
+              </div>`).join("")
+          : '<div class="empty">Aucun serveur local LM Studio / Ollama configuré sur ce projet.</div>';
+      } catch (err) {
+        if (liveBox) liveBox.innerHTML = `<div class="meta" style="color:var(--danger)">${esc(err.message)}</div>`;
+      }
+    });
   } else if (tab === "repos") {
     const repos = pk.repos?.repositories || [];
     box.innerHTML = repos.length ? `<table>
@@ -2512,8 +2571,14 @@ function resetProjectWizard() {
   state.wizVaults = [{ id: "principal", name: "Vault Projet", path: "/vault", role: "docs" }];
   state.wizResources = [];
   $("wizEmbPreset").value = "off"; $("wizEmbModel").value = ""; $("wizEmbUrl").value = ""; $("wizEmbKeyEnv").value = "";
+  $("wizEmbCtx").value = ""; $("wizEmbAutoManage").checked = false; $("wizEmbExclusiveVram").checked = false; $("wizEmbFlashAttn").checked = false;
+  $("wizEmbModelSelect").innerHTML = '<option value="">— Modèles découverts (cliquez Découvrir) —</option>';
+  $("wizEmbDiscoveredBadges").innerHTML = "";
   $("wizDocsInherit").checked = true;
   $("wizAdvPreset").value = "off"; $("wizAdvModel").value = ""; $("wizAdvUrl").value = ""; $("wizAdvKeyEnv").value = "";
+  $("wizAdvCtx").value = ""; $("wizAdvAutoManage").checked = false; $("wizAdvExclusiveVram").checked = false; $("wizAdvFlashAttn").checked = false;
+  $("wizAdvModelSelect").innerHTML = '<option value="">— Modèles découverts (cliquez Découvrir) —</option>';
+  $("wizAdvDiscoveredBadges").innerHTML = "";
   $("wizValidationBox").innerHTML = "";
   renderWizLists();
   setWizStep(1);
@@ -2541,6 +2606,10 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   $("wizEmbModel").value = emb.model || "";
   $("wizEmbUrl").value = emb.base_url || "";
   $("wizEmbKeyEnv").value = emb.api_key_env || "";
+  $("wizEmbCtx").value = emb.context_length || "";
+  $("wizEmbAutoManage").checked = Boolean(emb.auto_manage_models);
+  $("wizEmbExclusiveVram").checked = Boolean(emb.exclusive_vram);
+  $("wizEmbFlashAttn").checked = Boolean(emb.flash_attention);
   $("wizDocsInherit").checked = true;
 
   const adv = pk.inference?.advisor || {};
@@ -2548,6 +2617,10 @@ async function loadProjectIntoWizard(projectId, duplicateAsNew = false) {
   $("wizAdvModel").value = adv.model || "";
   $("wizAdvUrl").value = adv.base_url || "";
   $("wizAdvKeyEnv").value = adv.api_key_env || "";
+  $("wizAdvCtx").value = adv.context_length || "";
+  $("wizAdvAutoManage").checked = Boolean(adv.auto_manage_models);
+  $("wizAdvExclusiveVram").checked = Boolean(adv.exclusive_vram);
+  $("wizAdvFlashAttn").checked = Boolean(adv.flash_attention);
 
   $("wizValidationBox").innerHTML = "";
   renderWizLists();
@@ -2602,14 +2675,22 @@ function collectWizardDraft() {
         preset: embPreset,
         model: $("wizEmbModel").value.trim() || null,
         base_url: $("wizEmbUrl").value.trim() || null,
-        api_key_env: $("wizEmbKeyEnv").value.trim() || null
+        api_key_env: $("wizEmbKeyEnv").value.trim() || null,
+        auto_manage_models: $("wizEmbAutoManage").checked,
+        exclusive_vram: $("wizEmbExclusiveVram").checked,
+        context_length: $("wizEmbCtx").value ? Number($("wizEmbCtx").value) : null,
+        flash_attention: $("wizEmbFlashAttn").checked ? true : null
       },
       docs_embeddings_inherit: $("wizDocsInherit").checked,
       advisor: {
         preset: advPreset,
         model: $("wizAdvModel").value.trim() || null,
         base_url: $("wizAdvUrl").value.trim() || null,
-        api_key_env: $("wizAdvKeyEnv").value.trim() || null
+        api_key_env: $("wizAdvKeyEnv").value.trim() || null,
+        auto_manage_models: $("wizAdvAutoManage").checked,
+        exclusive_vram: $("wizAdvExclusiveVram").checked,
+        context_length: $("wizAdvCtx").value ? Number($("wizAdvCtx").value) : null,
+        flash_attention: $("wizAdvFlashAttn").checked ? true : null
       }
     }
   };
@@ -2666,6 +2747,44 @@ $("btnWizBootstrapPanel").addEventListener("click", () => {
 $("btnWizCopyAgents").addEventListener("click", () => copyText($("wizBootAgentsPre").textContent, "AGENTS.md copié"));
 $("btnWizCopyClaude").addEventListener("click", () => copyText(state.bootstrapKit?.claude_md || $("wizBootAgentsPre").textContent, "CLAUDE.md copié"));
 $("btnWizCopyMcp").addEventListener("click", () => copyText($("wizBootMcpPre").textContent, "Snippet MCP copié"));
+
+async function discoverWizardModels(prefix) {
+  const preset = $(`${prefix}Preset`).value;
+  if (!["lmstudio", "ollama"].includes(preset)) {
+    toast("Sélectionnez d'abord le preset LM Studio ou Ollama pour découvrir les modèles locaux", "info");
+    return;
+  }
+  const params = new URLSearchParams({ preset });
+  const baseUrl = $(`${prefix}Url`).value.trim();
+  const keyEnv = $(`${prefix}KeyEnv`).value.trim();
+  if (baseUrl) params.set("base_url", baseUrl);
+  if (keyEnv) params.set("api_key_env", keyEnv);
+  const badgeBox = $(`${prefix}DiscoveredBadges`);
+  badgeBox.innerHTML = '<span class="meta">Découverte en cours…</span>';
+  try {
+    const disc = await api(`/v1/admin/inference/discover?${params.toString()}`);
+    const sel = $(`${prefix}ModelSelect`);
+    if (!disc.reachable) {
+      badgeBox.innerHTML = `<span class="badge danger">Serveur injoignable (${esc(disc.base_url)})</span><span class="meta">${esc(disc.error || "")}</span>`;
+      return;
+    }
+    const models = disc.models || [];
+    sel.innerHTML = '<option value="">— Choisir un modèle découvert —</option>' +
+      models.map(m => `<option value="${esc(m.id)}">[${m.loaded ? "Chargé" : "Disponible"}] ${esc(m.id)} (${esc(m.model_type)})</option>`).join("");
+    badgeBox.innerHTML = models.length
+      ? models.map(m => `<button type="button" class="sm ${m.loaded ? "ok" : ""}" data-pick-model-target="${prefix}Model" data-pick-model-id="${esc(m.id)}"><span class="badge ${m.loaded ? "ok" : ""}">${m.loaded ? "Chargé" : "Disponible"}</span> ${esc(m.id)}</button>`).join("")
+      : '<span class="meta">Aucun modèle installé sur ce serveur.</span>';
+    toast(`${models.length} modèle(s) découvert(s) (${disc.loaded_count} chargé(s))`, "ok");
+  } catch (e) {
+    badgeBox.innerHTML = `<span class="badge danger">Erreur</span><span class="meta">${esc(e.message)}</span>`;
+    toast(e.message, "err");
+  }
+}
+
+$("btnWizDiscoverEmb").addEventListener("click", () => discoverWizardModels("wizEmb"));
+$("btnWizDiscoverAdv").addEventListener("click", () => discoverWizardModels("wizAdv"));
+$("wizEmbModelSelect").addEventListener("change", () => { if ($("wizEmbModelSelect").value) $("wizEmbModel").value = $("wizEmbModelSelect").value; });
+$("wizAdvModelSelect").addEventListener("change", () => { if ($("wizAdvModelSelect").value) $("wizAdvModel").value = $("wizAdvModelSelect").value; });
 
 $("btnWizAddRule").addEventListener("click", () => {
   const id = $("wizNewRuleId").value.trim();
@@ -2917,6 +3036,29 @@ document.addEventListener("click", async e => {
   if (delVault) { state.wizVaults.splice(Number(delVault.dataset.wizDelVault), 1); renderWizLists(); return; }
   const delRes = e.target.closest("[data-wiz-del-res]");
   if (delRes) { state.wizResources.splice(Number(delRes.dataset.wizDelRes), 1); renderWizLists(); return; }
+
+  const pickModel = e.target.closest("[data-pick-model-target]");
+  if (pickModel) {
+    const inp = $(pickModel.dataset.pickModelTarget);
+    if (inp) inp.value = pickModel.dataset.pickModelId;
+    toast(`Modèle sélectionné : ${pickModel.dataset.pickModelId}`, "ok");
+    return;
+  }
+
+  const syncRole = e.target.closest("[data-sync-inference-role]");
+  if (syncRole) {
+    const role = syncRole.dataset.syncInferenceRole;
+    try {
+      toast(`Synchronisation VRAM du rôle '${role}'…`, "info");
+      const res = await api(`/v1/admin/projects/${encodeURIComponent(state.project)}/inference/sync`, {
+        method: "POST",
+        body: JSON.stringify({ role })
+      });
+      const r = res.report;
+      toast(`Modèle '${r.model}' prêt (${r.already_loaded ? "déjà chargé" : "chargé maintenant"}, déchargés: ${(r.unloaded_instances || []).length})`, "ok");
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
 });
 
 document.addEventListener("keydown", e => {

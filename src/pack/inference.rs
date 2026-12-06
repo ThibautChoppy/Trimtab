@@ -33,6 +33,18 @@ pub struct RawModelProfile {
     pub model_dir: Option<String>,
     #[serde(default)]
     pub inherit: Option<String>,
+    /// Opt-in (défaut `false`) : charge automatiquement le modèle sur LM Studio / Ollama avant inférence.
+    #[serde(default)]
+    pub auto_manage_models: bool,
+    /// Opt-in (défaut `false`) : si `true` avec `auto_manage_models: true`, décharge les autres modèles en VRAM avant chargement.
+    #[serde(default)]
+    pub exclusive_vram: bool,
+    /// Longueur de contexte optionnelle transmise lors du chargement (LM Studio `context_length` / Ollama `num_ctx`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u32>,
+    /// Active ou désactive Flash Attention au chargement (LM Studio `flash_attention`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<bool>,
 }
 
 /// Profil d'inférence résolu (après application du preset et de `inherit`).
@@ -49,6 +61,14 @@ pub struct ResolvedModelProfile {
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
     pub model_dir: Option<String>,
+    #[serde(default)]
+    pub auto_manage_models: bool,
+    #[serde(default)]
+    pub exclusive_vram: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<bool>,
 }
 
 impl ResolvedModelProfile {
@@ -65,6 +85,10 @@ impl ResolvedModelProfile {
             temperature: None,
             max_tokens: None,
             model_dir: None,
+            auto_manage_models: false,
+            exclusive_vram: false,
+            context_length: None,
+            flash_attention: None,
         }
     }
 
@@ -187,6 +211,15 @@ impl InferenceSpec {
             advisor,
         })
     }
+    /// Retourne le profil résolu correspondant au rôle demandé.
+    pub fn profile_for_role(&self, role: InferenceRole) -> &ResolvedModelProfile {
+        match role {
+            InferenceRole::CodeEmbeddings => &self.code_embeddings,
+            InferenceRole::DocsEmbeddings => &self.docs_embeddings,
+            InferenceRole::CodeSummarizer => &self.code_summarizer,
+            InferenceRole::Advisor => &self.advisor,
+        }
+    }
 }
 
 fn resolve_profile(
@@ -235,6 +268,10 @@ fn resolve_profile(
         temperature: raw.temperature,
         max_tokens: raw.max_tokens,
         model_dir: raw.model_dir.clone(),
+        auto_manage_models: raw.auto_manage_models,
+        exclusive_vram: raw.exclusive_vram,
+        context_length: raw.context_length,
+        flash_attention: raw.flash_attention,
     })
 }
 

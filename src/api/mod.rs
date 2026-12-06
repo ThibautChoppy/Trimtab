@@ -328,6 +328,18 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/projects/{project_id}/pack",
             get(admin_handlers::inspect_project_pack),
         )
+        .route(
+            "/v1/admin/inference/discover",
+            get(admin_handlers::discover_local_models),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/inference/models",
+            get(admin_handlers::inspect_project_inference_models),
+        )
+        .route(
+            "/v1/admin/projects/{project_id}/inference/sync",
+            post(admin_handlers::sync_project_inference_model),
+        )
         .route("/v1/admin/packs/reload", post(admin_handlers::reload_packs))
         .route(
             "/v1/admin/db/checkpoint",
