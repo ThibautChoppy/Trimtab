@@ -29,7 +29,7 @@ use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
-use crate::ui::{graph_explorer_js, index_html, vector_map_js};
+use crate::ui::{graph_explorer_js, index_html, math_viz_js, render_engine_js, vector_map_js};
 
 /// État partagé de l'application HTTP (4 piliers + MCP + Micro-UI).
 #[derive(Clone)]
@@ -131,6 +131,8 @@ pub struct AuthConfigResponse {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/assets/math-viz.js", get(math_viz_js))
+        .route("/assets/render-engine.js", get(render_engine_js))
         .route("/assets/graph-explorer.js", get(graph_explorer_js))
         .route("/assets/vector-map.js", get(vector_map_js))
         .route("/auth/callback", get(index_html))
@@ -230,8 +232,24 @@ pub fn router(state: AppState) -> Router {
             get(graph_handlers::get_network),
         )
         .route(
+            "/v1/projects/{project_id}/graph/blast-radius",
+            get(graph_handlers::get_blast_radius),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/semantic-drift",
+            get(graph_handlers::get_semantic_drift),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/communities/enrich",
+            post(graph_handlers::enrich_communities),
+        )
+        .route(
             "/v1/projects/{project_id}/vectors/map",
             get(memory_handlers::get_vector_map),
+        )
+        .route(
+            "/v1/projects/{project_id}/vectors/beacon",
+            post(memory_handlers::query_beacon),
         )
         .route(
             "/v1/projects/{project_id}/memory/index-vault",

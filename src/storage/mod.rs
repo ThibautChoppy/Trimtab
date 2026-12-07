@@ -12,6 +12,7 @@ use crate::pack::{LoadedPack, PackRegistry};
 
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_radar.sql");
+const MIGRATION_0003: &str = include_str!("../../migrations/0003_visualizer_v14.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -200,6 +201,9 @@ impl Database {
             "repo_sync_state",
             "replication_jobs",
             "radar_findings",
+            "vector_manifold_cache",
+            "graph_analytics_cache",
+            "community_labels_cache",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -484,6 +488,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     let migrations: &[(&str, &str)] = &[
         ("0001_init", MIGRATION_0001),
         ("0002_radar", MIGRATION_0002),
+        ("0003_visualizer_v14", MIGRATION_0003),
     ];
     for (version, sql) in migrations {
         let exists: i64 = conn.query_row(
@@ -530,6 +535,8 @@ mod tests {
             "code_edges",
             "code_files",
             "code_symbols",
+            "community_labels_cache",
+            "graph_analytics_cache",
             "inbox_items",
             "index_cursors",
             "radar_findings",
@@ -538,6 +545,7 @@ mod tests {
             "task_evidences",
             "tasks",
             "user_waits",
+            "vector_manifold_cache",
         ];
 
         assert!(tables.iter().any(|t| t == "projects"));
@@ -582,7 +590,11 @@ mod tests {
         let db2 = Database::open(&db_path).expect("reopen db");
         assert_eq!(
             db2.applied_migrations().expect("migrations"),
-            vec!["0001_init".to_string(), "0002_radar".to_string()]
+            vec![
+                "0001_init".to_string(),
+                "0002_radar".to_string(),
+                "0003_visualizer_v14".to_string(),
+            ]
         );
     }
 }

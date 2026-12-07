@@ -1,3 +1,6 @@
+pub mod bridges;
+pub mod community;
+pub mod manifold;
 pub mod memory;
 pub mod network;
 pub mod parser;
@@ -5,21 +8,31 @@ mod parser_ext;
 pub mod pca;
 pub mod qdrant;
 pub mod store;
+pub mod vector_v14;
+pub mod viz_cache;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use bridges::{
+    BlastEdge, BlastNode, BlastRadiusReport, BlastRepoImpact, CrossRepoEdge, OrphanDocEntry,
+    RepoBridgeSummary, SemanticDriftReport, SemanticTwin, UndocumentedIsland,
+};
 pub use memory::{
     CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
     SemanticCodeSearchResult, VaultIndexReport, VaultListResult, VaultNoteContent, VaultNoteEntry,
-    VaultSingleIndexSummary, VaultSummary, VectorMapGroup, VectorMapPoint, VectorMapQuery,
-    VectorMapResponse,
+    VaultSingleIndexSummary, VaultSummary,
 };
 pub use network::{
     parse_csv_filter, GraphNetworkFilter, GraphNetworkResponse, NetworkEdge, NetworkNode,
     NetworkProvenance, NetworkRepoSummary, DEFAULT_NETWORK_LIMIT_NODES, MAX_NETWORK_LIMIT_NODES,
 };
 pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest, SymbolSearchFilter};
+pub use vector_v14::{
+    BeaconNeighborHit, BeaconQuery, BeaconResponse, CommunityEnrichResponse, VectorMapEdge,
+    VectorMapGroup, VectorMapOutcome, VectorMapPoint, VectorMapQuery, VectorMapResponse,
+    MAX_VECTOR_MAP_SAMPLE,
+};
 
 /// Langages gérés par l'indexeur AST `tree-sitter` (D007, D014).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

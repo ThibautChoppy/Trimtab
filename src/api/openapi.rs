@@ -200,7 +200,31 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/graph/network",
         &[(
             "get",
-            "Graphe complet multi-dépôts borné et priorisé par degré pour visualisation 2D/3D (?repo_id=&language=&kind=&include_orphans=&limit_nodes=&q=)",
+            "Graphe complet multi-dépôts borné (jusqu'à 35 000 nœuds) avec communautés Louvain, PageRank, ponts inter-dépôts et métriques de couverture (?repo_id=&language=&kind=&include_orphans=&limit_nodes=&compact=&include_cross_edges=&q=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/blast-radius",
+        &[(
+            "get",
+            "Onde d'impact bidirectionnelle par distance de saut (upstream, downstream, tests, synthèse par dépôt) (?symbol_id=&target=&depth=&limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/semantic-drift",
+        &[(
+            "get",
+            "Radar Code <-> Documentation : jumeaux sémantiques, îlots non documentés, docs orphelines et références obsolètes",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/graph/communities/enrich",
+        &[(
+            "post",
+            "Nommage architectural optionnel des territoires/communautés via Conseiller LLM (lecture seule, cache SQLite)",
         )],
     );
     add_ops(
@@ -208,7 +232,15 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/vectors/map",
         &[(
             "get",
-            "Projection PCA 2D en Rust pur des vecteurs Qdrant (?scope=code|docs&repo_id=&vault_id=&sample_limit=)",
+            "Projection UMAP & PCA 2D/3D en Rust pur avec graphe k-NN cosinus, communautés Louvain et cache SQLite (?scope=code|docs|bi&projection=pca|umap&dims=2|3&repo_id=&vault_id=&sample_limit=&k=&include_edges=&include_both=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/vectors/beacon",
+        &[(
+            "post",
+            "Télescope Sémantique en direct : embedding requête live, top-K voisins code+docs et projection out-of-sample PCA/UMAP",
         )],
     );
     add_ops(

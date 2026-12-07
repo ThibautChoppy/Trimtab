@@ -129,6 +129,12 @@ flash_attention: true      # optionnel (LM Studio v1)
 ```
 Trimtab pilote alors automatiquement **LM Studio REST API v1** (`/api/v1/models`, `/api/v1/models/unload`, `/api/v1/models/load`) ou **Ollama** (`/api/tags`, `/api/ps`, `keep_alive: 0`) sous verrou async anti-concurrence. Vous pouvez également inspecter et pré-charger un modèle depuis l'API Admin (`GET /v1/admin/projects/{id}/inference/models`, `POST /v1/admin/projects/{id}/inference/sync` rôle `human`) et vérifier la présence de chaque modèle déclaré via `trimtab doctor`.
 
+### F. Visualiseur Graphe AST & Carte Vectorielle V1.4 (UMAP 2D/3D, Bi-Espace, 0 CDN)
+Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur instancié **WebGPU / WebGL2** avec repli **Canvas2D** fluide sur 10 000–35 000+ nœuds) :
+- **Projection UMAP ↔ PCA (2D & 3D)** en Rust pur avec cache mémoire + SQLite (`vector_manifold_cache`, en-tête `X-Trimtab-Cache: HIT|MISS`) et **morphing animé** entre géométrie globale (PCA) et voisinages cosinus locaux (UMAP k-NN) ;
+- **Communautés & Territoires** : détection multi-niveaux **Louvain** (graphe AST et graphe k-NN vectoriel), nommage déterministe **TF-IDF** hors-ligne + enrichissement optionnel par le Conseiller LLM (`POST /v1/projects/{id}/graph/communities/enrich`), enveloppes convexes douces et isolignes de densité KDE ;
+- **6 lentilles d'architecture & zoom sémantique** (*Dépôts*, *Communautés*, *Couplage*, *Ponts inter-dépôts*, *Couverture Docs/Tests*, *Îlots isolés*) avec regroupement des liens (*Edge Bundling*), onde d'impact animée (`GET /v1/projects/{id}/graph/blast-radius`), Radar Code ↔ Doc (`GET /v1/projects/{id}/graph/semantic-drift`) et **Télescope Sémantique en direct** (`POST /v1/projects/{id}/vectors/beacon`).
+
 ---
 
 ## Commandes CLI utiles (`trimtab.cmd` sous Windows / `docker compose exec -T trimtab trimtab` sous Linux)

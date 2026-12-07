@@ -1,14 +1,15 @@
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
-use crate::codegraph::{MemoryError, VectorMapQuery};
+use crate::codegraph::{BeaconQuery, MemoryError, VectorMapQuery};
 
 pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -86,10 +87,32 @@ pub struct VectorMapHttpQuery {
     pub vault_id: Option<String>,
     #[serde(default = "default_sample_limit")]
     pub sample_limit: usize,
+    #[serde(default = "default_vector_projection")]
+    pub projection: String,
+    #[serde(default = "default_vector_dims")]
+    pub dims: usize,
+    #[serde(default = "default_vector_k")]
+    pub k: usize,
+    #[serde(default)]
+    pub include_edges: bool,
+    #[serde(default)]
+    pub include_both: bool,
 }
 
 fn default_vector_scope() -> String {
     "code".to_string()
+}
+
+fn default_vector_projection() -> String {
+    "pca".to_string()
+}
+
+const fn default_vector_dims() -> usize {
+    2
+}
+
+const fn default_vector_k() -> usize {
+    12
 }
 
 const fn default_sample_limit() -> usize {
@@ -190,19 +213,43 @@ pub async fn get_vector_map(
     headers: HeaderMap,
     Path(project_id): Path<String>,
     Query(q): Query<VectorMapHttpQuery>,
-) -> Result<Json<Value>, ApiErrorResponse> {
+) -> Result<impl IntoResponse, ApiErrorResponse> {
     let _actor = extract_actor(&headers, &state.oidc).await?;
-    let res = state
+    let outcome = state
         .memory
-        .vector_map(
+        .vector_map_v14(
             &project_id,
             &VectorMapQuery {
                 scope: q.scope,
                 repo_id: q.repo_id,
                 vault_id: q.vault_id,
                 sample_limit: q.sample_limit,
+                projection: q.projection,
+                dims: q.dims,
+                k: q.k,
+                include_edges: q.include_edges,
+                include_both: q.include_both,
             },
         )
+        .await
+        .map_err(map_memory_error)?;
+
+    let mut out_headers = HeaderMap::new();
+    let cache_tag = if outcome.cache_hit { "HIT" } else { "MISS" };
+    out_headers.insert("x-trimtab-cache", HeaderValue::from_static(cache_tag));
+    Ok((out_headers, Json(json!(outcome.response))))
+}
+
+pub async fn query_beacon(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Json(body): Json<BeaconQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let res = state
+        .memory
+        .query_beacon(&project_id, &body)
         .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(res)))

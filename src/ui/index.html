@@ -123,11 +123,13 @@ tr:hover td{background:rgba(56,189,248,.04)}
 .tab{padding:5px 11px;border-radius:var(--r-sm);background:transparent;border:1px solid transparent;color:var(--muted);font-size:12.5px;cursor:pointer}
 .tab.active{background:var(--accent-bg);color:var(--accent);border-color:rgba(56,189,248,.28);font-weight:600}
 
-/* Visualiseur Graphe 2D/3D façon Obsidian & Carte Vectorielle PCA 2D (V1.3) */
+/* Visualiseur Graphe 2D/3D façon Obsidian & Carte Vectorielle UMAP/PCA (V1.4) */
 .gx-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;box-shadow:var(--shadow)}
-.gx-stage{position:relative;display:flex;height:calc(100vh - 255px);min-height:520px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg);box-shadow:var(--shadow)}
+.gx-lens-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 10px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;box-shadow:var(--shadow)}
+.gx-stage{position:relative;display:flex;height:calc(100vh - 285px);min-height:520px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg);box-shadow:var(--shadow)}
 .gx-canvas-wrap{flex:1;min-width:0;position:relative;height:100%;overflow:hidden}
-.gx-canvas-wrap canvas,.vm-stage canvas{display:block;width:100%;height:100%;cursor:grab}
+.gx-canvas-wrap canvas,.vm-stage canvas{display:block;width:100%;height:100%;cursor:grab;position:relative;z-index:1}
+.gx-canvas-wrap .gx-overlay-canvas,.vm-stage .gx-overlay-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;cursor:default}
 .gx-settings-drawer{width:300px;flex:0 0 300px;background:var(--panel);border-left:1px solid var(--line);padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:11px;font-size:12.5px}
 .gx-detail-drawer{position:absolute;left:12px;top:12px;width:325px;max-height:calc(100% - 64px);overflow-y:auto;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r);padding:12px;box-shadow:var(--shadow);display:none;flex-direction:column;gap:8px;z-index:12}
 .gx-tooltip{position:absolute;pointer-events:none;z-index:22;display:none;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r-sm);padding:7px 10px;box-shadow:var(--shadow);max-width:290px}
@@ -392,18 +394,18 @@ body.oidc-locked .view{display:none!important}
       </div>
     </section>
 
-    <!-- 4. GRAPH & MEMORY (V1.3 : Explorateur 2D/3D Obsidian + Carte Vectorielle PCA 2D + Mémoire) -->
+    <!-- 4. GRAPH & MEMORY (V1.4 : Explorateur 2D/3D WebGPU/WebGL2 + Carte Vectorielle UMAP/PCA Bi-Espace + Mémoire) -->
     <section class="view" id="view-graph">
       <div class="between" style="margin-bottom:10px">
         <div class="tabs" id="graphSubTabs" style="border-bottom:none;padding-bottom:0">
           <button class="tab active" data-gtab="network">Graphe de Code 2D / 3D</button>
-          <button class="tab" data-gtab="vectors">Carte Vectorielle 2D (PCA Qdrant)</button>
+          <button class="tab" data-gtab="vectors">Carte Vectorielle 2D / 3D (UMAP &amp; PCA)</button>
           <button class="tab" data-gtab="memory">Mémoire Hybride, Vaults &amp; Indexation</button>
         </div>
         <span class="badge accent" id="graphStatsBadge">0 symboles</span>
       </div>
 
-      <!-- SOUS-ONGLET 1 : EXPLORATEUR GRAPHE MULTI-DÉPÔTS 2D / 3D FAÇON OBSIDIAN -->
+      <!-- SOUS-ONGLET 1 : EXPLORATEUR GRAPHE MULTI-DÉPÔTS 2D / 3D HAUTE PERFORMANCE -->
       <div id="gtab-network">
         <div id="gxRoot">
           <div class="gx-toolbar">
@@ -412,19 +414,34 @@ body.oidc-locked .view{display:none!important}
               <button class="sm" id="gxBtn3d" title="Vue orbitale 3D interactive">3D</button>
               <button class="sm" id="gxBtnFit" title="Recadrer sur l'ensemble du graphe">Tout voir</button>
               <button class="sm" id="gxBtnExport" title="Exporter le graphe visible en JSON">Export JSON</button>
-              <select id="gxLimitSelect" title="Plafond de nœuds chargés (priorisés par degré)">
+              <select id="gxLimitSelect" title="Plafond de nœuds chargés (priorisés par PageRank/degré)">
                 <option value="400">Max 400 nœuds</option>
-                <option value="800" selected>Max 800 nœuds</option>
-                <option value="1500">Max 1 500 nœuds</option>
+                <option value="800">Max 800 nœuds</option>
+                <option value="1500" selected>Max 1 500 nœuds</option>
                 <option value="3000">Max 3 000 nœuds</option>
+                <option value="10000">Max 10 000 nœuds</option>
+                <option value="35000">Max 35 000 nœuds</option>
               </select>
             </div>
             <div class="row">
               <span class="badge accent" id="gxStatusBadge">Prêt</span>
+              <span class="badge" id="gxPerfBadge" title="Moteur de rendu &amp; FPS">WebGL2</span>
+              <button class="sm" id="gxBtnBridgesToggle" title="Ponts inter-dépôts &amp; Radar Code ↔ Doc">Ponts &amp; Radar Docs</button>
+              <button class="sm" id="gxBtnEnrichLlm" title="Nommer les communautés avec le conseiller LLM">✦ Nommer LLM</button>
               <button class="sm" id="gxBtnProvToggle">Provenance &amp; Dépôts</button>
               <button class="sm primary" id="gxBtnSettings">⚙ Réglages</button>
               <button class="sm" id="gxBtnReload" title="Recharger depuis l'API">↻</button>
             </div>
+          </div>
+
+          <div class="gx-lens-bar" id="gxLensBar">
+            <span class="gx-sec-title" style="margin:0 4px 0 0">Lentille :</span>
+            <button class="sm primary" data-gx-lens="repo">Dépôts</button>
+            <button class="sm" data-gx-lens="community">Communautés</button>
+            <button class="sm" data-gx-lens="coupling">Couplage</button>
+            <button class="sm" data-gx-lens="bridges">Ponts inter-dépôts</button>
+            <button class="sm" data-gx-lens="coverage">Couverture Docs/Tests</button>
+            <button class="sm" data-gx-lens="islands">Îlots isolés</button>
           </div>
 
           <div class="gx-prov-panel" id="gxProvenancePanel" style="display:none">
@@ -435,9 +452,19 @@ body.oidc-locked .view{display:none!important}
             <div class="gx-repo-grid" id="gxProvenanceRepos"></div>
           </div>
 
+          <div class="gx-prov-panel" id="gxBridgesPanel" style="display:none">
+            <div class="between" style="margin-bottom:8px">
+              <span class="gx-sec-title" style="margin:0">Ponts inter-dépôts &amp; Radar Code ↔ Documentation</span>
+              <span class="meta">Cliquer sur un pont focalise la lentille et filtre les deux dépôts</span>
+            </div>
+            <div class="gx-repo-grid" id="gxBridgesList" style="margin-bottom:10px"></div>
+            <div id="gxDriftBox"></div>
+          </div>
+
           <div class="gx-stage">
             <div class="gx-canvas-wrap">
               <canvas id="gxCanvas" aria-label="Graphe interactif multi-dépôts 2D/3D"></canvas>
+              <canvas id="gxOverlayCanvas" class="gx-overlay-canvas" aria-hidden="true"></canvas>
               <div class="gx-tooltip" id="gxTooltip"></div>
 
               <div class="gx-detail-drawer" id="gxDetailDrawer">
@@ -487,16 +514,19 @@ body.oidc-locked .view{display:none!important}
               </div>
 
               <div style="display:flex;flex-direction:column;gap:7px;border-top:1px solid var(--line);padding-top:8px">
-                <div class="gx-sec-title">Affichage</div>
+                <div class="gx-sec-title">Affichage &amp; Zoom sémantique</div>
                 <label class="row" style="font-size:12px"><input type="checkbox" id="gxIncludeOrphans" checked> Afficher les orphelins</label>
                 <div class="between">
-                  <span style="font-size:12px;color:var(--muted)">Coloration</span>
-                  <select id="gxColorBy" style="padding:3px 7px;font-size:12px">
-                    <option value="repo">Par dépôt</option>
-                    <option value="kind">Par type</option>
-                    <option value="language">Par langage</option>
+                  <span style="font-size:12px;color:var(--muted)">Niveau de détail</span>
+                  <select id="gxLodSelect" style="padding:3px 7px;font-size:12px">
+                    <option value="auto" selected>Auto (Macro → Micro)</option>
+                    <option value="macro">Macro (Continents)</option>
+                    <option value="meso">Méso (Modules)</option>
+                    <option value="micro">Micro (Symboles)</option>
                   </select>
                 </div>
+                <label class="row" style="font-size:12px"><input type="checkbox" id="gxShowHulls" checked> Enveloppes de communautés</label>
+                <label class="row" style="font-size:12px"><input type="checkbox" id="gxEdgeBundling" checked> Regroupement des liens (Bundling)</label>
                 <label class="row" style="font-size:12px"><input type="checkbox" id="gxLabelsOnZoom" checked> Libellés au zoom</label>
                 <label class="row" style="font-size:12px"><input type="checkbox" id="gxShowArrows" checked> Flèches directionnelles</label>
                 <div class="gx-slider-row">
@@ -529,40 +559,52 @@ body.oidc-locked .view{display:none!important}
         </div>
       </div>
 
-      <!-- SOUS-ONGLET 2 : CARTE VECTORIELLE 2D (PCA QDRANT) -->
+      <!-- SOUS-ONGLET 2 : CARTE VECTORIELLE UMAP / PCA BI-ESPACE -->
       <div id="gtab-vectors" style="display:none">
         <div id="vmRoot">
           <div class="gx-toolbar">
             <div class="row">
               <button class="sm primary" id="vmScopeCode">Code (AST)</button>
               <button class="sm" id="vmScopeDocs">Vaults Obsidian</button>
+              <button class="sm" id="vmScopeBi" title="Projeter Code et Docs dans un repère commun">Bi-Espace</button>
+              <button class="sm primary" id="vmProjUmap" title="Manifold k-NN non-linéaire UMAP">UMAP</button>
+              <button class="sm" id="vmProjPca" title="Projection spectrale linéaire PCA">PCA</button>
+              <button class="sm primary" id="vmDims2">2D</button>
+              <button class="sm" id="vmDims3">3D</button>
               <select id="vmGroupFilter" title="Filtrer par dépôt ou vault">
                 <option value="">Tous les dépôts</option>
               </select>
               <select id="vmSampleLimit" title="Taille d'échantillon Qdrant">
-                <option value="300">300 pts</option>
-                <option value="600" selected>600 pts</option>
-                <option value="1000">1 000 pts</option>
-                <option value="1500">1 500 pts</option>
+                <option value="600">600 pts</option>
+                <option value="1500" selected>1 500 pts</option>
+                <option value="5000">5 000 pts</option>
+                <option value="15000">15 000 pts</option>
+                <option value="35000">35 000 pts</option>
               </select>
-              <select id="vmColorBy" title="Coloration du nuage PCA">
+              <select id="vmColorBy" title="Coloration du nuage vectoriel">
+                <option value="community" selected>Couleur : Communauté</option>
                 <option value="group">Couleur : Par dépôt</option>
                 <option value="language">Couleur : Par langage</option>
                 <option value="kind">Couleur : Par type</option>
+                <option value="twins">Couleur : Jumeaux Code ↔ Doc</option>
               </select>
+              <label class="row" style="font-size:12px"><input type="checkbox" id="vmShowKnn" checked> Liens k-NN</label>
+              <label class="row" style="font-size:12px"><input type="checkbox" id="vmShowContours" checked> Contours</label>
             </div>
             <div class="row">
               <span class="badge accent" id="vmStatusBadge">Prêt</span>
+              <span class="badge" id="vmPerfBadge" title="Moteur de rendu &amp; FPS">WebGL2</span>
+              <button class="sm" id="vmBtnEnrichLlm" title="Nommer les territoires avec le conseiller LLM">✦ Nommer LLM</button>
               <button class="sm" id="vmBtnFit">Tout voir</button>
-              <button class="sm" id="vmBtnReload" title="Recalculer la projection PCA">↻</button>
+              <button class="sm" id="vmBtnReload" title="Recalculer la projection">↻</button>
             </div>
           </div>
 
           <div class="panel" style="padding:10px 12px;margin-bottom:10px;gap:8px">
             <div class="row">
-              <input id="vmQueryInput" placeholder="Projeter une requête sémantique sur la carte vectorielle (halo lumineux sur les top-K hits Qdrant)…" style="flex:1">
-              <button class="ok sm" id="vmBtnQuery">✦ Projeter top-K</button>
-              <button class="sm ghost" id="vmBtnQueryClear" title="Effacer les halos">Effacer</button>
+              <input id="vmQueryInput" placeholder="Télescope Sémantique : requête en langage naturel (projette un phare + anneaux de similarité en direct)…" style="flex:1">
+              <button class="ok sm" id="vmBtnQuery">✦ Phare live</button>
+              <button class="sm ghost" id="vmBtnQueryClear" title="Effacer le phare">Effacer</button>
             </div>
             <div class="row" id="vmSemanticHits"></div>
             <div class="between">
@@ -572,11 +614,12 @@ body.oidc-locked .view{display:none!important}
           </div>
 
           <div class="vm-stage">
-            <canvas id="vmCanvas" aria-label="Carte vectorielle 2D PCA Qdrant"></canvas>
+            <canvas id="vmCanvas" aria-label="Carte vectorielle interactive UMAP et PCA Qdrant"></canvas>
+            <canvas id="vmOverlayCanvas" class="gx-overlay-canvas" aria-hidden="true"></canvas>
             <div class="gx-tooltip" id="vmTooltip"></div>
           </div>
 
-          <div id="vmDetailBox" class="empty">Cliquez sur un point du nuage PCA pour inspecter le symbole ou ouvrir la note Obsidian.</div>
+          <div id="vmDetailBox" class="empty">Cliquez sur un point du nuage UMAP/PCA pour inspecter le symbole ou ouvrir la note Obsidian.</div>
         </div>
       </div>
 
@@ -1070,9 +1113,9 @@ body.oidc-locked .view{display:none!important}
 
 <div class="toasts" id="toasts"></div>
 
-<script src="/assets/graph-explorer.js"></script>
-<script src="/assets/vector-map.js"></script>
-<script>
+<script type="module">
+import { ObsidianGraphExplorer } from "/assets/graph-explorer.js";
+import { VectorMapExplorer } from "/assets/vector-map.js";
 const $ = id => document.getElementById(id);
 const state = {
   project: "default",
@@ -2531,30 +2574,31 @@ $("graphSubTabs")?.addEventListener("click", e => {
   if (tab && tab.dataset.gtab) setGraphSubTab(tab.dataset.gtab);
 });
 
-const graphExplorer = window.TrimtabGraphExplorer
-  ? new window.TrimtabGraphExplorer({
-      api,
-      toast,
-      getProject: () => state.project,
-      onReindexed: () => refreshAll()
-    })
-  : null;
+const vectorMap = new VectorMapExplorer({
+  api,
+  toast,
+  getProject: () => state.project,
+  onOpenNote: (vaultId, path) => openVaultNoteModal(vaultId, path).catch(e => toast(e.message, "err")),
+  onJumpToGraph: async (symName, repoId) => {
+    setGraphSubTab("network");
+    if (graphExplorer) {
+      await graphExplorer.load(false);
+      await graphExplorer.focusOrInjectSymbol(symName, repoId);
+    }
+  }
+});
 
-const vectorMap = window.TrimtabVectorMap
-  ? new window.TrimtabVectorMap({
-      api,
-      toast,
-      getProject: () => state.project,
-      onOpenNote: (vaultId, path) => openVaultNoteModal(vaultId, path).catch(e => toast(e.message, "err")),
-      onJumpToGraph: async (symName, repoId) => {
-        setGraphSubTab("network");
-        if (graphExplorer) {
-          await graphExplorer.load(false);
-          await graphExplorer.focusOrInjectSymbol(symName, repoId);
-        }
-      }
-    })
-  : null;
+const graphExplorer = new ObsidianGraphExplorer({
+  api,
+  toast,
+  getProject: () => state.project,
+  onReindexed: () => refreshAll(),
+  onOpenNote: (vaultId, path) => openVaultNoteModal(vaultId, path).catch(e => toast(e.message, "err")),
+  onTeleportToVectors: async (node) => {
+    setGraphSubTab("vectors");
+    await vectorMap.teleportFromGraphSymbol(node);
+  }
+});
 
 $("btnMemSearch").addEventListener("click", async () => {
   const q = $("memQueryInput").value.trim();

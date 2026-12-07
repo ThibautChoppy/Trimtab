@@ -86,10 +86,46 @@ pub struct GraphNetworkQuery {
     #[serde(default = "default_network_limit")]
     pub limit_nodes: usize,
     pub q: Option<String>,
+    #[serde(default)]
+    pub compact: Option<bool>,
+    #[serde(default = "default_include_cross_edges")]
+    pub include_cross_edges: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BlastRadiusQuery {
+    pub symbol_id: Option<i64>,
+    pub target: Option<String>,
+    #[serde(default = "default_blast_depth")]
+    pub depth: usize,
+    #[serde(default = "default_blast_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct EnrichCommunitiesBody {
+    #[serde(default = "default_enrich_scope")]
+    pub scope: String,
 }
 
 const fn default_include_orphans() -> bool {
     true
+}
+
+const fn default_include_cross_edges() -> bool {
+    true
+}
+
+const fn default_blast_depth() -> usize {
+    3
+}
+
+const fn default_blast_limit() -> usize {
+    180
+}
+
+fn default_enrich_scope() -> String {
+    "ast".to_string()
 }
 
 const fn default_network_limit() -> usize {
@@ -287,6 +323,8 @@ pub async fn get_network(
         include_orphans: q.include_orphans,
         limit_nodes: q.limit_nodes,
         query: q.q,
+        compact: q.compact.unwrap_or(false),
+        include_cross_edges: q.include_cross_edges,
     };
     let cg = state.codegraph.clone();
     let project_id_cl = project_id.clone();
@@ -295,4 +333,52 @@ pub async fn get_network(
         .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
         .map_err(map_codegraph_error)?;
     Ok(Json(json!(network)))
+}
+
+pub async fn get_blast_radius(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<BlastRadiusQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let cg = state.codegraph.clone();
+    let pid = project_id.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        cg.blast_radius(&pid, q.symbol_id, q.target.as_deref(), q.depth, q.limit)
+    })
+    .await
+    .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
+    .map_err(map_codegraph_error)?;
+    Ok(Json(json!(report)))
+}
+
+pub async fn get_semantic_drift(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let report = state
+        .memory
+        .semantic_drift(&project_id)
+        .await
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(report)))
+}
+
+pub async fn enrich_communities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    body: Option<Json<EnrichCommunitiesBody>>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let opts = body.map(|Json(b)| b).unwrap_or_default();
+    let res = state
+        .memory
+        .enrich_communities_with_advisor(&project_id, &opts.scope)
+        .await
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(res)))
 }

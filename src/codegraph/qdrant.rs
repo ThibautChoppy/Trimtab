@@ -8,7 +8,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::codegraph::pca::QuantizedUnitVectors;
+
 const UPSERT_BATCH_SIZE: usize = 32;
+const MAX_STREAM_SCROLL_POINTS: usize = 35_000;
+const STREAM_SCROLL_PAGE_SIZE: usize = 256;
 
 #[derive(Debug, Error)]
 pub enum QdrantError {
@@ -43,6 +47,20 @@ pub struct ScrolledPoint {
     pub payload: Value,
 }
 
+/// Métadonnées d'un point récupéré en streaming (sans garder le vecteur brut `f32` en RAM, D015).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrolledPointMeta {
+    pub id: String,
+    pub payload: Value,
+}
+
+/// Statistiques légères d'une collection Qdrant (`GET /collections/{name}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QdrantCollectionStats {
+    pub points_count: usize,
+    pub vector_size: Option<usize>,
+}
+
 /// Client REST Qdrant compact avec bascule atomique par alias de collection (D006).
 #[derive(Debug, Clone)]
 pub struct QdrantClient {
@@ -62,6 +80,43 @@ impl QdrantClient {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Lit les compteurs légers d'une collection/alias (`points_count`, `vector_size`) sans scroller les vecteurs.
+    /// Retourne `Ok(None)` si 404 ou non supporté par un mock de test.
+    pub async fn collection_info(
+        &self,
+        collection_or_alias: &str,
+    ) -> Result<Option<QdrantCollectionStats>, QdrantError> {
+        let url = format!("{}/collections/{}", self.base_url, collection_or_alias);
+        let Ok(resp) = self.http.get(&url).send().await else {
+            return Ok(None);
+        };
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            return Ok(None);
+        };
+        let Some(res) = val.get("result") else {
+            return Ok(None);
+        };
+        let points_count = res
+            .get("points_count")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0);
+        let vector_size = res
+            .get("config")
+            .and_then(|c| c.get("params"))
+            .and_then(|p| p.get("vectors"))
+            .and_then(|v| v.get("size"))
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok());
+        Ok(Some(QdrantCollectionStats {
+            points_count,
+            vector_size,
+        }))
     }
 
     /// Crée la collection physique si elle n'existe pas encore (distance Cosine).
@@ -295,6 +350,101 @@ impl QdrantClient {
         }
 
         Ok(collected)
+    }
+
+    /// Scrolle jusqu'à `35 000` points en streaming page par page et quantifie immédiatement chaque
+    /// vecteur en `i8` L2-normalisé (4× moins de RAM, zéro allocation `Vec<Vec<f32>>` globale — D015).
+    pub async fn scroll_vectors_quantized(
+        &self,
+        collection_or_alias: &str,
+        limit: usize,
+        filter: Option<Value>,
+    ) -> Result<(Vec<ScrolledPointMeta>, QuantizedUnitVectors), QdrantError> {
+        let cap = limit.clamp(1, MAX_STREAM_SCROLL_POINTS);
+        let url = format!(
+            "{}/collections/{}/points/scroll",
+            self.base_url, collection_or_alias
+        );
+
+        let mut metas = Vec::with_capacity(cap.min(1024));
+        let mut qvecs: Option<QuantizedUnitVectors> = None;
+        let mut next_offset: Option<Value> = None;
+        let max_pages = (cap / 2).max(160);
+
+        for _ in 0..max_pages {
+            let remaining = cap.saturating_sub(metas.len());
+            if remaining == 0 {
+                break;
+            }
+            let page_size = remaining.min(STREAM_SCROLL_PAGE_SIZE);
+            let mut body = json!({
+                "limit": page_size,
+                "with_payload": true,
+                "with_vector": true
+            });
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(ref f) = filter {
+                    obj.insert("filter".to_string(), f.clone());
+                }
+                if let Some(ref off) = next_offset {
+                    obj.insert("offset".to_string(), off.clone());
+                }
+            }
+
+            let resp = self.http.post(&url).json(&body).send().await?;
+            let status = resp.status();
+            if status.as_u16() == 404 {
+                return Ok((Vec::new(), QuantizedUnitVectors::new(0, 0)));
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(QdrantError::RemoteStatus {
+                    status: status.as_u16(),
+                    body: text.chars().take(240).collect(),
+                });
+            }
+
+            let parsed: QdrantScrollResponse = resp.json().await?;
+            let page = parsed.result;
+            let page_count = page.points.len();
+            for raw in page.points {
+                let Some(vector) = extract_vector(&raw.vector) else {
+                    continue;
+                };
+                if vector.is_empty() {
+                    continue;
+                }
+                let qv = qvecs
+                    .get_or_insert_with(|| QuantizedUnitVectors::new(vector.len(), cap.min(4096)));
+                if vector.len() != qv.dim() {
+                    continue;
+                }
+                qv.push_f32(&vector);
+                let id_str = match raw.id {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                metas.push(ScrolledPointMeta {
+                    id: id_str,
+                    payload: raw.payload,
+                });
+                if metas.len() >= cap {
+                    break;
+                }
+            }
+
+            match page.next_page_offset {
+                Some(off) if !off.is_null() && page_count > 0 => {
+                    next_offset = Some(off);
+                }
+                _ => break,
+            }
+        }
+
+        Ok((
+            metas,
+            qvecs.unwrap_or_else(|| QuantizedUnitVectors::new(0, 0)),
+        ))
     }
 }
 

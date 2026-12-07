@@ -10,6 +10,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::codegraph::parser::parse_source;
+use crate::codegraph::viz_cache::VizMemoryCache;
 use crate::codegraph::{
     BatchReindexReport, CodeGraphError, CodeGraphSlice, CodeLanguage, CodeSymbol, EdgeKind,
     GraphRelation, ImpactReport, ReindexReport, RepoReindexError, SymbolKind,
@@ -68,6 +69,7 @@ pub struct ReindexRepoCmd {
 pub struct CodeGraphEngine {
     pub(super) db: Database,
     pub(super) packs: PackStore,
+    pub(super) viz_cache: VizMemoryCache,
     work_dir: PathBuf,
 }
 
@@ -76,6 +78,7 @@ impl CodeGraphEngine {
         Self {
             db,
             packs: packs.into(),
+            viz_cache: VizMemoryCache::default(),
             work_dir,
         }
     }
@@ -692,7 +695,7 @@ impl CodeGraphEngine {
         }
     }
 
-    fn require_project(&self, project_id: &str) -> Result<String, CodeGraphError> {
+    pub(super) fn require_project(&self, project_id: &str) -> Result<String, CodeGraphError> {
         self.packs
             .get(project_id)
             .map(|p| p.sha256.clone())
