@@ -1,7 +1,7 @@
 //! Indexation vectorielle Qdrant (vault Obsidian hors archives + symboles code)
 //! et recherche hybride Qdrant + graphe SQLite (D003, D004, D006, D011).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::codegraph::pca::project_pca_2d;
 use crate::codegraph::qdrant::{deterministic_point_uuid, QdrantClient, QdrantError, QdrantPoint};
 use crate::codegraph::{CodeGraphEngine, CodeSymbol, EdgeKind, SymbolSearchFilter};
 use crate::domain::{ActorContext, TaskContextPacket};
@@ -49,6 +50,8 @@ pub enum MemoryError {
     NoteNotFound(String),
     #[error("chemin vault invalide ou interdit (anti-path-traversal) : {0}")]
     InvalidVaultPath(String),
+    #[error("paramètre invalide : {0}")]
+    InvalidInput(String),
     #[error("erreur d'inférence embeddings : {0}")]
     Inference(#[from] InferenceError),
     #[error("erreur Qdrant : {0}")]
@@ -170,6 +173,52 @@ pub struct SemanticCodeSearchResult {
     pub project_id: String,
     pub query: String,
     pub hits: Vec<SemanticCodeHit>,
+}
+
+/// Résumé d'un cluster/groupe (dépôt ou vault) dans la carte vectorielle 2D PCA.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VectorMapGroup {
+    pub id: String,
+    pub count: usize,
+}
+
+/// Point projeté en 2D par PCA sur les vecteurs Qdrant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VectorMapPoint {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub label: String,
+    pub group: String,
+    pub repo_id: Option<String>,
+    pub vault_id: Option<String>,
+    pub file_path: String,
+    pub language: Option<String>,
+    pub kind: Option<String>,
+    pub start_line: Option<i64>,
+}
+
+/// Réponse structurée de `GET /v1/projects/{id}/vectors/map`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VectorMapResponse {
+    pub project_id: String,
+    pub scope: String,
+    pub collection: String,
+    pub model: String,
+    pub dimensions: usize,
+    pub sample_count: usize,
+    pub explained_variance: [f64; 2],
+    pub groups: Vec<VectorMapGroup>,
+    pub points: Vec<VectorMapPoint>,
+}
+
+/// Paramètres de requête pour la carte vectorielle 2D PCA.
+#[derive(Debug, Clone)]
+pub struct VectorMapQuery {
+    pub scope: String,
+    pub repo_id: Option<String>,
+    pub vault_id: Option<String>,
+    pub sample_limit: usize,
 }
 
 /// Orchestrateur de la mémoire vectorielle Qdrant + graphe SQLite.
@@ -718,6 +767,7 @@ impl MemoryEngine {
                             "name": sym.name,
                             "qualified_name": sym.qualified_name,
                             "path": sym.file_path,
+                            "start_line": sym.start_line,
                         }),
                     });
                 }
@@ -1117,6 +1167,283 @@ impl MemoryEngine {
             }
         }
         self.codegraph.enrich_task_context(packet);
+    }
+
+    /// Récupère un échantillon borné de points avec vecteurs depuis Qdrant et calcule la projection
+    /// PCA 2D en Rust pur (V1.3, D006, D015).
+    pub async fn vector_map(
+        &self,
+        project_id: &str,
+        query: &VectorMapQuery,
+    ) -> Result<VectorMapResponse, MemoryError> {
+        let pack = self.require_pack(project_id)?;
+        let scope_norm = query.scope.trim().to_ascii_lowercase();
+        let (is_code, alias_suffix, emb_profile) = match scope_norm.as_str() {
+            "" | "code" => (true, "code", &pack.inference.code_embeddings),
+            "docs" => (false, "docs", &pack.inference.docs_embeddings),
+            other => {
+                return Err(MemoryError::InvalidInput(format!(
+                    "scope '{other}' invalide (attendu : 'code' ou 'docs')"
+                )));
+            }
+        };
+
+        let sample_limit = query.sample_limit.clamp(1, 1500);
+        let alias = qdrant_collection_alias(project_id, alias_suffix);
+        let active_collection = self
+            .read_latest_collection(project_id, if is_code { "codevec:%" } else { "vault%" })?
+            .unwrap_or_else(|| alias.clone());
+
+        let model = if emb_profile.is_enabled() {
+            emb_profile
+                .model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| emb_profile.preset.as_str().to_string())
+        } else {
+            "off".to_string()
+        };
+
+        let mut must = vec![json!({
+            "key": "project_id",
+            "match": { "value": project_id }
+        })];
+        if is_code {
+            if let Some(repo) = query
+                .repo_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                must.push(json!({
+                    "key": "repo_id",
+                    "match": { "value": repo }
+                }));
+            }
+        } else if let Some(vault) = query
+            .vault_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            must.push(json!({
+                "key": "vault_id",
+                "match": { "value": vault }
+            }));
+        }
+
+        let scrolled = self
+            .qdrant
+            .scroll_with_vectors(&alias, sample_limit, Some(json!({ "must": must })))
+            .await?;
+
+        if scrolled.is_empty() {
+            return Ok(VectorMapResponse {
+                project_id: project_id.to_string(),
+                scope: alias_suffix.to_string(),
+                collection: active_collection,
+                model,
+                dimensions: emb_profile.dimensions.unwrap_or(0),
+                sample_count: 0,
+                explained_variance: [0.0, 0.0],
+                groups: Vec::new(),
+                points: Vec::new(),
+            });
+        }
+
+        let expected_dim = scrolled.first().map_or(0, |p| p.vector.len());
+        let valid_points: Vec<_> = scrolled
+            .into_iter()
+            .filter(|p| p.vector.len() == expected_dim && expected_dim > 0)
+            .collect();
+
+        let raw_vectors: Vec<Vec<f32>> = valid_points.iter().map(|p| p.vector.clone()).collect();
+        let pca = project_pca_2d(&raw_vectors);
+
+        // Enrichissement ciblé `start_line` uniquement pour les symbol_id absents du payload Qdrant (D015).
+        let missing_symbol_ids: Vec<i64> = if is_code {
+            valid_points
+                .iter()
+                .filter(|pt| {
+                    pt.payload
+                        .get("start_line")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_none()
+                })
+                .filter_map(|pt| {
+                    pt.payload
+                        .get("symbol_id")
+                        .and_then(serde_json::Value::as_i64)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let line_lookup = if !missing_symbol_ids.is_empty() {
+            self.load_symbol_start_lines(project_id, &missing_symbol_ids)
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+
+        let mut group_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut points = Vec::with_capacity(valid_points.len());
+
+        for (pt, coord) in valid_points.into_iter().zip(pca.coords) {
+            let p = &pt.payload;
+            let file_path = p
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            let (label, group, repo_id, vault_id, language, kind, start_line) = if is_code {
+                let repo = p
+                    .get("repo_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("default")
+                    .to_string();
+                let qname = p
+                    .get("qualified_name")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| p.get("name").and_then(serde_json::Value::as_str))
+                    .unwrap_or(&file_path)
+                    .to_string();
+                let lang = p
+                    .get("language")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                let sym_kind = p
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                let start_line = p
+                    .get("start_line")
+                    .and_then(serde_json::Value::as_i64)
+                    .or_else(|| {
+                        p.get("symbol_id")
+                            .and_then(serde_json::Value::as_i64)
+                            .and_then(|sid| line_lookup.get(&sid).copied())
+                    });
+                (
+                    qname,
+                    repo.clone(),
+                    Some(repo),
+                    None,
+                    lang,
+                    sym_kind,
+                    start_line,
+                )
+            } else {
+                let vault = p
+                    .get("vault_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("default")
+                    .to_string();
+                let heading = p
+                    .get("heading")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&file_path)
+                    .to_string();
+                let role = p
+                    .get("vault_role")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("note".to_string()));
+                (
+                    heading,
+                    vault.clone(),
+                    None,
+                    Some(vault),
+                    Some("markdown".to_string()),
+                    role,
+                    None,
+                )
+            };
+
+            *group_counts.entry(group.clone()).or_insert(0) += 1;
+            points.push(VectorMapPoint {
+                id: pt.id,
+                x: coord[0],
+                y: coord[1],
+                label,
+                group,
+                repo_id,
+                vault_id,
+                file_path,
+                language,
+                kind,
+                start_line,
+            });
+        }
+
+        let mut groups: Vec<VectorMapGroup> = group_counts
+            .into_iter()
+            .map(|(id, count)| VectorMapGroup { id, count })
+            .collect();
+        groups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.id.cmp(&b.id)));
+
+        Ok(VectorMapResponse {
+            project_id: project_id.to_string(),
+            scope: alias_suffix.to_string(),
+            collection: active_collection,
+            model,
+            dimensions: expected_dim,
+            sample_count: points.len(),
+            explained_variance: pca.explained_variance,
+            groups,
+            points,
+        })
+    }
+
+    fn read_latest_collection(
+        &self,
+        project_id: &str,
+        source_like: &str,
+    ) -> Result<Option<String>, MemoryError> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT active_collection
+                     FROM index_cursors
+                     WHERE project_id = ?1 AND source_id LIKE ?2
+                     ORDER BY indexed_at DESC
+                     LIMIT 1",
+                )
+                .map_err(StorageError::from)?;
+            let col = stmt
+                .query_row(params![project_id, source_like], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(StorageError::from)?;
+            Ok(col.filter(|s| !s.is_empty()))
+        })
+    }
+
+    fn load_symbol_start_lines(
+        &self,
+        project_id: &str,
+        symbol_ids: &[i64],
+    ) -> Result<HashMap<i64, i64>, MemoryError> {
+        self.db.with_conn(|conn| {
+            let mut map = HashMap::with_capacity(symbol_ids.len());
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT start_line FROM code_symbols WHERE project_id = ?1 AND id = ?2 LIMIT 1",
+                )
+                .map_err(StorageError::from)?;
+            for &sid in symbol_ids {
+                if let Some(line) = stmt
+                    .query_row(params![project_id, sid], |r| r.get::<_, i64>(0))
+                    .optional()
+                    .map_err(StorageError::from)?
+                {
+                    map.insert(sid, line);
+                }
+            }
+            Ok(map)
+        })
     }
 
     fn require_pack(&self, project_id: &str) -> Result<Arc<LoadedPack>, MemoryError> {

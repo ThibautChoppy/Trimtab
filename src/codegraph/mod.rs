@@ -1,6 +1,8 @@
 pub mod memory;
+pub mod network;
 pub mod parser;
 mod parser_ext;
+pub mod pca;
 pub mod qdrant;
 pub mod store;
 
@@ -10,7 +12,12 @@ use thiserror::Error;
 pub use memory::{
     CodeSyncReport, HybridSearchResult, MemoryEngine, MemoryError, SemanticCodeHit,
     SemanticCodeSearchResult, VaultIndexReport, VaultListResult, VaultNoteContent, VaultNoteEntry,
-    VaultSingleIndexSummary, VaultSummary,
+    VaultSingleIndexSummary, VaultSummary, VectorMapGroup, VectorMapPoint, VectorMapQuery,
+    VectorMapResponse,
+};
+pub use network::{
+    parse_csv_filter, GraphNetworkFilter, GraphNetworkResponse, NetworkEdge, NetworkNode,
+    NetworkProvenance, NetworkRepoSummary, DEFAULT_NETWORK_LIMIT_NODES, MAX_NETWORK_LIMIT_NODES,
 };
 pub use store::{CodeGraphEngine, ReindexRepoCmd, ReindexRequest, SymbolSearchFilter};
 

@@ -29,7 +29,7 @@ use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
-use crate::ui::index_html;
+use crate::ui::{graph_explorer_js, index_html, vector_map_js};
 
 /// État partagé de l'application HTTP (4 piliers + MCP + Micro-UI).
 #[derive(Clone)]
@@ -131,6 +131,8 @@ pub struct AuthConfigResponse {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/assets/graph-explorer.js", get(graph_explorer_js))
+        .route("/assets/vector-map.js", get(vector_map_js))
         .route("/auth/callback", get(index_html))
         .route("/auth/config", get(auth_config))
         .route("/healthz", get(healthz))
@@ -222,6 +224,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/projects/{project_id}/graph/impact",
             get(graph_handlers::get_impact),
+        )
+        .route(
+            "/v1/projects/{project_id}/graph/network",
+            get(graph_handlers::get_network),
+        )
+        .route(
+            "/v1/projects/{project_id}/vectors/map",
+            get(memory_handlers::get_vector_map),
         )
         .route(
             "/v1/projects/{project_id}/memory/index-vault",

@@ -35,6 +35,14 @@ pub struct VectorHit {
     pub payload: Value,
 }
 
+/// Point récupéré via `/points/scroll` avec son vecteur d'embedding (pour projection PCA 2D).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrolledPoint {
+    pub id: String,
+    pub vector: Vec<f32>,
+    pub payload: Value,
+}
+
 /// Client REST Qdrant compact avec bascule atomique par alias de collection (D006).
 #[derive(Debug, Clone)]
 pub struct QdrantClient {
@@ -202,12 +210,143 @@ impl QdrantClient {
         let parsed: QdrantSearchResponse = resp.json().await?;
         Ok(parsed.result)
     }
+
+    /// Parcourt un échantillon borné de points avec leurs vecteurs (`scroll` avec `with_vector: true`).
+    /// Retourne un vecteur vide si la collection/alias n'existe pas encore (HTTP 404).
+    pub async fn scroll_with_vectors(
+        &self,
+        collection_or_alias: &str,
+        limit: usize,
+        filter: Option<Value>,
+    ) -> Result<Vec<ScrolledPoint>, QdrantError> {
+        let cap = limit.clamp(1, 1500);
+        let url = format!(
+            "{}/collections/{}/points/scroll",
+            self.base_url, collection_or_alias
+        );
+
+        let mut collected = Vec::with_capacity(cap.min(256));
+        let mut next_offset: Option<Value> = None;
+
+        // Pagination bornée (max 12 pages) pour maîtriser la RAM et la latence (D015).
+        for _ in 0..12 {
+            let remaining = cap.saturating_sub(collected.len());
+            if remaining == 0 {
+                break;
+            }
+            let page_size = remaining.min(256);
+            let mut body = json!({
+                "limit": page_size,
+                "with_payload": true,
+                "with_vector": true
+            });
+            if let Some(obj) = body.as_object_mut() {
+                if let Some(ref f) = filter {
+                    obj.insert("filter".to_string(), f.clone());
+                }
+                if let Some(ref off) = next_offset {
+                    obj.insert("offset".to_string(), off.clone());
+                }
+            }
+
+            let resp = self.http.post(&url).json(&body).send().await?;
+            let status = resp.status();
+            if status.as_u16() == 404 {
+                return Ok(Vec::new());
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(QdrantError::RemoteStatus {
+                    status: status.as_u16(),
+                    body: text.chars().take(240).collect(),
+                });
+            }
+
+            let parsed: QdrantScrollResponse = resp.json().await?;
+            let page = parsed.result;
+            let page_count = page.points.len();
+            for raw in page.points {
+                let Some(vector) = extract_vector(&raw.vector) else {
+                    continue;
+                };
+                if vector.is_empty() {
+                    continue;
+                }
+                let id_str = match raw.id {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                collected.push(ScrolledPoint {
+                    id: id_str,
+                    vector,
+                    payload: raw.payload,
+                });
+                if collected.len() >= cap {
+                    break;
+                }
+            }
+
+            match page.next_page_offset {
+                Some(off) if !off.is_null() && page_count > 0 => {
+                    next_offset = Some(off);
+                }
+                _ => break,
+            }
+        }
+
+        Ok(collected)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct QdrantSearchResponse {
     #[serde(default)]
     result: Vec<VectorHit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QdrantScrollResponse {
+    #[serde(default)]
+    result: QdrantScrollPage,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct QdrantScrollPage {
+    #[serde(default)]
+    points: Vec<QdrantRawScrollPoint>,
+    #[serde(default)]
+    next_page_offset: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QdrantRawScrollPoint {
+    id: Value,
+    #[serde(default)]
+    payload: Value,
+    #[serde(default)]
+    vector: Value,
+}
+
+/// Extrait le vecteur `Vec<f32>` depuis la représentation JSON Qdrant (tableau simple ou map nommée).
+fn extract_vector(raw: &Value) -> Option<Vec<f32>> {
+    if let Some(arr) = raw.as_array() {
+        return parse_f32_array(arr);
+    }
+    if let Some(obj) = raw.as_object() {
+        if let Some(first_arr) = obj.values().find_map(Value::as_array) {
+            return parse_f32_array(first_arr);
+        }
+    }
+    None
+}
+
+fn parse_f32_array(arr: &[Value]) -> Option<Vec<f32>> {
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let num = v.as_f64()?;
+        out.push(num as f32);
+    }
+    Some(out)
 }
 
 /// Génère un UUID déterministe (format canonique accepté par Qdrant) sans crate externe (D015).

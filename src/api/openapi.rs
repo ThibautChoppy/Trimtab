@@ -197,6 +197,22 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/projects/{project_id}/graph/network",
+        &[(
+            "get",
+            "Graphe complet multi-dépôts borné et priorisé par degré pour visualisation 2D/3D (?repo_id=&language=&kind=&include_orphans=&limit_nodes=&q=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/vectors/map",
+        &[(
+            "get",
+            "Projection PCA 2D en Rust pur des vecteurs Qdrant (?scope=code|docs&repo_id=&vault_id=&sample_limit=)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/projects/{project_id}/memory/index-vault",
         &[(
             "post",

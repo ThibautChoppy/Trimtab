@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::memory_handlers::map_memory_error;
 use crate::api::AppState;
-use crate::codegraph::{CodeGraphError, ReindexRepoCmd, SymbolSearchFilter};
+use crate::codegraph::{
+    parse_csv_filter, CodeGraphError, GraphNetworkFilter, ReindexRepoCmd, SymbolSearchFilter,
+    DEFAULT_NETWORK_LIMIT_NODES,
+};
 
 pub fn map_codegraph_error(err: CodeGraphError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -71,6 +74,26 @@ pub struct GraphImpactQuery {
     pub depth: usize,
     #[serde(default = "default_limit")]
     pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphNetworkQuery {
+    pub repo_id: Option<String>,
+    pub language: Option<String>,
+    pub kind: Option<String>,
+    #[serde(default = "default_include_orphans")]
+    pub include_orphans: bool,
+    #[serde(default = "default_network_limit")]
+    pub limit_nodes: usize,
+    pub q: Option<String>,
+}
+
+const fn default_include_orphans() -> bool {
+    true
+}
+
+const fn default_network_limit() -> usize {
+    DEFAULT_NETWORK_LIMIT_NODES
 }
 
 const fn default_limit() -> usize {
@@ -248,4 +271,28 @@ pub async fn get_impact(
         .impact(&project_id, &q.target, q.depth, q.limit)
         .map_err(map_codegraph_error)?;
     Ok(Json(json!(report)))
+}
+
+pub async fn get_network(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<GraphNetworkQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let filter = GraphNetworkFilter {
+        repo_ids: parse_csv_filter(q.repo_id.as_deref(), false),
+        languages: parse_csv_filter(q.language.as_deref(), true),
+        kinds: parse_csv_filter(q.kind.as_deref(), true),
+        include_orphans: q.include_orphans,
+        limit_nodes: q.limit_nodes,
+        query: q.q,
+    };
+    let cg = state.codegraph.clone();
+    let project_id_cl = project_id.clone();
+    let network = tokio::task::spawn_blocking(move || cg.graph_network(&project_id_cl, &filter))
+        .await
+        .map_err(|e| map_codegraph_error(CodeGraphError::Io(std::io::Error::other(e.to_string()))))?
+        .map_err(map_codegraph_error)?;
+    Ok(Json(json!(network)))
 }

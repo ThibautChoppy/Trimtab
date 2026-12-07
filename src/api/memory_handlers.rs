@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
-use crate::codegraph::MemoryError;
+use crate::codegraph::{MemoryError, VectorMapQuery};
 
 pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
     let (status, code) = match &err {
@@ -19,6 +19,7 @@ pub fn map_memory_error(err: MemoryError) -> ApiErrorResponse {
         MemoryError::VaultDirNotConfigured(_) | MemoryError::InvalidVaultPath(_) => {
             (StatusCode::BAD_REQUEST, "invalid_vault_dir")
         }
+        MemoryError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "bad_request"),
         MemoryError::Inference(_) => (StatusCode::BAD_REQUEST, "inference_error"),
         MemoryError::Qdrant(_) => (StatusCode::BAD_GATEWAY, "qdrant_error"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "memory_error"),
@@ -75,6 +76,24 @@ pub struct MemorySearchQuery {
     pub q: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VectorMapHttpQuery {
+    #[serde(default = "default_vector_scope")]
+    pub scope: String,
+    pub repo_id: Option<String>,
+    pub vault_id: Option<String>,
+    #[serde(default = "default_sample_limit")]
+    pub sample_limit: usize,
+}
+
+fn default_vector_scope() -> String {
+    "code".to_string()
+}
+
+const fn default_sample_limit() -> usize {
+    600
 }
 
 const fn default_limit() -> usize {
@@ -161,6 +180,29 @@ pub async fn memory_search(
     let res = state
         .memory
         .hybrid_search(&project_id, &q.q, q.limit)
+        .await
+        .map_err(map_memory_error)?;
+    Ok(Json(json!(res)))
+}
+
+pub async fn get_vector_map(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<String>,
+    Query(q): Query<VectorMapHttpQuery>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let res = state
+        .memory
+        .vector_map(
+            &project_id,
+            &VectorMapQuery {
+                scope: q.scope,
+                repo_id: q.repo_id,
+                vault_id: q.vault_id,
+                sample_limit: q.sample_limit,
+            },
+        )
         .await
         .map_err(map_memory_error)?;
     Ok(Json(json!(res)))

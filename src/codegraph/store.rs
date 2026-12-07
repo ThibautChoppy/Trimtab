@@ -66,8 +66,8 @@ pub struct ReindexRepoCmd {
 /// Gestionnaire du graphe de code (SQLite WAL + accès Git éphémère garanti par `Drop`).
 #[derive(Clone)]
 pub struct CodeGraphEngine {
-    db: Database,
-    packs: PackStore,
+    pub(super) db: Database,
+    pub(super) packs: PackStore,
     work_dir: PathBuf,
 }
 

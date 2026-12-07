@@ -123,10 +123,38 @@ tr:hover td{background:rgba(56,189,248,.04)}
 .tab{padding:5px 11px;border-radius:var(--r-sm);background:transparent;border:1px solid transparent;color:var(--muted);font-size:12.5px;cursor:pointer}
 .tab.active{background:var(--accent-bg);color:var(--accent);border-color:rgba(56,189,248,.28);font-weight:600}
 
-/* SVG Graph Canvas */
-.graph-canvas{width:100%;height:260px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
-.graph-node{cursor:pointer}
-.graph-node:hover rect{stroke:var(--accent);stroke-width:2}
+/* Visualiseur Graphe 2D/3D façon Obsidian & Carte Vectorielle PCA 2D (V1.3) */
+.gx-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;box-shadow:var(--shadow)}
+.gx-stage{position:relative;display:flex;height:calc(100vh - 255px);min-height:520px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg);box-shadow:var(--shadow)}
+.gx-canvas-wrap{flex:1;min-width:0;position:relative;height:100%;overflow:hidden}
+.gx-canvas-wrap canvas,.vm-stage canvas{display:block;width:100%;height:100%;cursor:grab}
+.gx-settings-drawer{width:300px;flex:0 0 300px;background:var(--panel);border-left:1px solid var(--line);padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:11px;font-size:12.5px}
+.gx-detail-drawer{position:absolute;left:12px;top:12px;width:325px;max-height:calc(100% - 64px);overflow-y:auto;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r);padding:12px;box-shadow:var(--shadow);display:none;flex-direction:column;gap:8px;z-index:12}
+.gx-tooltip{position:absolute;pointer-events:none;z-index:22;display:none;background:var(--panel);border:1px solid var(--line2);border-radius:var(--r-sm);padding:7px 10px;box-shadow:var(--shadow);max-width:290px}
+.gx-sec-title{font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--soft);font-weight:700;margin-top:2px}
+.gx-chips{display:flex;flex-wrap:wrap;gap:5px}
+.gx-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:99px;font-size:11.5px;background:var(--bg2);border:1px solid var(--line);color:var(--text);cursor:pointer;user-select:none}
+.gx-chip:hover{border-color:var(--accent)}
+.gx-chip.active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:600}
+.gx-chip input{margin:0;padding:0;accent-color:var(--accent)}
+.gx-swatch{width:9px;height:9px;border-radius:50%;flex:0 0 9px;display:inline-block}
+.gx-cnt{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.gx-slider-row{display:flex;flex-direction:column;gap:2px}
+.gx-slider-row input[type="range"]{width:100%;padding:0;border:none;background:transparent;accent-color:var(--accent)}
+.gx-mini-item{display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:var(--r-sm);background:var(--bg2);border:1px solid var(--line);cursor:pointer;font-size:12px;margin-bottom:4px}
+.gx-mini-item:hover{border-color:var(--accent);background:var(--accent-bg)}
+.gx-rel-list{max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
+.gx-overlay-foot{position:absolute;left:10px;right:10px;bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;pointer-events:none;z-index:8}
+.gx-mode-hint{font-size:11px;color:var(--muted);background:rgba(12,18,30,.78);padding:3px 9px;border-radius:99px;border:1px solid var(--line)}
+[data-theme="light"] .gx-mode-hint{background:rgba(255,255,255,.86)}
+.gx-legend-bar{display:flex;gap:8px;flex-wrap:wrap;background:rgba(12,18,30,.78);padding:3px 9px;border-radius:99px;border:1px solid var(--line);font-size:11px;color:var(--text)}
+[data-theme="light"] .gx-legend-bar{background:rgba(255,255,255,.88)}
+.gx-leg-item{display:inline-flex;align-items:center;gap:4px}
+.gx-prov-panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px;margin-bottom:10px;box-shadow:var(--shadow)}
+.gx-repo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;margin-top:8px}
+.gx-repo-card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r-sm);padding:9px 10px;display:flex;flex-direction:column;gap:6px}
+.vm-stage{position:relative;height:calc(100vh - 345px);min-height:420px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg);box-shadow:var(--shadow);margin-bottom:10px}
+@media(max-width:960px){.gx-stage{flex-direction:column;height:auto}.gx-canvas-wrap{height:480px}.gx-settings-drawer{width:100%;flex:none;border-left:none;border-top:1px solid var(--line)}}
 
 /* Modal & Toast */
 .modal-backdrop{position:fixed;inset:0;background:rgba(4,8,15,.68);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
@@ -364,93 +392,263 @@ body.oidc-locked .view{display:none!important}
       </div>
     </section>
 
-    <!-- 4. GRAPH & MEMORY -->
+    <!-- 4. GRAPH & MEMORY (V1.3 : Explorateur 2D/3D Obsidian + Carte Vectorielle PCA 2D + Mémoire) -->
     <section class="view" id="view-graph">
-      <div class="grid-2" style="margin-bottom:14px">
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Explorateur AST (9 langages — SQLite WAL)</h2>
-            <span class="badge accent" id="graphStatsBadge">0 symboles</span>
-          </div>
-          <div class="row">
-            <input id="graphQueryInput" placeholder="Rechercher un symbole ou un concept (ex. OidcVerifier, authentification)…" style="flex:1">
-            <button class="primary" id="btnGraphSearch">Rechercher AST</button>
-            <button class="ok" id="btnGraphSemanticSearch" title="Recherche sémantique Qdrant avec repli SQLite">✦ Sémantique</button>
-          </div>
-          <div class="row">
-            <input id="graphFilterRepo" placeholder="repo_id (optionnel)" style="width:140px">
-            <select id="graphFilterLang" title="Langage AST">
-              <option value="">Tous langages</option>
-              <option value="rust">rust</option>
-              <option value="typescript">typescript</option>
-              <option value="javascript">javascript</option>
-              <option value="python">python</option>
-              <option value="go">go</option>
-              <option value="c">c</option>
-              <option value="cpp">cpp</option>
-              <option value="java">java</option>
-              <option value="c_sharp">c_sharp</option>
-            </select>
-            <input id="graphFilterPrefix" placeholder="path_prefix (ex. src/api/)" style="flex:1;min-width:130px">
-            <span class="badge" id="graphSearchSourceBadge">AST SQLite</span>
-          </div>
-          <div id="graphResultsList" style="max-height:300px;overflow-y:auto" class="empty">Saisissez un nom de symbole ou cliquez sur Rechercher.</div>
+      <div class="between" style="margin-bottom:10px">
+        <div class="tabs" id="graphSubTabs" style="border-bottom:none;padding-bottom:0">
+          <button class="tab active" data-gtab="network">Graphe de Code 2D / 3D</button>
+          <button class="tab" data-gtab="vectors">Carte Vectorielle 2D (PCA Qdrant)</button>
+          <button class="tab" data-gtab="memory">Mémoire Hybride, Vaults &amp; Indexation</button>
         </div>
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Visualisation Relations &amp; Impact <span class="badge" id="graphFocusBadge">—</span></h2>
+        <span class="badge accent" id="graphStatsBadge">0 symboles</span>
+      </div>
+
+      <!-- SOUS-ONGLET 1 : EXPLORATEUR GRAPHE MULTI-DÉPÔTS 2D / 3D FAÇON OBSIDIAN -->
+      <div id="gtab-network">
+        <div id="gxRoot">
+          <div class="gx-toolbar">
             <div class="row">
-              <select id="impactDepthSelect" title="Profondeur BFS">
-                <option value="1">Profondeur 1</option>
-                <option value="2" selected>Profondeur 2</option>
-                <option value="3">Profondeur 3</option>
+              <button class="sm primary" id="gxBtn2d" title="Vue force-directed 2D">2D</button>
+              <button class="sm" id="gxBtn3d" title="Vue orbitale 3D interactive">3D</button>
+              <button class="sm" id="gxBtnFit" title="Recadrer sur l'ensemble du graphe">Tout voir</button>
+              <button class="sm" id="gxBtnExport" title="Exporter le graphe visible en JSON">Export JSON</button>
+              <select id="gxLimitSelect" title="Plafond de nœuds chargés (priorisés par degré)">
+                <option value="400">Max 400 nœuds</option>
+                <option value="800" selected>Max 800 nœuds</option>
+                <option value="1500">Max 1 500 nœuds</option>
+                <option value="3000">Max 3 000 nœuds</option>
               </select>
             </div>
+            <div class="row">
+              <span class="badge accent" id="gxStatusBadge">Prêt</span>
+              <button class="sm" id="gxBtnProvToggle">Provenance &amp; Dépôts</button>
+              <button class="sm primary" id="gxBtnSettings">⚙ Réglages</button>
+              <button class="sm" id="gxBtnReload" title="Recharger depuis l'API">↻</button>
+            </div>
           </div>
-          <svg class="graph-canvas" id="graphSvg" viewBox="0 0 680 260" aria-label="Graphe de relations"></svg>
-          <div id="graphImpactBox" class="empty">Sélectionnez un symbole à gauche pour explorer ses appelants, appelés et tests à relancer.</div>
+
+          <div class="gx-prov-panel" id="gxProvenancePanel" style="display:none">
+            <div class="between">
+              <div class="row" id="gxProvenanceMeta"></div>
+              <button class="sm ok" id="gxBtnReindexAll">↻ Tout réindexer</button>
+            </div>
+            <div class="gx-repo-grid" id="gxProvenanceRepos"></div>
+          </div>
+
+          <div class="gx-stage">
+            <div class="gx-canvas-wrap">
+              <canvas id="gxCanvas" aria-label="Graphe interactif multi-dépôts 2D/3D"></canvas>
+              <div class="gx-tooltip" id="gxTooltip"></div>
+
+              <div class="gx-detail-drawer" id="gxDetailDrawer">
+                <div class="between">
+                  <span class="gx-sec-title" style="margin:0">Fiche Symbole &amp; Impact</span>
+                  <button class="sm ghost" id="gxDetailClose" title="Fermer">✕</button>
+                </div>
+                <div id="gxDetailBody" style="display:flex;flex-direction:column;gap:8px"></div>
+              </div>
+
+              <div class="gx-overlay-foot">
+                <span class="gx-mode-hint" id="gxModeHint">2D : glisser fond = pan • molette = zoom • glisser un nœud = fixer</span>
+                <div class="gx-legend-bar" id="gxLegendBar"></div>
+              </div>
+            </div>
+
+            <aside class="gx-settings-drawer" id="gxSettingsDrawer">
+              <div>
+                <div class="gx-sec-title">Recherche live de nœud</div>
+                <input id="gxLiveSearch" placeholder="Filtrer nom, fichier, dépôt…" style="width:100%;margin-top:4px">
+                <div id="gxLiveMatches" style="margin-top:5px;max-height:130px;overflow-y:auto"></div>
+              </div>
+
+              <div>
+                <div class="gx-sec-title">Recherche sémantique (Qdrant)</div>
+                <div class="row" style="margin-top:4px;gap:4px">
+                  <input id="gxSemanticInput" placeholder="Concept ou comportement…" style="flex:1;min-width:0">
+                  <button class="sm ok" id="gxBtnSemantic" title="Rechercher et recentrer la caméra">✦</button>
+                  <button class="sm ghost" id="gxBtnSemanticClear" title="Effacer">✕</button>
+                </div>
+                <div id="gxSemanticResults" style="margin-top:5px;max-height:150px;overflow-y:auto"></div>
+              </div>
+
+              <div>
+                <div class="gx-sec-title">Dépôts (amas)</div>
+                <div class="gx-chips" id="gxFilterRepos" style="margin-top:4px"></div>
+              </div>
+
+              <div>
+                <div class="gx-sec-title">Types de symboles</div>
+                <div class="gx-chips" id="gxFilterKinds" style="margin-top:4px"></div>
+              </div>
+
+              <div>
+                <div class="gx-sec-title">Langages</div>
+                <div class="gx-chips" id="gxFilterLangs" style="margin-top:4px"></div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:7px;border-top:1px solid var(--line);padding-top:8px">
+                <div class="gx-sec-title">Affichage</div>
+                <label class="row" style="font-size:12px"><input type="checkbox" id="gxIncludeOrphans" checked> Afficher les orphelins</label>
+                <div class="between">
+                  <span style="font-size:12px;color:var(--muted)">Coloration</span>
+                  <select id="gxColorBy" style="padding:3px 7px;font-size:12px">
+                    <option value="repo">Par dépôt</option>
+                    <option value="kind">Par type</option>
+                    <option value="language">Par langage</option>
+                  </select>
+                </div>
+                <label class="row" style="font-size:12px"><input type="checkbox" id="gxLabelsOnZoom" checked> Libellés au zoom</label>
+                <label class="row" style="font-size:12px"><input type="checkbox" id="gxShowArrows" checked> Flèches directionnelles</label>
+                <div class="gx-slider-row">
+                  <div class="between"><span style="font-size:11.5px;color:var(--muted)">Taille des nœuds</span><span class="mono" id="gxValNodeSize">1</span></div>
+                  <input type="range" id="gxSliderNodeSize" min="0.5" max="2.2" step="0.1" value="1">
+                </div>
+                <div class="gx-slider-row">
+                  <div class="between"><span style="font-size:11.5px;color:var(--muted)">Épaisseur des liens</span><span class="mono" id="gxValEdgeWidth">1</span></div>
+                  <input type="range" id="gxSliderEdgeWidth" min="0.4" max="3" step="0.1" value="1">
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:7px;border-top:1px solid var(--line);padding-top:8px">
+                <div class="gx-sec-title">Forces</div>
+                <div class="gx-slider-row">
+                  <div class="between"><span style="font-size:11.5px;color:var(--muted)">Attraction du centre</span><span class="mono" id="gxValCenter">0.22</span></div>
+                  <input type="range" id="gxSliderCenter" min="0" max="1" step="0.05" value="0.22">
+                </div>
+                <div class="gx-slider-row">
+                  <div class="between"><span style="font-size:11.5px;color:var(--muted)">Répulsion</span><span class="mono" id="gxValRepulsion">1.15</span></div>
+                  <input type="range" id="gxSliderRepulsion" min="0.2" max="3" step="0.05" value="1.15">
+                </div>
+                <div class="gx-slider-row">
+                  <div class="between"><span style="font-size:11.5px;color:var(--muted)">Distance des liens</span><span class="mono" id="gxValLinkDist">68</span></div>
+                  <input type="range" id="gxSliderLinkDist" min="25" max="180" step="5" value="68">
+                </div>
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Recherche Hybride Mémoire (Qdrant + SQLite)</h2>
-          </div>
-          <div class="row">
-            <input id="memQueryInput" placeholder="Question ou concept (vault Obsidian + code)…" style="flex:1">
-            <button class="primary" id="btnMemSearch">Interroger</button>
-          </div>
-          <div id="memSearchResult" class="empty">Fonctionne avec Qdrant ou en repli gracieux SQLite si les embeddings sont en mode off.</div>
-          <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
-            <div class="between" style="margin-bottom:6px">
-              <strong style="font-size:12.5px">Explorateur Vaults Obsidian (`vault_list` / `vault_read`)</strong>
-              <div class="row">
-                <button class="sm" id="btnVaultRefresh">Lister les notes</button>
-                <button class="sm ok" id="btnVaultIndexAll" title="Indexer tous les vaults dans Qdrant">Indexer vaults</button>
-              </div>
+      <!-- SOUS-ONGLET 2 : CARTE VECTORIELLE 2D (PCA QDRANT) -->
+      <div id="gtab-vectors" style="display:none">
+        <div id="vmRoot">
+          <div class="gx-toolbar">
+            <div class="row">
+              <button class="sm primary" id="vmScopeCode">Code (AST)</button>
+              <button class="sm" id="vmScopeDocs">Vaults Obsidian</button>
+              <select id="vmGroupFilter" title="Filtrer par dépôt ou vault">
+                <option value="">Tous les dépôts</option>
+              </select>
+              <select id="vmSampleLimit" title="Taille d'échantillon Qdrant">
+                <option value="300">300 pts</option>
+                <option value="600" selected>600 pts</option>
+                <option value="1000">1 000 pts</option>
+                <option value="1500">1 500 pts</option>
+              </select>
+              <select id="vmColorBy" title="Coloration du nuage PCA">
+                <option value="group">Couleur : Par dépôt</option>
+                <option value="language">Couleur : Par langage</option>
+                <option value="kind">Couleur : Par type</option>
+              </select>
             </div>
-            <div class="row" style="margin-bottom:6px">
-              <select id="vaultFilterSelect" style="width:155px"><option value="">Tous les vaults</option></select>
-              <input id="vaultPrefixInput" placeholder="préfixe (ex. 01-Plan)" style="flex:1">
+            <div class="row">
+              <span class="badge accent" id="vmStatusBadge">Prêt</span>
+              <button class="sm" id="vmBtnFit">Tout voir</button>
+              <button class="sm" id="vmBtnReload" title="Recalculer la projection PCA">↻</button>
             </div>
-            <div id="vaultNotesList" style="max-height:170px;overflow-y:auto" class="empty">Cliquez sur « Lister les notes » pour parcourir les vaults du projet.</div>
           </div>
+
+          <div class="panel" style="padding:10px 12px;margin-bottom:10px;gap:8px">
+            <div class="row">
+              <input id="vmQueryInput" placeholder="Projeter une requête sémantique sur la carte vectorielle (halo lumineux sur les top-K hits Qdrant)…" style="flex:1">
+              <button class="ok sm" id="vmBtnQuery">✦ Projeter top-K</button>
+              <button class="sm ghost" id="vmBtnQueryClear" title="Effacer les halos">Effacer</button>
+            </div>
+            <div class="row" id="vmSemanticHits"></div>
+            <div class="between">
+              <div class="row" id="vmProvenanceBar"></div>
+              <div class="gx-chips" id="vmLegend"></div>
+            </div>
+          </div>
+
+          <div class="vm-stage">
+            <canvas id="vmCanvas" aria-label="Carte vectorielle 2D PCA Qdrant"></canvas>
+            <div class="gx-tooltip" id="vmTooltip"></div>
+          </div>
+
+          <div id="vmDetailBox" class="empty">Cliquez sur un point du nuage PCA pour inspecter le symbole ou ouvrir la note Obsidian.</div>
         </div>
-        <div class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">Ré-indexation Git éphémère (D012)</h2>
+      </div>
+
+      <!-- SOUS-ONGLET 3 : MÉMOIRE HYBRIDE, VAULTS & INDEXATION GIT -->
+      <div id="gtab-memory" style="display:none">
+        <div class="grid-2" style="margin-bottom:14px">
+          <div class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Recherche Hybride Mémoire (Qdrant + SQLite)</h2>
+            </div>
+            <div class="row">
+              <input id="memQueryInput" placeholder="Question ou concept (vault Obsidian + code)…" style="flex:1">
+              <button class="primary" id="btnMemSearch">Interroger</button>
+            </div>
+            <div id="memSearchResult" class="empty">Fonctionne avec Qdrant ou en repli gracieux SQLite si les embeddings sont en mode off.</div>
+            <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">
+              <div class="between" style="margin-bottom:6px">
+                <strong style="font-size:12.5px">Explorateur Vaults Obsidian (`vault_list` / `vault_read`)</strong>
+                <div class="row">
+                  <button class="sm" id="btnVaultRefresh">Lister les notes</button>
+                  <button class="sm ok" id="btnVaultIndexAll" title="Indexer tous les vaults dans Qdrant">Indexer vaults</button>
+                </div>
+              </div>
+              <div class="row" style="margin-bottom:6px">
+                <select id="vaultFilterSelect" style="width:155px"><option value="">Tous les vaults</option></select>
+                <input id="vaultPrefixInput" placeholder="préfixe (ex. 01-Plan)" style="flex:1">
+              </div>
+              <div id="vaultNotesList" style="max-height:200px;overflow-y:auto" class="empty">Cliquez sur « Lister les notes » pour parcourir les vaults du projet.</div>
+            </div>
           </div>
-          <div class="grid-2" style="gap:8px">
-            <input id="reindexRepoId" placeholder="repo_id (ex. trimtab-main)">
-            <input id="reindexBranch" placeholder="branche (optionnel, ex. main)">
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Recherche AST tabulaire &amp; Ré-indexation Git (D012)</h2>
+              <span class="badge" id="graphSearchSourceBadge">AST SQLite</span>
+            </div>
+            <div class="row">
+              <input id="graphQueryInput" placeholder="Rechercher un symbole ou un concept…" style="flex:1">
+              <button class="primary sm" id="btnGraphSearch">AST</button>
+              <button class="ok sm" id="btnGraphSemanticSearch">✦ Sémantique</button>
+            </div>
+            <div class="row">
+              <input id="graphFilterRepo" placeholder="repo_id" style="width:120px">
+              <select id="graphFilterLang" title="Langage AST">
+                <option value="">Tous langages</option>
+                <option value="rust">rust</option>
+                <option value="typescript">typescript</option>
+                <option value="javascript">javascript</option>
+                <option value="python">python</option>
+                <option value="go">go</option>
+                <option value="c">c</option>
+                <option value="cpp">cpp</option>
+                <option value="java">java</option>
+                <option value="c_sharp">c_sharp</option>
+              </select>
+              <input id="graphFilterPrefix" placeholder="path_prefix" style="flex:1;min-width:110px">
+            </div>
+            <div id="graphResultsList" style="max-height:190px;overflow-y:auto" class="empty">Cliquez un résultat pour l'ouvrir dans le graphe 2D/3D.</div>
+            <div style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px;display:flex;flex-direction:column;gap:8px">
+              <strong style="font-size:12.5px">Ré-indexation Git éphémère manuelle (D012)</strong>
+              <div class="grid-2" style="gap:8px">
+                <input id="reindexRepoId" placeholder="repo_id (ex. mon-depot)">
+                <input id="reindexBranch" placeholder="branche (optionnel, ex. main)">
+              </div>
+              <div class="row">
+                <input id="reindexUrl" placeholder="URL Git (https://... ou bundle/miroir)" style="flex:1">
+                <input id="reindexTokenEnv" placeholder="token_env (optionnel)" style="width:145px">
+                <button class="primary sm" id="btnTriggerReindex">Indexer</button>
+              </div>
+              <div id="reindexOutput" class="meta">Clone temporaire dans /tmp/trimtab-work nettoyé automatiquement au Drop.</div>
+            </div>
           </div>
-          <div class="row">
-            <input id="reindexUrl" placeholder="URL Git (https://... ou bundle/miroir)" style="flex:1">
-            <input id="reindexTokenEnv" placeholder="token_env (optionnel)" style="width:165px">
-            <button class="primary" id="btnTriggerReindex">Indexer</button>
-          </div>
-          <div id="reindexOutput" class="meta">Clone temporaire dans /tmp/trimtab-work nettoyé automatiquement au Drop.</div>
         </div>
       </div>
     </section>
@@ -872,11 +1070,14 @@ body.oidc-locked .view{display:none!important}
 
 <div class="toasts" id="toasts"></div>
 
+<script src="/assets/graph-explorer.js"></script>
+<script src="/assets/vector-map.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const state = {
   project: "default",
   view: "dashboard",
+  graphSubTab: "network",
   adminPackTab: "protocol",
   projects: [],
   tasks: [],
@@ -1300,14 +1501,40 @@ function closeModal() {
   $("modalBody").innerHTML = "";
 }
 
+function setGraphSubTab(tabName) {
+  state.graphSubTab = tabName;
+  document.querySelectorAll("#graphSubTabs .tab").forEach(t => t.classList.toggle("active", t.dataset.gtab === tabName));
+  ["network", "vectors", "memory"].forEach(k => {
+    const pane = $(`gtab-${k}`);
+    if (pane) pane.style.display = k === tabName ? "block" : "none";
+  });
+  if (tabName === "network") {
+    vectorMap?.stopLoop();
+    graphExplorer?.load(false);
+    setTimeout(() => graphExplorer?.resizeCanvas(), 20);
+  } else if (tabName === "vectors") {
+    graphExplorer?.stopLoop();
+    vectorMap?.load(false);
+    setTimeout(() => vectorMap?.resizeCanvas(), 20);
+  } else {
+    graphExplorer?.stopLoop();
+    vectorMap?.stopLoop();
+    if (!state.graphSymbols.length) runGraphSearch("").catch(() => {});
+  }
+}
+
 function setView(viewName) {
   state.view = viewName;
   $("pageTitle").textContent = VIEW_TITLES[viewName] || "Trimtab";
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${viewName}`));
   document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === viewName));
   $("sidebar").classList.remove("open");
+  if (viewName !== "graph") {
+    graphExplorer?.stopLoop();
+    vectorMap?.stopLoop();
+  }
   if (viewName === "admin") loadAdminData().catch(e => toast(e.message, "err"));
-  if (viewName === "graph" && !state.graphSymbols.length) runGraphSearch("").catch(() => {});
+  if (viewName === "graph") setGraphSubTab(state.graphSubTab || "network");
   if (viewName === "radar") loadRadarAndResources().catch(e => toast(e.message, "err"));
   if (viewName === "projects") {
     renderProjectsManager();
@@ -1847,58 +2074,11 @@ async function openVaultNoteModal(vaultId, notePath) {
 
 async function inspectSymbol(sym) {
   state.selectedSymbol = sym;
-  $("graphFocusBadge").textContent = `${sym.name} (${sym.language})`;
-  const p = encodeURIComponent(state.project);
-  const depth = $("impactDepthSelect").value || "2";
-  const [callersRes, calleesRes, impactRes] = await Promise.all([
-    api(`/v1/projects/${p}/graph/callers?symbol=${encodeURIComponent(sym.name)}&limit=12`),
-    api(`/v1/projects/${p}/graph/callees?symbol=${encodeURIComponent(sym.name)}&limit=12`),
-    api(`/v1/projects/${p}/graph/impact?target=${encodeURIComponent(sym.name)}&depth=${depth}&limit=30`)
-  ]);
-  const callers = callersRes.callers || [];
-  const callees = calleesRes.callees || [];
-  drawRelationSvg(sym, callers, callees);
-
-  const tests = impactRes.related_tests || [];
-  const impacted = impactRes.impacted_symbols || [];
-  $("graphImpactBox").innerHTML = `
-    <div class="item-card">
-      <div class="mono"><strong>${esc(sym.qualified_name)}</strong></div>
-      <div class="meta mono">${esc(sym.signature)}</div>
-      <div class="row" style="margin-top:4px">
-        <span class="badge accent">${callers.length} appelant(s)</span>
-        <span class="badge">${callees.length} appelé(s)</span>
-        <span class="badge warn">${impacted.length} impacté(s) (prof. ${depth})</span>
-        <span class="badge ok">${tests.length} test(s) lié(s)</span>
-      </div>
-      ${tests.length ? `<div class="meta"><strong>Tests à relancer :</strong> ${tests.slice(0, 6).map(t => `<span class="mono">${esc(t.name)}</span>`).join(", ")}</div>` : ""}
-    </div>`;
-}
-
-function drawRelationSvg(center, callers, callees) {
-  const svg = $("graphSvg");
-  const left = callers.slice(0, 5);
-  const right = callees.slice(0, 5);
-  const parts = [];
-  const yPos = (idx, total) => total <= 1 ? 130 : 34 + (idx * (192 / (total - 1)));
-
-  left.forEach((c, i) => {
-    const y = yPos(i, left.length);
-    const label = (c.symbol?.name || c.target_name || "?").slice(0, 22);
-    parts.push(`<line x1="185" y1="${y}" x2="255" y2="130" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>`);
-    parts.push(`<g class="graph-node" data-svg-sym="${esc(label)}"><rect x="14" y="${y - 14}" width="170" height="28" rx="6" fill="#172233" stroke="#2e425e"/><text x="24" y="${y + 4}" fill="#e8eef7" font-size="11" font-family="monospace">${esc(label)}</text></g>`);
-  });
-  right.forEach((c, i) => {
-    const y = yPos(i, right.length);
-    const label = (c.symbol?.name || c.target_name || "?").slice(0, 22);
-    parts.push(`<line x1="425" y1="130" x2="495" y2="${y}" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1.5"/>`);
-    parts.push(`<g class="graph-node" data-svg-sym="${esc(label)}"><rect x="496" y="${y - 14}" width="170" height="28" rx="6" fill="#172233" stroke="#2e425e"/><text x="506" y="${y + 4}" fill="#e8eef7" font-size="11" font-family="monospace">${esc(label)}</text></g>`);
-  });
-  const cname = center.name.slice(0, 22);
-  parts.push(`<rect x="255" y="106" width="170" height="48" rx="9" fill="#0e2a47" stroke="#38bdf8" stroke-width="2"/>`);
-  parts.push(`<text x="340" y="128" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700" font-family="monospace">${esc(cname)}</text>`);
-  parts.push(`<text x="340" y="144" text-anchor="middle" fill="#889bb5" font-size="10">${esc(center.kind)} • ${esc(center.language)}</text>`);
-  svg.innerHTML = parts.join("");
+  setGraphSubTab("network");
+  if (graphExplorer) {
+    await graphExplorer.load(false);
+    await graphExplorer.focusOrInjectSymbolObj(sym);
+  }
 }
 
 function renderRepos() {
@@ -2280,7 +2460,12 @@ $("projectSelect").addEventListener("change", () => {
   state.selectedTaskId = null;
   state.graphSymbols = [];
   state.selectedSymbol = null;
-  refreshAll();
+  refreshAll().then(() => {
+    if (state.view === "graph") {
+      if (state.graphSubTab === "network") graphExplorer?.load(true);
+      if (state.graphSubTab === "vectors") vectorMap?.load(true);
+    }
+  });
 });
 $("roleSelect").addEventListener("change", () => {
   toast(`Rôle local actif : ${$("roleSelect").value}`, "info");
@@ -2341,7 +2526,35 @@ $("btnTopNewProject").addEventListener("click", () => {
   resetProjectWizard();
   setView("projects");
 });
-$("impactDepthSelect").addEventListener("change", () => { if (state.selectedSymbol) inspectSymbol(state.selectedSymbol).catch(e => toast(e.message, "err")); });
+$("graphSubTabs")?.addEventListener("click", e => {
+  const tab = e.target.closest(".tab");
+  if (tab && tab.dataset.gtab) setGraphSubTab(tab.dataset.gtab);
+});
+
+const graphExplorer = window.TrimtabGraphExplorer
+  ? new window.TrimtabGraphExplorer({
+      api,
+      toast,
+      getProject: () => state.project,
+      onReindexed: () => refreshAll()
+    })
+  : null;
+
+const vectorMap = window.TrimtabVectorMap
+  ? new window.TrimtabVectorMap({
+      api,
+      toast,
+      getProject: () => state.project,
+      onOpenNote: (vaultId, path) => openVaultNoteModal(vaultId, path).catch(e => toast(e.message, "err")),
+      onJumpToGraph: async (symName, repoId) => {
+        setGraphSubTab("network");
+        if (graphExplorer) {
+          await graphExplorer.load(false);
+          await graphExplorer.focusOrInjectSymbol(symName, repoId);
+        }
+      }
+    })
+  : null;
 
 $("btnMemSearch").addEventListener("click", async () => {
   const q = $("memQueryInput").value.trim();
@@ -3065,7 +3278,7 @@ document.addEventListener("keydown", e => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
   if (state.oidcEnabled && !state.oidcToken) return;
   if (e.key === "r" || e.key === "R") refreshAll().then(() => toast("Actualisé", "ok"));
-  if (e.key === "/") { e.preventDefault(); setView("graph"); $("graphQueryInput").focus(); }
+  if (e.key === "/") { e.preventDefault(); setView("graph"); setGraphSubTab("network"); $("gxLiveSearch")?.focus(); }
   if (e.key === "Escape") closeModal();
 });
 
