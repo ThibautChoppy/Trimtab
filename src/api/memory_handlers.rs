@@ -142,6 +142,13 @@ pub async fn index_vault(
         )
         .await
         .map_err(map_memory_error)?;
+    state.emit_event(
+        project_id,
+        "vault",
+        "vault_indexed",
+        opts.vault_id.as_deref(),
+        &actor.actor,
+    );
     Ok(Json(json!(report)))
 }
 
@@ -190,6 +197,13 @@ pub async fn sync_code_vectors(
         .sync_code_vectors(&actor, &project_id, &body.repo_id)
         .await
         .map_err(map_memory_error)?;
+    state.emit_event(
+        project_id,
+        "codegraph",
+        "code_vectors_synced",
+        Some(&body.repo_id),
+        &actor.actor,
+    );
     Ok(Json(json!(report)))
 }
 

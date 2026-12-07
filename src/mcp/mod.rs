@@ -10,8 +10,8 @@ use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
 use crate::domain::{
     ActorContext, AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, EvidenceKind,
-    EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd, RecordEvidenceCmd, RigourProfile,
-    TaskState, TransitionTaskCmd, WaitKind,
+    EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd, RecordEvidenceCmd, ReleaseTaskCmd,
+    RigourProfile, TaskState, TransitionTaskCmd, WaitKind,
 };
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +145,7 @@ async fn execute_tool(
         }
         "create_task" => tool_create_task(state, actor, args),
         "claim_task" => tool_claim_task(state, actor, args),
+        "release_task" => tool_release_task(state, actor, args),
         "amend_task" => tool_amend_task(state, actor, args),
         "push_urgent_task" => tool_push_urgent(state, actor, args),
         "record_evidence" => tool_record_evidence(state, actor, args),
@@ -160,18 +161,27 @@ async fn execute_tool(
             Ok(json!({ "waits": waits }))
         }
         "capture_inbox" => {
+            let eff = effective_actor(actor, args);
+            let project_id = req_str(args, "project_id")?.to_string();
             let item = state
                 .engine
                 .capture_inbox(
-                    actor,
+                    &eff,
                     CaptureInboxCmd {
-                        project_id: req_str(args, "project_id")?.to_string(),
+                        project_id: project_id.clone(),
                         title: req_str(args, "title")?.to_string(),
                         body: opt_str(args, "body").unwrap_or_default().to_string(),
                         source: "mcp".to_string(),
                     },
                 )
                 .map_err(|e| e.to_string())?;
+            state.emit_event(
+                project_id,
+                "inbox",
+                "inbox_captured",
+                Some(&item.id),
+                &eff.actor,
+            );
             Ok(json!(item))
         }
         "list_inbox" => {
@@ -203,6 +213,13 @@ async fn execute_tool(
                     rep.vector_sync = sync_rep;
                     rep.vector_sync_warning = sync_warn;
                 }
+                state.emit_event(
+                    project_id,
+                    "codegraph",
+                    "codegraph_reindexed_all",
+                    None,
+                    &actor.actor,
+                );
                 Ok(json!(batch))
             } else {
                 let repo_id = req_str(args, "repo_id")?.to_string();
@@ -232,6 +249,13 @@ async fn execute_tool(
                     .await;
                 report.vector_sync = sync_rep;
                 report.vector_sync_warning = sync_warn;
+                state.emit_event(
+                    project_id,
+                    "codegraph",
+                    "codegraph_reindexed",
+                    Some(&repo_id),
+                    &actor.actor,
+                );
                 Ok(json!(report))
             }
         }
@@ -508,22 +532,38 @@ async fn execute_tool(
                 .scan_project(actor, project_id, &opts)
                 .await
                 .map_err(|e| e.to_string())?;
+            state.emit_event(project_id, "radar", "radar_scanned", None, &actor.actor);
             Ok(json!(report))
         }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
 }
 
+/// Aligne `session_id` entre l'en-tête HTTP `X-Trimtab-Session` et l'argument MCP `session_id`
+/// sans jamais modifier le rôle `human`/`agent` (D010 / D013 / trimtab-I-0003).
+fn effective_actor(actor: &ActorContext, args: &Value) -> ActorContext {
+    let mut resolved = actor.clone();
+    if let Some(sid) = opt_str(args, "session_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        resolved.session_id = Some(sid.to_string());
+    }
+    resolved
+}
+
 fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
     let profile = opt_str(args, "profile")
         .and_then(RigourProfile::from_str_slug)
         .unwrap_or(RigourProfile::Standard);
     let task = state
         .engine
         .create_task(
-            actor,
+            &eff,
             CreateTaskCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 title: req_str(args, "title")?.to_string(),
                 description: opt_str(args, "description").unwrap_or_default().to_string(),
                 profile,
@@ -535,33 +575,89 @@ fn tool_create_task(state: &AppState, actor: &ActorContext, args: &Value) -> Res
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_created",
+        Some(&task.id),
+        &eff.actor,
+    );
     Ok(json!(task))
 }
 
 fn tool_claim_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let project_id = req_str(args, "project_id")?.to_string();
+    let session_id = opt_str(args, "session_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| actor.session_id.clone())
+        .ok_or_else(|| {
+            "argument requis manquant ou vide : 'session_id' (ou en-tête X-Trimtab-Session)"
+                .to_string()
+        })?;
+    let mut eff = actor.clone();
+    eff.session_id = Some(session_id.clone());
     let task = state
         .engine
         .claim_task(
-            actor,
+            &eff,
             ClaimTaskCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 task_id: req_str(args, "task_id")?.to_string(),
                 expected_version: req_i64(args, "expected_version")?,
-                session_id: req_str(args, "session_id")?.to_string(),
+                session_id,
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_claimed",
+        Some(&task.id),
+        &eff.actor,
+    );
+    Ok(json!(task))
+}
+
+fn tool_release_task(
+    state: &AppState,
+    actor: &ActorContext,
+    args: &Value,
+) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
+    let task = state
+        .engine
+        .release_task(
+            &eff,
+            ReleaseTaskCmd {
+                project_id: project_id.clone(),
+                task_id: req_str(args, "task_id")?.to_string(),
+                expected_version: req_i64(args, "expected_version")?,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_released",
+        Some(&task.id),
+        &eff.actor,
+    );
     Ok(json!(task))
 }
 
 fn tool_amend_task(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
     let domains = args.get("domains").map(|_| opt_str_vec(args, "domains"));
     let task = state
         .engine
         .amend_task(
-            actor,
+            &eff,
             AmendTaskCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 task_id: req_str(args, "task_id")?.to_string(),
                 expected_version: req_i64(args, "expected_version")?,
                 title: opt_str(args, "title").map(str::to_string),
@@ -573,19 +669,28 @@ fn tool_amend_task(state: &AppState, actor: &ActorContext, args: &Value) -> Resu
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_amended",
+        Some(&task.id),
+        &eff.actor,
+    );
     Ok(json!(task))
 }
 
 fn tool_push_urgent(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
     let urgent_profile = opt_str(args, "urgent_profile")
         .and_then(RigourProfile::from_str_slug)
         .unwrap_or(RigourProfile::Standard);
     let (parent, urgent) = state
         .engine
         .push_urgent_task(
-            actor,
+            &eff,
             PushUrgentCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 parent_task_id: req_str(args, "parent_task_id")?.to_string(),
                 parent_expected_version: req_i64(args, "parent_expected_version")?,
                 parent_git_branch: opt_str(args, "parent_git_branch").map(str::to_string),
@@ -600,6 +705,13 @@ fn tool_push_urgent(state: &AppState, actor: &ActorContext, args: &Value) -> Res
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_urgent_pushed",
+        Some(&urgent.id),
+        &eff.actor,
+    );
     Ok(json!({ "suspended_parent": parent, "urgent_task": urgent }))
 }
 
@@ -608,6 +720,9 @@ fn tool_record_evidence(
     actor: &ActorContext,
     args: &Value,
 ) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
+    let task_id = req_str(args, "task_id")?.to_string();
     let kind = EvidenceKind::from_str_slug(req_str(args, "kind")?)
         .ok_or_else(|| "champ 'kind' invalide".to_string())?;
     let status = EvidenceStatus::from_str_slug(req_str(args, "status")?)
@@ -615,10 +730,10 @@ fn tool_record_evidence(
     let ev = state
         .engine
         .record_evidence(
-            actor,
+            &eff,
             RecordEvidenceCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
-                task_id: req_str(args, "task_id")?.to_string(),
+                project_id: project_id.clone(),
+                task_id: task_id.clone(),
                 gate_id: req_str(args, "gate_id")?.to_string(),
                 kind,
                 status,
@@ -628,6 +743,13 @@ fn tool_record_evidence(
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "evidence",
+        "evidence_recorded",
+        Some(&task_id),
+        &eff.actor,
+    );
     Ok(json!(ev))
 }
 
@@ -636,14 +758,16 @@ fn tool_transition_task(
     actor: &ActorContext,
     args: &Value,
 ) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
     let target_state = TaskState::from_str_slug(req_str(args, "target_state")?)
         .ok_or_else(|| "champ 'target_state' invalide".to_string())?;
     let task = state
         .engine
         .transition_task(
-            actor,
+            &eff,
             TransitionTaskCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 task_id: req_str(args, "task_id")?.to_string(),
                 expected_version: req_i64(args, "expected_version")?,
                 target_state,
@@ -651,10 +775,19 @@ fn tool_transition_task(
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_transitioned",
+        Some(&task.id),
+        &eff.actor,
+    );
     Ok(json!(task))
 }
 
 fn tool_open_wait(state: &AppState, actor: &ActorContext, args: &Value) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?.to_string();
     let kind = WaitKind::from_str_slug(req_str(args, "kind")?)
         .ok_or_else(|| "champ 'kind' invalide".to_string())?;
     let blocking = args
@@ -664,9 +797,9 @@ fn tool_open_wait(state: &AppState, actor: &ActorContext, args: &Value) -> Resul
     let wait = state
         .engine
         .open_wait(
-            actor,
+            &eff,
             OpenWaitCmd {
-                project_id: req_str(args, "project_id")?.to_string(),
+                project_id: project_id.clone(),
                 task_id: opt_str(args, "task_id").map(str::to_string),
                 kind,
                 blocking,
@@ -675,6 +808,13 @@ fn tool_open_wait(state: &AppState, actor: &ActorContext, args: &Value) -> Resul
             },
         )
         .map_err(|e| e.to_string())?;
+    state.emit_event(
+        project_id,
+        "wait",
+        "wait_opened",
+        Some(&wait.id),
+        &eff.actor,
+    );
     Ok(json!(wait))
 }
 
@@ -758,21 +898,36 @@ pub(crate) fn tools_catalog() -> Value {
                     "title": { "type": "string" },
                     "description": { "type": "string" },
                     "profile": { "type": "string", "enum": ["leger", "standard", "critique"] },
-                    "domains": { "type": "array", "items": { "type": "string" } }
+                    "domains": { "type": "array", "items": { "type": "string" } },
+                    "session_id": { "type": "string", "description": "Identifiant de session propriétaire optionnel (sinon en-tête X-Trimtab-Session)." }
                 }
             }
         },
         {
             "name": "claim_task",
-            "description": "Revendique une tâche pour une session agent avec verrou optimiste.",
+            "description": "Revendique une tâche pour une session agent avec verrou optimiste (aligné sur session_id ou X-Trimtab-Session).",
             "inputSchema": {
                 "type": "object",
-                "required": ["project_id", "task_id", "expected_version", "session_id"],
+                "required": ["project_id", "task_id", "expected_version"],
                 "properties": {
                     "project_id": { "type": "string" },
                     "task_id": { "type": "string" },
                     "expected_version": { "type": "integer" },
-                    "session_id": { "type": "string" }
+                    "session_id": { "type": "string", "description": "Identifiant de session (optionnel si l'en-tête X-Trimtab-Session est défini)." }
+                }
+            }
+        },
+        {
+            "name": "release_task",
+            "description": "Libère la propriété owner_session d'une tâche détenue par la session appelante.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "task_id", "expected_version"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "expected_version": { "type": "integer" },
+                    "session_id": { "type": "string", "description": "Session propriétaire de la tâche (optionnel si X-Trimtab-Session correspond)." }
                 }
             }
         },
@@ -788,7 +943,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "expected_version": { "type": "integer" },
                     "title": { "type": "string" },
                     "description_append": { "type": "string" },
-                    "next_action": { "type": "string" }
+                    "next_action": { "type": "string" },
+                    "session_id": { "type": "string", "description": "Session propriétaire de la tâche (optionnel si X-Trimtab-Session correspond)." }
                 }
             }
         },
@@ -803,7 +959,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "parent_task_id": { "type": "string" },
                     "parent_expected_version": { "type": "integer" },
                     "urgent_title": { "type": "string" },
-                    "urgent_profile": { "type": "string" }
+                    "urgent_profile": { "type": "string" },
+                    "session_id": { "type": "string", "description": "Session propriétaire de la tâche parent (optionnel si X-Trimtab-Session correspond)." }
                 }
             }
         },
@@ -819,7 +976,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "gate_id": { "type": "string" },
                     "kind": { "type": "string", "enum": ["test", "ci", "diff", "probe", "manual"] },
                     "status": { "type": "string", "enum": ["passed", "failed", "pending"] },
-                    "summary": { "type": "string" }
+                    "summary": { "type": "string" },
+                    "session_id": { "type": "string" }
                 }
             }
         },
@@ -834,7 +992,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "task_id": { "type": "string" },
                     "expected_version": { "type": "integer" },
                     "target_state": { "type": "string" },
-                    "next_action": { "type": "string" }
+                    "next_action": { "type": "string" },
+                    "session_id": { "type": "string", "description": "Session propriétaire de la tâche (optionnel si X-Trimtab-Session correspond)." }
                 }
             }
         },
@@ -849,7 +1008,8 @@ pub(crate) fn tools_catalog() -> Value {
                     "task_id": { "type": "string" },
                     "kind": { "type": "string", "enum": ["validation", "secret", "revue_visuelle", "choix"] },
                     "blocking": { "type": "boolean" },
-                    "prompt": { "type": "string" }
+                    "prompt": { "type": "string" },
+                    "session_id": { "type": "string" }
                 }
             }
         },

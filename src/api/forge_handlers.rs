@@ -108,6 +108,13 @@ pub async fn receive_webhook(
         None
     };
 
+    state.emit_event(
+        project_id,
+        "repo",
+        "webhook_received",
+        Some(&provider_slug),
+        "webhook",
+    );
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -168,6 +175,13 @@ pub async fn trigger_manual_sync(
         None
     };
 
+    state.emit_event(
+        project_id,
+        "repo",
+        "repo_sync_triggered",
+        Some(&repo_id),
+        &actor.actor,
+    );
     Ok(Json(json!({
         "enqueued": enqueued,
         "process": process
@@ -180,11 +194,18 @@ pub async fn process_jobs(
     Path(project_id): Path<String>,
     Json(body): Json<ProcessJobsBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let report = state
         .forge
         .process_pending_jobs(&project_id, body.max_jobs)
         .await
         .map_err(map_forge_error)?;
+    state.emit_event(
+        project_id,
+        "repo",
+        "replication_jobs_processed",
+        None,
+        &actor.actor,
+    );
     Ok(Json(json!(report)))
 }

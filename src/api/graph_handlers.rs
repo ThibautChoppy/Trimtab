@@ -168,6 +168,13 @@ pub async fn reindex_repo(
             rep.vector_sync = sync_rep;
             rep.vector_sync_warning = sync_warn;
         }
+        state.emit_event(
+            project_id,
+            "codegraph",
+            "codegraph_reindexed_all",
+            None,
+            &actor.actor,
+        );
         return Ok(Json(json!(batch)));
     }
 
@@ -203,6 +210,13 @@ pub async fn reindex_repo(
     report.vector_sync = sync_rep;
     report.vector_sync_warning = sync_warn;
 
+    state.emit_event(
+        project_id,
+        "codegraph",
+        "codegraph_reindexed",
+        Some(&repo_id),
+        &actor.actor,
+    );
     Ok(Json(json!(report)))
 }
 
@@ -373,12 +387,19 @@ pub async fn enrich_communities(
     Path(project_id): Path<String>,
     body: Option<Json<EnrichCommunitiesBody>>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = extract_actor(&headers, &state.oidc).await?;
     let opts = body.map(|Json(b)| b).unwrap_or_default();
     let res = state
         .memory
         .enrich_communities_with_advisor(&project_id, &opts.scope)
         .await
         .map_err(map_memory_error)?;
+    state.emit_event(
+        project_id,
+        "codegraph",
+        "communities_enriched",
+        Some(&opts.scope),
+        &actor.actor,
+    );
     Ok(Json(json!(res)))
 }

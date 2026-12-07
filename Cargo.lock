@@ -2560,11 +2560,12 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "0.1.0"
+version = "1.4.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "futures-core",
  "hex",
  "hmac",
  "http-body-util",

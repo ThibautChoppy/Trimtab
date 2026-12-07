@@ -1,6 +1,7 @@
 pub mod admin_handlers;
 pub mod advisor_handlers;
 pub mod auth;
+pub mod events;
 pub mod forge_handlers;
 pub mod graph_handlers;
 pub mod handlers;
@@ -20,6 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::advisor::AdvisorEngine;
+use crate::api::events::{LiveEvent, LIVE_BUS_CAPACITY};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
 use crate::domain::ProtocolEngine;
@@ -30,8 +32,9 @@ use crate::radar::RadarEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
 use crate::ui::{graph_explorer_js, index_html, math_viz_js, render_engine_js, vector_map_js};
+use tokio::sync::broadcast;
 
-/// État partagé de l'application HTTP (4 piliers + MCP + Micro-UI).
+/// État partagé de l'application HTTP (4 piliers + MCP + SSE temps réel + Micro-UI).
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
@@ -44,6 +47,7 @@ pub struct AppState {
     pub advisor: AdvisorEngine,
     pub radar: RadarEngine,
     pub oidc: OidcVerifier,
+    pub events: broadcast::Sender<LiveEvent>,
     pub started_at: Instant,
 }
 
@@ -76,6 +80,7 @@ impl AppState {
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+        let (events, _) = broadcast::channel(LIVE_BUS_CAPACITY);
         Ok(Self {
             config,
             db,
@@ -87,8 +92,22 @@ impl AppState {
             advisor,
             radar,
             oidc,
+            events,
             started_at: Instant::now(),
         })
+    }
+
+    /// Publie un événement temps réel sur le bus SSE sans jamais bloquer la mutation appelante.
+    pub fn emit_event(
+        &self,
+        project_id: impl Into<String>,
+        kind: &'static str,
+        action: impl Into<String>,
+        entity_id: Option<&str>,
+        actor: &str,
+    ) {
+        let ev = LiveEvent::new(project_id, kind, action, entity_id, actor);
+        let _ = self.events.send(ev);
     }
 }
 
@@ -142,6 +161,10 @@ pub fn router(state: AppState) -> Router {
         .route("/openapi.json", get(serve_openapi))
         .route("/mcp", post(handle_mcp_http))
         .route("/v1/projects", get(handlers::list_projects))
+        .route(
+            "/v1/projects/{project_id}/events",
+            get(events::project_events),
+        )
         .route(
             "/v1/projects/{project_id}/tasks",
             get(handlers::list_tasks).post(handlers::create_task),
@@ -372,6 +395,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/admin/db/checkpoint",
             post(admin_handlers::checkpoint_wal),
+        )
+        .route(
+            "/v1/admin/backup/export",
+            get(admin_handlers::export_backup_json),
+        )
+        .route(
+            "/v1/admin/backup/snapshot",
+            post(admin_handlers::create_hot_backup_snapshot),
+        )
+        .route(
+            "/v1/admin/backup/restore",
+            post(admin_handlers::restore_backup_json),
         )
         .route(
             "/v1/admin/bootstrap",

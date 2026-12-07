@@ -153,6 +153,7 @@ pub async fn scan_radar(
         .scan_project(&actor, &project_id, &opts)
         .await
         .map_err(map_radar_error)?;
+    state.emit_event(project_id, "radar", "radar_scanned", None, &actor.actor);
     Ok(Json(json!(report)))
 }
 
@@ -177,6 +178,13 @@ pub async fn promote_finding_resource(
     if res.persisted_to_pack {
         let _ = reload_merged_into_state(&state, &actor, "radar_resource_reloaded", &project_id);
     }
+    state.emit_event(
+        project_id,
+        "radar",
+        "radar_promoted_resource",
+        Some(&finding_id),
+        &actor.actor,
+    );
     Ok(Json(json!(res)))
 }
 
@@ -197,6 +205,13 @@ pub async fn promote_finding_task(
         .radar
         .promote_to_task(&actor, &project_id, &finding_id, profile)
         .map_err(map_radar_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "radar_promoted_task",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!({
         "finding": finding,
         "task": task
@@ -214,6 +229,13 @@ pub async fn dismiss_finding(
         .radar
         .dismiss_finding(&actor, &project_id, &finding_id)
         .map_err(map_radar_error)?;
+    state.emit_event(
+        project_id,
+        "radar",
+        "radar_dismissed",
+        Some(&finding_id),
+        &actor.actor,
+    );
     Ok(Json(json!({ "finding": finding })))
 }
 
@@ -230,5 +252,12 @@ pub async fn export_finding_markdown(
         .radar
         .export_finding_markdown(&actor, &project_id, &finding_id, vault_id.as_deref())
         .map_err(map_radar_error)?;
+    state.emit_event(
+        project_id,
+        "vault",
+        "radar_exported_markdown",
+        Some(&finding_id),
+        &actor.actor,
+    );
     Ok(Json(json!(res)))
 }

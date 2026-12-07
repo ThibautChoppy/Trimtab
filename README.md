@@ -135,6 +135,10 @@ Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur ins
 - **Communautés & Territoires** : détection multi-niveaux **Louvain** (graphe AST et graphe k-NN vectoriel), nommage déterministe **TF-IDF** hors-ligne + enrichissement optionnel par le Conseiller LLM (`POST /v1/projects/{id}/graph/communities/enrich`), enveloppes convexes douces et isolignes de densité KDE ;
 - **6 lentilles d'architecture & zoom sémantique** (*Dépôts*, *Communautés*, *Couplage*, *Ponts inter-dépôts*, *Couverture Docs/Tests*, *Îlots isolés*) avec regroupement des liens (*Edge Bundling*), onde d'impact animée (`GET /v1/projects/{id}/graph/blast-radius`), Radar Code ↔ Doc (`GET /v1/projects/{id}/graph/semantic-drift`) et **Télescope Sémantique en direct** (`POST /v1/projects/{id}/vectors/beacon`).
 
+### G. Temps réel natif SSE & Sauvegarde / Restauration atomique (V1.4.1)
+- **Temps réel sans F5 ni polling** : `GET /v1/projects/{project_id}/events` (SSE natif Axum, heartbeat 25 s, `X-Accel-Buffering: no`, compatible mode local et OIDC `?access_token=`). L'UI Web ouvre un unique `EventSource` avec debounce 250 ms, reconnexion automatique, gestion `visibilitychange` et pastille **« En direct »**.
+- **Sauvegarde à chaud & restauration 100 % sans perte** : sauvegarde atomique SQLite WAL via `VACUUM INTO` vérifiée par `PRAGMA integrity_check` + SHA-256, sauvegarde des packs `/data/packs` et instantané JSON portable (`projects`, `tasks`, `task_evidences`, `user_waits`, `inbox_items`, `audit_events`, `radar_findings`, `data_packs`), via CLI (`trimtab backup` / `trimtab restore`) ou API Admin protégée `human` (`/v1/admin/backup/export`, `/v1/admin/backup/snapshot`, `/v1/admin/backup/restore`).
+
 ---
 
 ## Commandes CLI utiles (`trimtab.cmd` sous Windows / `docker compose exec -T trimtab trimtab` sous Linux)
@@ -175,6 +179,10 @@ Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur ins
 
 # Bootstrap agents (AGENTS.md / CLAUDE.md)
 .\trimtab.cmd bootstrap --project default --target agents
+
+# Sauvegarde atomique à chaud (bundle VACUUM INTO + JSON + /data/packs) et restauration
+.\trimtab.cmd backup --output /data/backups/latest --format bundle --json
+.\trimtab.cmd restore --input /data/backups/latest --json
 ```
 
 ---

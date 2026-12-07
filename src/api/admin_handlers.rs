@@ -25,6 +25,7 @@ use crate::pack::{
     validate_and_render_draft, write_project_pack_to_data_dir, PackRegistry, PackSource,
     PackWriteError, ProjectPackDraft,
 };
+use crate::storage::backup::BackupSnapshot;
 use crate::storage::protocol::{insert_audit, AuditEntry};
 use crate::storage::{ProjectMetrics, StorageError};
 
@@ -377,6 +378,13 @@ pub(crate) fn reload_merged_into_state(
         Ok(())
     });
 
+    let scope = if focus_project_id.trim().is_empty() {
+        "*".to_string()
+    } else {
+        focus_project_id.to_string()
+    };
+    state.emit_event(scope, "packs", audit_action, None, &actor.actor);
+
     Ok(reloaded_arc)
 }
 
@@ -443,8 +451,112 @@ pub async fn checkpoint_wal(
         .wal_checkpoint_truncate(&state.config.db_path)
         .map_err(map_storage_error)?;
 
+    state.emit_event("*", "system", "wal_checkpoint", None, &actor.actor);
+
     Ok(Json(json!({
         "checkpoint": report,
+        "executed_by": actor.actor
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RestoreBackupBody {
+    pub snapshot: BackupSnapshot,
+    #[serde(default = "default_replace_true")]
+    pub replace: bool,
+}
+
+const fn default_replace_true() -> bool {
+    true
+}
+
+/// `GET /v1/admin/backup/export` : exporte un instantané JSON complet (tâches, preuves, attentes,
+/// inbox, audit, radar + `/data/packs`) avec empreinte SHA-256 (rôle `human` requis, D010).
+pub async fn export_backup_json(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let data_packs = state.config.data_packs_dir();
+    let snapshot = state
+        .db
+        .export_json_snapshot(Some(&data_packs))
+        .map_err(map_storage_error)?;
+
+    Ok(Json(json!(snapshot)))
+}
+
+/// `POST /v1/admin/backup/snapshot` : exécute une sauvegarde atomique à chaud SQLite WAL (`VACUUM INTO`)
+/// dans `<db_dir>/backups/trimtab-backup-<ts>.db` vérifiée par `PRAGMA integrity_check` (rôle `human` requis, D010).
+pub async fn create_hot_backup_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base_dir = state
+        .config
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let dest = base_dir
+        .join("backups")
+        .join(format!("trimtab-backup-{ts}.db"));
+
+    let report = state
+        .db
+        .backup_sqlite_to(&dest)
+        .map_err(map_storage_error)?;
+    state.emit_event(
+        "*",
+        "system",
+        "backup_snapshot_created",
+        Some(&report.path),
+        &actor.actor,
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "backup": report,
+            "executed_by": actor.actor
+        })),
+    ))
+}
+
+/// `POST /v1/admin/backup/restore` : restaure atomiquement un `BackupSnapshot` JSON + `/data/packs`
+/// et recharge les packs à chaud (rôle `human` requis, D010).
+pub async fn restore_backup_json(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RestoreBackupBody>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    require_human_admin(&actor)?;
+
+    let data_packs = state.config.data_packs_dir();
+    let summary = state
+        .db
+        .import_json_snapshot(&body.snapshot, Some(&data_packs), body.replace)
+        .map_err(map_storage_error)?;
+
+    if summary.data_packs_restored > 0 {
+        let _ = reload_merged_into_state(&state, &actor, "admin_backup_restored", "");
+    } else {
+        state.emit_event("*", "system", "admin_backup_restored", None, &actor.actor);
+    }
+
+    Ok(Json(json!({
+        "restored": true,
+        "summary": summary,
         "executed_by": actor.actor
     })))
 }
@@ -761,6 +873,14 @@ pub async fn sync_project_inference_model(
         Ok(())
     });
 
+    state.emit_event(
+        project_id.clone(),
+        "system",
+        "inference_model_synced",
+        Some(role.as_str()),
+        &actor.actor,
+    );
+
     Ok(Json(json!({
         "synced": true,
         "project_id": project_id,
@@ -807,10 +927,14 @@ pub(crate) async fn probe_qdrant(qdrant_url: &str) -> bool {
 }
 
 fn map_storage_error(err: StorageError) -> ApiErrorResponse {
+    let (status, code) = match &err {
+        StorageError::Backup(_) => (StatusCode::BAD_REQUEST, "backup_error"),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
+    };
     (
-        StatusCode::INTERNAL_SERVER_ERROR,
+        status,
         Json(json!({
-            "error": "storage_error",
+            "error": code,
             "message": err.to_string()
         })),
     )

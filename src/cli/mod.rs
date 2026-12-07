@@ -1,4 +1,5 @@
 pub mod advisor;
+pub mod backup;
 pub mod bootstrap;
 pub mod doctor;
 pub mod forge;
@@ -20,6 +21,7 @@ use tracing::info;
 use crate::advisor::AdvisorEngine;
 use crate::api::{router, AppState};
 use crate::cli::advisor::{handle_advisor_cmd, AdvisorSubcommand};
+use crate::cli::backup::{handle_backup_cmd, handle_restore_cmd, BackupArgs, RestoreArgs};
 use crate::cli::doctor::{handle_doctor_cmd, DoctorArgs};
 use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
@@ -182,6 +184,10 @@ pub enum Command {
     Init(InitArgs),
     /// Exécute un auto-diagnostic complet (SQLite WAL, packs, Qdrant, inférence, OIDC/JWKS, secrets, Git/SSH).
     Doctor(DoctorArgs),
+    /// Sauvegarde atomiquement à chaud la base SQLite WAL (`VACUUM INTO`), `/data/packs` et un export JSON portable.
+    Backup(BackupArgs),
+    /// Restaure atomiquement une sauvegarde Trimtab (dossier bundle, fichier JSON ou base SQLite).
+    Restore(RestoreArgs),
 }
 
 #[derive(Debug, Serialize)]
@@ -250,6 +256,8 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => handle_bootstrap_cmd(&project, &api_url, &target, write_dir),
         Command::Init(args) => handle_init_cmd(args),
         Command::Doctor(args) => handle_doctor_cmd(&config, args).await,
+        Command::Backup(args) => handle_backup_cmd(&config, args),
+        Command::Restore(args) => handle_restore_cmd(&config, args),
         Command::Task { sub } => {
             if let TaskSubcommand::Evidence { as_human: true, .. } = &sub {
                 reject_cli_human_bypass_if_oidc(config.oidc.enabled, true)?;

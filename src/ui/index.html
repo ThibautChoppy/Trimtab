@@ -49,6 +49,10 @@ a:hover{text-decoration:underline}
 .sidebar-foot{padding:10px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .dot.off{background:var(--danger);box-shadow:none}
+.dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.live-pill{user-select:none;gap:5px;transition:border-color .18s,background .18s}
+.live-pill .dot{margin-right:0}
+.live-pill.pulse{border-color:var(--ok);box-shadow:0 0 0 2px rgba(34,197,94,.22)}
 
 /* Main shell */
 .shell{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
@@ -263,6 +267,7 @@ body.oidc-locked .view{display:none!important}
       <span id="oidcUserBadge" class="badge accent" style="display:none" title="Identité OIDC vérifiée"></span>
       <button class="sm primary" id="btnOidcLoginTop" style="display:none">Se connecter</button>
       <button class="sm ghost" id="btnOidcLogout" style="display:none" title="Fermer la session OIDC">Déconnexion</button>
+      <span id="liveBadge" class="badge live-pill" title="Flux temps réel SSE (/v1/projects/{project_id}/events)"><span class="dot off" id="liveDot"></span><span id="liveText">Hors ligne</span></span>
       <button class="sm" id="btnRefresh" title="Actualiser (R)">↻ Actualiser</button>
       <button class="sm ghost" id="btnTheme" title="Basculer thème Clair/Sombre">◐</button>
     </div>
@@ -1038,6 +1043,8 @@ body.oidc-locked .view{display:none!important}
         <div class="row">
           <button class="primary sm" id="btnAdminReloadPacks">↻ Recharger les packs à chaud</button>
           <button class="warn sm" id="btnAdminWalCheckpoint">⛁ Checkpoint SQLite WAL</button>
+          <button class="ok sm" id="btnAdminBackupSnapshot" title="Sauvegarde atomique à chaud SQLite WAL (VACUUM INTO)">💾 Snapshot à chaud</button>
+          <button class="sm" id="btnAdminBackupExport" title="Télécharger un export JSON complet (tâches, preuves, attentes, inbox, audit + /data/packs)">⬇ Export JSON</button>
         </div>
       </div>
 
@@ -1146,7 +1153,15 @@ const state = {
   oidcEnabled: false,
   authConfig: null,
   oidcToken: "",
-  oidcIdentity: null
+  oidcIdentity: null,
+  sse: null,
+  sseProject: "",
+  sseDebounceTimer: null,
+  sseReconnectTimer: null,
+  sseReconnectDelay: 1000,
+  sseRefreshing: false,
+  ssePendingRefresh: false,
+  ssePendingPacksReload: false
 };
 
 const VIEW_TITLES = {
@@ -1385,6 +1400,7 @@ function updateOidcUiState(reasonMsg = "") {
 }
 
 function clearOidcSession(reasonMsg = "") {
+  disconnectLiveEvents("Auth requise");
   state.oidcToken = "";
   state.oidcIdentity = null;
   sessionStorage.removeItem(OIDC_KEYS.token);
@@ -1626,6 +1642,7 @@ async function bootstrapAuthenticatedApp() {
     await loadProjects();
     await refreshAll();
     updateOidcUiState();
+    connectLiveEvents();
   } catch (err) {
     if (!(err instanceof OidcUnauthorizedError)) {
       toast(`Erreur initialisation : ${err.message}`, "err");
@@ -1633,7 +1650,161 @@ async function bootstrapAuthenticatedApp() {
   }
 }
 
-async function loadProjects() {
+const SSE_DEBOUNCE_MS = 250;
+
+function setLiveBadge(mode, label, title) {
+  const badge = $("liveBadge");
+  const dot = $("liveDot");
+  const text = $("liveText");
+  if (!badge || !dot || !text) return;
+  badge.classList.remove("ok", "warn", "danger");
+  dot.classList.remove("off", "warn");
+  if (mode === "live") {
+    badge.classList.add("ok");
+  } else if (mode === "reconnecting") {
+    badge.classList.add("warn");
+    dot.classList.add("warn");
+  } else {
+    dot.classList.add("off");
+  }
+  text.textContent = label;
+  if (title) badge.title = title;
+}
+
+function flashLiveBadge() {
+  const badge = $("liveBadge");
+  if (!badge) return;
+  badge.classList.add("pulse");
+  setTimeout(() => badge.classList.remove("pulse"), 350);
+}
+
+function disconnectLiveEvents(reason = "Hors ligne") {
+  if (state.sseReconnectTimer) {
+    clearTimeout(state.sseReconnectTimer);
+    state.sseReconnectTimer = null;
+  }
+  if (state.sseDebounceTimer) {
+    clearTimeout(state.sseDebounceTimer);
+    state.sseDebounceTimer = null;
+  }
+  if (state.sse) {
+    try { state.sse.close(); } catch {}
+    state.sse = null;
+  }
+  state.sseProject = "";
+  setLiveBadge("off", reason, "Flux temps réel SSE inactif");
+}
+
+function scheduleLiveRefresh(evPayload = null) {
+  if (evPayload && (evPayload.kind === "packs" || evPayload.project_id === "*")) {
+    state.ssePendingPacksReload = true;
+  }
+  if (state.sseDebounceTimer) clearTimeout(state.sseDebounceTimer);
+  state.sseDebounceTimer = setTimeout(() => {
+    state.sseDebounceTimer = null;
+    runCoalescedLiveRefresh();
+  }, SSE_DEBOUNCE_MS);
+}
+
+async function runCoalescedLiveRefresh() {
+  if (state.oidcEnabled && !state.oidcToken) return;
+  if (state.sseRefreshing) {
+    state.ssePendingRefresh = true;
+    return;
+  }
+  state.sseRefreshing = true;
+  try {
+    do {
+      state.ssePendingRefresh = false;
+      const reloadProjects = state.ssePendingPacksReload;
+      state.ssePendingPacksReload = false;
+      if (reloadProjects) {
+        const prev = state.project;
+        await loadProjects(prev);
+      }
+      await refreshAll({ silent: true });
+    } while (state.ssePendingRefresh);
+  } catch (err) {
+    if (!(err instanceof OidcUnauthorizedError)) {
+      console.warn("SSE refresh error:", err);
+    }
+  } finally {
+    state.sseRefreshing = false;
+  }
+}
+
+function connectLiveEvents() {
+  if (state.oidcEnabled && !state.oidcToken) {
+    disconnectLiveEvents("Auth requise");
+    return;
+  }
+  if (!state.project) return;
+  if (typeof EventSource === "undefined") {
+    setLiveBadge("off", "SSE indispo", "Navigateur sans EventSource");
+    return;
+  }
+
+  disconnectLiveEvents("Connexion…");
+  const p = encodeURIComponent(state.project);
+  let url = `/v1/projects/${p}/events`;
+  if (state.oidcEnabled && state.oidcToken) {
+    url += `?access_token=${encodeURIComponent(state.oidcToken)}`;
+  }
+
+  state.sseProject = state.project;
+  setLiveBadge("reconnecting", "Connexion…", `Connexion SSE au projet ${state.project}`);
+  const es = new EventSource(url);
+  state.sse = es;
+
+  es.addEventListener("open", () => {
+    if (state.sse !== es) return;
+    state.sseReconnectDelay = 1000;
+    setLiveBadge("live", "En direct", `Flux SSE actif sur '${state.project}' (zéro polling)`);
+  });
+
+  es.addEventListener("connected", () => {
+    if (state.sse !== es) return;
+    state.sseReconnectDelay = 1000;
+    setLiveBadge("live", "En direct", `Flux SSE actif sur '${state.project}' (zéro polling)`);
+  });
+
+  es.addEventListener("mutation", e => {
+    if (state.sse !== es) return;
+    flashLiveBadge();
+    let payload = null;
+    try { payload = JSON.parse(e.data); } catch {}
+    scheduleLiveRefresh(payload);
+  });
+
+  es.addEventListener("resync", () => {
+    if (state.sse !== es) return;
+    flashLiveBadge();
+    scheduleLiveRefresh({ kind: "resync" });
+  });
+
+  es.addEventListener("error", () => {
+    if (state.sse !== es) return;
+    try { es.close(); } catch {}
+    state.sse = null;
+    if (state.oidcEnabled && !state.oidcToken) {
+      setLiveBadge("off", "Auth requise", "Connexion OIDC requise");
+      return;
+    }
+    if (document.hidden) {
+      setLiveBadge("reconnecting", "En pause", "Reconnexion SSE au retour sur l'onglet");
+      return;
+    }
+    const waitMs = state.sseReconnectDelay;
+    state.sseReconnectDelay = Math.min(state.sseReconnectDelay * 2, 15000);
+    setLiveBadge("reconnecting", "Reconnexion…", `Reconnexion SSE dans ${Math.round(waitMs / 1000)} s…`);
+    state.sseReconnectTimer = setTimeout(() => {
+      state.sseReconnectTimer = null;
+      if (!document.hidden) connectLiveEvents();
+    }, waitMs);
+  });
+}
+
+async function loadProjects(keepProjectId = null) {
   const projects = await api("/v1/projects");
   state.projects = projects;
   const sel = $("projectSelect");
@@ -1644,14 +1815,16 @@ async function loadProjects() {
     opt.textContent = `${p.project_id} (${p.pack_id})`;
     sel.appendChild(opt);
   }
-  const preferred = projects.find(p => p.project_id === "trimtab") || projects[0];
+  const preferred = (keepProjectId && projects.find(p => p.project_id === keepProjectId))
+    || projects.find(p => p.project_id === "trimtab")
+    || projects[0];
   if (preferred) {
     state.project = preferred.project_id;
     sel.value = state.project;
   }
 }
 
-async function refreshAll() {
+async function refreshAll(opts = {}) {
   const p = encodeURIComponent(state.project);
   try {
     const [tasksRes, waitsRes, inboxRes, reposRes, auditRes, overviewRes, packRes] = await Promise.all([
@@ -1678,7 +1851,7 @@ async function refreshAll() {
     }
     if (state.view === "admin") await loadBootstrapKit();
   } catch (err) {
-    if (!(err instanceof OidcUnauthorizedError)) {
+    if (!(err instanceof OidcUnauthorizedError) && !opts.silent) {
       toast(`Erreur chargement : ${err.message}`, "err");
     }
   }
@@ -2503,6 +2676,7 @@ $("projectSelect").addEventListener("change", () => {
   state.selectedTaskId = null;
   state.graphSymbols = [];
   state.selectedSymbol = null;
+  connectLiveEvents();
   refreshAll().then(() => {
     if (state.view === "graph") {
       if (state.graphSubTab === "network") graphExplorer?.load(true);
@@ -2510,6 +2684,18 @@ $("projectSelect").addEventListener("change", () => {
     }
   });
 });
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (state.oidcEnabled && !state.oidcToken) return;
+  if (!state.sse || state.sse.readyState !== EventSource.OPEN || state.sseProject !== state.project) {
+    state.sseReconnectDelay = 1000;
+    connectLiveEvents();
+  }
+  scheduleLiveRefresh({ kind: "visibility_resync" });
+});
+
+window.addEventListener("beforeunload", () => disconnectLiveEvents("Fermé"));
 $("roleSelect").addEventListener("change", () => {
   toast(`Rôle local actif : ${$("roleSelect").value}`, "info");
   if (state.view === "admin") loadAdminData().catch(() => {});
@@ -2675,6 +2861,30 @@ $("btnAdminWalCheckpoint").addEventListener("click", async () => {
     const c = res.checkpoint;
     toast(`WAL compacté (${c.checkpointed_frames}/${c.log_frames} frames, WAL=${fmtBytes(c.wal_size_bytes)})`, "ok");
     await loadAdminData();
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnAdminBackupSnapshot").addEventListener("click", async () => {
+  try {
+    const res = await api("/v1/admin/backup/snapshot", { method: "POST" });
+    const b = res.backup;
+    toast(`Snapshot SQLite à chaud OK (${fmtBytes(b.size_bytes)}, sha256=${String(b.sha256 || "").slice(0, 10)})`, "ok");
+  } catch (e) { toast(e.message, "err"); }
+});
+
+$("btnAdminBackupExport").addEventListener("click", async () => {
+  try {
+    const snap = await api("/v1/admin/backup/export");
+    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `trimtab-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast(`Export JSON téléchargé (${snap.counts?.tasks ?? 0} tâches, ${snap.counts?.audit_events ?? 0} audits)`, "ok");
   } catch (e) { toast(e.message, "err"); }
 });
 
@@ -3136,9 +3346,10 @@ $("btnWizSave").addEventListener("click", async () => {
     const method = state.wizEditMode ? "PUT" : "POST";
     const res = await api(endpoint, { method, body: JSON.stringify(draft) });
     toast(`Projet '${res.project_id}' enregistré dans /data/packs et rechargé à chaud`, "ok");
-    await loadProjects();
+    await loadProjects(res.project_id);
     state.project = res.project_id;
     $("projectSelect").value = res.project_id;
+    connectLiveEvents();
     await refreshAll();
     await loadQuickBootstrap(res.project_id);
     state.wizEditMode = true;

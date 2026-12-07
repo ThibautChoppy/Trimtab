@@ -101,12 +101,15 @@ const fn default_profile() -> RigourProfile {
 #[derive(Debug, Deserialize)]
 pub struct ClaimBody {
     pub expected_version: i64,
-    pub session_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ReleaseBody {
     pub expected_version: i64,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,6 +121,8 @@ pub struct AmendBody {
     pub git_branch: Option<String>,
     pub base_commit: Option<String>,
     pub next_action: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +138,8 @@ pub struct PushUrgentBody {
     pub urgent_profile: RigourProfile,
     #[serde(default)]
     pub urgent_domains: Vec<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +147,18 @@ pub struct TransitionBody {
     pub expected_version: i64,
     pub target_state: TaskState,
     pub next_action: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+fn with_optional_session(
+    mut actor: crate::domain::ActorContext,
+    session_id: Option<&str>,
+) -> crate::domain::ActorContext {
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        actor.session_id = Some(sid.to_string());
+    }
+    actor
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,7 +265,7 @@ pub async fn create_task(
         .create_task(
             &actor,
             CreateTaskCmd {
-                project_id,
+                project_id: project_id.clone(),
                 title: body.title,
                 description: body.description,
                 profile: body.profile,
@@ -258,6 +277,13 @@ pub async fn create_task(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_created",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok((StatusCode::CREATED, Json(json!(task))))
 }
 
@@ -311,19 +337,39 @@ pub async fn claim_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<ClaimBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.oidc).await?;
+    let base_actor = extract_actor(&headers, &state.oidc).await?;
+    let session_id = body
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| base_actor.session_id.clone())
+        .ok_or_else(|| {
+            map_domain_error(DomainError::InvalidInput(
+                "session_id requis (dans le corps JSON ou l'en-tête X-Trimtab-Session)".to_string(),
+            ))
+        })?;
+    let actor = with_optional_session(base_actor, Some(&session_id));
     let task = state
         .engine
         .claim_task(
             &actor,
             ClaimTaskCmd {
-                project_id,
+                project_id: project_id.clone(),
                 task_id,
                 expected_version: body.expected_version,
-                session_id: body.session_id,
+                session_id,
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_claimed",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!(task)))
 }
 
@@ -333,18 +379,28 @@ pub async fn release_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<ReleaseBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = with_optional_session(
+        extract_actor(&headers, &state.oidc).await?,
+        body.session_id.as_deref(),
+    );
     let task = state
         .engine
         .release_task(
             &actor,
             ReleaseTaskCmd {
-                project_id,
+                project_id: project_id.clone(),
                 task_id,
                 expected_version: body.expected_version,
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_released",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!(task)))
 }
 
@@ -354,13 +410,16 @@ pub async fn amend_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<AmendBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = with_optional_session(
+        extract_actor(&headers, &state.oidc).await?,
+        body.session_id.as_deref(),
+    );
     let task = state
         .engine
         .amend_task(
             &actor,
             AmendTaskCmd {
-                project_id,
+                project_id: project_id.clone(),
                 task_id,
                 expected_version: body.expected_version,
                 title: body.title,
@@ -372,6 +431,13 @@ pub async fn amend_task(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_amended",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!(task)))
 }
 
@@ -381,13 +447,16 @@ pub async fn push_urgent_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<PushUrgentBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = with_optional_session(
+        extract_actor(&headers, &state.oidc).await?,
+        body.session_id.as_deref(),
+    );
     let (suspended_parent, urgent_task) = state
         .engine
         .push_urgent_task(
             &actor,
             PushUrgentCmd {
-                project_id,
+                project_id: project_id.clone(),
                 parent_task_id: task_id,
                 parent_expected_version: body.parent_expected_version,
                 parent_git_branch: body.parent_git_branch,
@@ -400,6 +469,13 @@ pub async fn push_urgent_task(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_urgent_pushed",
+        Some(&urgent_task.id),
+        &actor.actor,
+    );
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -415,13 +491,16 @@ pub async fn transition_task(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<TransitionBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let actor = extract_actor(&headers, &state.oidc).await?;
+    let actor = with_optional_session(
+        extract_actor(&headers, &state.oidc).await?,
+        body.session_id.as_deref(),
+    );
     let task = state
         .engine
         .transition_task(
             &actor,
             TransitionTaskCmd {
-                project_id,
+                project_id: project_id.clone(),
                 task_id,
                 expected_version: body.expected_version,
                 target_state: body.target_state,
@@ -429,6 +508,13 @@ pub async fn transition_task(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "task",
+        "task_transitioned",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!(task)))
 }
 
@@ -444,8 +530,8 @@ pub async fn record_evidence(
         .record_evidence(
             &actor,
             RecordEvidenceCmd {
-                project_id,
-                task_id,
+                project_id: project_id.clone(),
+                task_id: task_id.clone(),
                 gate_id: body.gate_id,
                 kind: body.kind,
                 status: body.status,
@@ -455,6 +541,13 @@ pub async fn record_evidence(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "evidence",
+        "evidence_recorded",
+        Some(&task_id),
+        &actor.actor,
+    );
     Ok((StatusCode::CREATED, Json(json!(ev))))
 }
 
@@ -484,7 +577,7 @@ pub async fn open_wait(
         .open_wait(
             &actor,
             OpenWaitCmd {
-                project_id,
+                project_id: project_id.clone(),
                 task_id: body.task_id,
                 kind: body.kind,
                 blocking: body.blocking,
@@ -493,6 +586,13 @@ pub async fn open_wait(
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "wait",
+        "wait_opened",
+        Some(&wait.id),
+        &actor.actor,
+    );
     Ok((StatusCode::CREATED, Json(json!(wait))))
 }
 
@@ -508,13 +608,20 @@ pub async fn resolve_wait(
         .resolve_wait(
             &actor,
             ResolveWaitCmd {
-                project_id,
+                project_id: project_id.clone(),
                 wait_id,
                 resolution_note: body.resolution_note,
                 satisfies_gate_id: body.satisfies_gate_id,
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "wait",
+        "wait_resolved",
+        Some(&wait.id),
+        &actor.actor,
+    );
     Ok(Json(json!(wait)))
 }
 
@@ -544,13 +651,20 @@ pub async fn capture_inbox(
         .capture_inbox(
             &actor,
             CaptureInboxCmd {
-                project_id,
+                project_id: project_id.clone(),
                 title: body.title,
                 body: body.body,
                 source: body.source,
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "inbox",
+        "inbox_captured",
+        Some(&item.id),
+        &actor.actor,
+    );
     Ok((StatusCode::CREATED, Json(json!(item))))
 }
 
@@ -566,13 +680,20 @@ pub async fn promote_inbox(
         .promote_inbox(
             &actor,
             PromoteInboxCmd {
-                project_id,
+                project_id: project_id.clone(),
                 item_id,
                 profile: body.profile,
                 domains: body.domains,
             },
         )
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "inbox",
+        "inbox_promoted",
+        Some(&task.id),
+        &actor.actor,
+    );
     Ok(Json(json!({ "item": item, "task": task })))
 }
 
@@ -586,6 +707,13 @@ pub async fn dismiss_inbox(
         .engine
         .dismiss_inbox(&actor, &project_id, &item_id)
         .map_err(map_domain_error)?;
+    state.emit_event(
+        project_id,
+        "inbox",
+        "inbox_dismissed",
+        Some(&item.id),
+        &actor.actor,
+    );
     Ok(Json(json!(item)))
 }
 

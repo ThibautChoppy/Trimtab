@@ -45,6 +45,14 @@ pub fn openapi_document() -> Value {
         "/v1/projects",
         &[("get", "Liste des projets chargés depuis les packs YAML")],
     );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/events",
+        &[(
+            "get",
+            "Flux temps réel natif Server-Sent Events (SSE, keep-alive 25 s, compatible mode local et OIDC)",
+        )],
+    );
 
     // Pilier 1 : Noyau Protocole
     add_ops(
@@ -483,6 +491,30 @@ pub fn openapi_document() -> Value {
         &[(
             "post",
             "Compactage SQLite PRAGMA wal_checkpoint(TRUNCATE) (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/backup/export",
+        &[(
+            "get",
+            "Export JSON portable complet (tâches, preuves, attentes, inbox, audit, radar + /data/packs, rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/backup/snapshot",
+        &[(
+            "post",
+            "Sauvegarde atomique à chaud SQLite WAL via VACUUM INTO vérifiée par integrity_check (rôle human requis)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/admin/backup/restore",
+        &[(
+            "post",
+            "Restauration atomique depuis un snapshot JSON portable + /data/packs (rôle human requis)",
         )],
     );
     add_ops(

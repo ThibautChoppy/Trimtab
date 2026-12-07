@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod protocol;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("verrou interne SQLite empoisonné")]
     LockPoisoned,
+    #[error("erreur sauvegarde/restauration : {0}")]
+    Backup(String),
 }
 
 /// Métriques consolidées SQLite WAL pour la page d'administration (D015).
