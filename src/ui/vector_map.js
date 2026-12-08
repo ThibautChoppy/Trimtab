@@ -83,6 +83,7 @@ export class VectorMapExplorer {
     this.gpuDirty = true;
     this.posArr = new Float32Array(0);
     this.fpsStats = { frames: 0, lastTs: 0, fps: 60 };
+    this._lastLight = null;
 
     this.canvas = document.getElementById("vmCanvas");
     this.canvasWrap = this.canvas ? this.canvas.parentElement : null;
@@ -905,6 +906,11 @@ export class VectorMapExplorer {
 
   draw(ts) {
     if (!this.renderer || !this.width || !this.height) return;
+    const light = isLightTheme();
+    if (this._lastLight !== light) {
+      this._lastLight = light;
+      this.gpuDirty = true;
+    }
     if (this.morph.active) {
       const done = ts - this.morph.startTs >= this.morph.duration;
       const n = this.points.length;
@@ -925,13 +931,15 @@ export class VectorMapExplorer {
       this.rebuildGpuBuffers(ts);
     }
 
-    const light = isLightTheme();
     const is3d = this.dims === 3;
+    const baseEdgeAlphaScale =
+      this.points.length > 8000 ? 0.55 : this.isolatedCluster ? 0.25 : 1.0;
     this.renderer.render({
       is3d,
       cam2d: this.cam2d,
       cam3d: this.cam3d,
       nodeScale: 1.0,
+      baseEdgeAlphaScale,
       bgRgb: light ? [0.957, 0.969, 0.984] : [0.031, 0.047, 0.075],
       bgHex: light ? "#f4f7fb" : "#080c13",
     });
@@ -1311,8 +1319,10 @@ export class VectorMapExplorer {
     const comm = this.communityById.get(p.community_id);
     const commLbl = comm ? comm.llm_label || comm.auto_label : `Territoire #${p.community_id ?? 0}`;
     this.tooltip.style.display = "block";
-    this.tooltip.style.left = `${Math.min((this.width || 600) - 250, x + 14)}px`;
-    this.tooltip.style.top = `${Math.max(8, y - 10)}px`;
+    const maxL = Math.max(8, (this.width || 600) - 298);
+    const maxT = Math.max(8, (this.height || 400) - 96);
+    this.tooltip.style.left = `${Math.max(8, Math.min(maxL, x + 14))}px`;
+    this.tooltip.style.top = `${Math.max(8, Math.min(maxT, y - 10))}px`;
     this.tooltip.innerHTML = `
       <div class="mono"><strong>${escHtml(p.label)}</strong></div>
       <div class="meta">${escHtml(p.group)}${p.kind ? ` • ${escHtml(p.kind)}` : ""}${p.language ? ` • ${escHtml(p.language)}` : ""}${hit ? ` • Phare #${hit.rank} (${hit.score.toFixed(2)})` : ""}</div>

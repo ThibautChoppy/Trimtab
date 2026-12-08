@@ -6,26 +6,30 @@
 <title>Trimtab — Poste de pilotage &amp; Administration</title>
 <style>
 :root{
-  --bg:#090d14;--bg2:#0e1520;--panel:#121b28;--panel2:#172233;--line:#223147;--line2:#2e425e;
-  --text:#e8eef7;--muted:#889bb5;--soft:#5e7390;
-  --accent:#38bdf8;--accent2:#6366f1;--accent-bg:rgba(56,189,248,.12);
-  --ok:#22c55e;--ok-bg:rgba(34,197,94,.13);
-  --warn:#f59e0b;--warn-bg:rgba(245,158,11,.14);
-  --danger:#ef4444;--danger-bg:rgba(239,68,68,.14);
-  --shadow:0 10px 30px rgba(0,0,0,.35);--r:10px;--r-sm:7px;
+  --bg:#090d14;--bg2:#0e1520;--panel:#121b28;--panel2:#172233;--line:#223147;--line2:#334a69;
+  --text:#edf2fa;--muted:#93a6c0;--soft:#677d9b;
+  --accent:#38bdf8;--accent2:#6366f1;--accent-bg:rgba(56,189,248,.13);
+  --ok:#22c55e;--ok-bg:rgba(34,197,94,.14);
+  --warn:#f59e0b;--warn-bg:rgba(245,158,11,.15);
+  --danger:#ef4444;--danger-bg:rgba(239,68,68,.15);
+  --shadow:0 10px 28px rgba(0,0,0,.32);--r:10px;--r-sm:7px;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
 [data-theme="light"]{
-  --bg:#f4f7fb;--bg2:#ebf0f7;--panel:#ffffff;--panel2:#f8fafd;--line:#dce4ef;--line2:#c5d2e3;
-  --text:#0f172a;--muted:#526581;--soft:#7b8ea8;
-  --accent:#0284c7;--accent2:#4f46e5;--accent-bg:rgba(2,132,199,.1);
-  --ok:#16a34a;--ok-bg:rgba(22,163,74,.11);
-  --warn:#d97706;--warn-bg:rgba(217,119,6,.12);
-  --danger:#dc2626;--danger-bg:rgba(220,38,38,.12);
-  --shadow:0 8px 24px rgba(15,23,42,.07);
+  --bg:#f2f6fb;--bg2:#e8eef6;--panel:#ffffff;--panel2:#f7faff;--line:#d5dfec;--line2:#b9c8dc;
+  --text:#0f172a;--muted:#475a75;--soft:#6b7f9a;
+  --accent:#0284c7;--accent2:#4f46e5;--accent-bg:rgba(2,132,199,.10);
+  --ok:#15803d;--ok-bg:rgba(22,163,74,.11);
+  --warn:#b45309;--warn-bg:rgba(217,119,6,.13);
+  --danger:#dc2626;--danger-bg:rgba(220,38,38,.11);
+  --shadow:0 6px 20px rgba(15,23,42,.06);
 }
 *{box-sizing:border-box}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+::-webkit-scrollbar-thumb:hover{background:var(--line2)}
 html,body{height:100%}
 body{margin:0;font-family:var(--sans);background:var(--bg);color:var(--text);font-size:13.5px;line-height:1.45;display:flex;overflow:hidden}
 a{color:var(--accent);text-decoration:none}
@@ -66,19 +70,23 @@ a:hover{text-decoration:underline}
 @keyframes fade{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
 
 /* Controls & Inputs */
-select,input,textarea,button{font-family:inherit;font-size:13px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--bg2);color:var(--text);padding:6px 10px;outline:none;transition:border-color .12s,background .12s}
-select:focus,input:focus,textarea:focus{border-color:var(--accent)}
+select,input,textarea,button{font-family:inherit;font-size:13px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--bg2);color:var(--text);padding:6px 10px;outline:none;transition:border-color .14s,background .14s,box-shadow .14s,opacity .14s}
+select:focus-visible,input:focus-visible,textarea:focus-visible,button:focus-visible{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-bg)}
 textarea{resize:vertical;min-height:64px;width:100%}
 button{cursor:pointer;background:var(--panel2);font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-button:hover{border-color:var(--accent);background:var(--panel)}
+button:hover:not(:disabled){border-color:var(--accent);background:var(--panel)}
+button:disabled{opacity:.48;cursor:not-allowed;filter:grayscale(.2)}
 button.primary{background:linear-gradient(135deg,#0284c7,#4f46e5);border-color:transparent;color:#fff}
-button.primary:hover{filter:brightness(1.09)}
-button.ok{background:var(--ok-bg);border-color:rgba(34,197,94,.35);color:var(--ok)}
-button.warn{background:var(--warn-bg);border-color:rgba(245,158,11,.35);color:var(--warn)}
-button.danger{background:var(--danger-bg);border-color:rgba(239,68,68,.35);color:var(--danger)}
-button.sm{padding:4px 8px;font-size:12px}
+button.primary:hover:not(:disabled){filter:brightness(1.09)}
+button.ok{background:var(--ok-bg);border-color:rgba(34,197,94,.42);color:var(--ok);font-weight:600}
+button.ok:hover:not(:disabled){background:rgba(34,197,94,.22);border-color:var(--ok)}
+button.warn{background:var(--warn-bg);border-color:rgba(245,158,11,.42);color:var(--warn);font-weight:600}
+button.warn:hover:not(:disabled){background:rgba(245,158,11,.22);border-color:var(--warn)}
+button.danger{background:var(--danger-bg);border-color:rgba(239,68,68,.42);color:var(--danger)}
+button.danger:hover:not(:disabled){background:rgba(239,68,68,.22);border-color:var(--danger)}
+button.sm{padding:4px 9px;font-size:12px}
 button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
-button.ghost:hover{background:var(--panel2);color:var(--text)}
+button.ghost:hover:not(:disabled){background:var(--panel2);color:var(--text)}
 
 /* Layout grids & cards */
 .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:16px}
@@ -173,6 +181,38 @@ tr:hover td{background:rgba(56,189,248,.04)}
 .toast.ok{border-left-color:var(--ok)}
 .toast.err{border-left-color:var(--danger)}
 .banner-info{background:var(--accent-bg);border:1px solid rgba(56,189,248,.3);border-radius:var(--r-sm);padding:9px 12px;font-size:12.5px;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+/* V1.4.2 : Parcours guidé tâches, frise cycle de vie & cartes de portes 1-clic */
+.stage-track{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap;padding:10px 12px;background:var(--bg2);border:1px solid var(--line);border-radius:var(--r-sm)}
+.stage-step{display:flex;flex-direction:column;gap:4px;min-width:98px;padding:7px 10px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel);flex:1}
+.stage-step.done{border-color:rgba(34,197,94,.4);background:var(--ok-bg)}
+.stage-step.current{border-color:var(--accent);background:var(--accent-bg);box-shadow:0 0 0 1px rgba(56,189,248,.25)}
+.stage-step.paused{border-color:var(--warn);background:var(--warn-bg)}
+.stage-step.next{border-style:dashed;border-color:var(--line2)}
+.stage-step-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.45px}
+.stage-step-gates{display:flex;flex-wrap:wrap;gap:3px}
+.stage-mini-pill{font-size:10px;padding:1px 5px;border-radius:4px;background:var(--bg2);border:1px solid var(--line);color:var(--muted);font-family:var(--mono)}
+.stage-mini-pill.human{border-color:rgba(245,158,11,.45);color:var(--warn);background:var(--warn-bg)}
+.stage-mini-pill.passed{border-color:rgba(34,197,94,.45);color:var(--ok);background:var(--ok-bg)}
+.stage-arrow{display:flex;align-items:center;color:var(--soft);font-weight:700;font-size:13px;padding:0 1px}
+.blocker-box{border-radius:var(--r-sm);padding:10px 12px;border:1px solid var(--line);display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+.blocker-box.ok{background:var(--ok-bg);border-color:rgba(34,197,94,.38)}
+.blocker-box.warn{background:var(--warn-bg);border-color:rgba(245,158,11,.42)}
+.blocker-box.danger{background:var(--danger-bg);border-color:rgba(239,68,68,.42)}
+.blocker-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px;color:var(--text)}
+.gate-row{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--line2);border-radius:var(--r-sm);padding:9px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.gate-row.passed{border-left-color:var(--ok)}
+.gate-row.pending{border-left-color:var(--warn)}
+.gate-row.failed{border-left-color:var(--danger)}
+.gate-row.human.pending,.gate-row.human.failed{background:linear-gradient(90deg,var(--warn-bg),var(--panel) 55%)}
+.gate-info{display:flex;flex-direction:column;gap:3px;min-width:180px;flex:1}
+.gate-desc{font-size:11.5px;color:var(--muted)}
+.jit-details{border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg2);padding:8px 11px}
+.jit-details summary{cursor:pointer;font-weight:600;font-size:12.5px;color:var(--muted);user-select:none;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.jit-details summary:hover{color:var(--text)}
+.jit-details[open] summary{margin-bottom:8px;color:var(--text)}
+.item-card.critique{border-left:3px solid var(--warn)}
+.item-card.waiting{border-left:3px solid var(--danger)}
 .auth-gate{display:none;max-width:480px;margin:48px auto;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:24px;box-shadow:var(--shadow);flex-direction:column;gap:14px}
 .auth-gate.open{display:flex}
 .auth-gate h2{margin:0;font-size:17px}
@@ -1968,14 +2008,182 @@ function renderKanban() {
       : t.state === key);
     return `<div class="col">
       <div class="col-head"><span>${esc(label)}</span><span class="badge">${list.length}</span></div>
-      ${list.length ? list.map(t => `
-        <div class="item-card ${state.selectedTaskId === t.id ? "selected" : ""}" data-select-task="${esc(t.id)}" style="cursor:pointer">
-          <div class="between"><strong class="mono">${esc(t.id)}</strong><span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(t.profile)}</span></div>
-          <div style="font-weight:600">${esc(t.title)}</div>
-          <div class="meta"><span>v${t.version}</span>${t.owner_session ? `<span>@${esc(t.owner_session)}</span>` : ""}${t.parent_task_id ? `<span>↑${esc(t.parent_task_id)}</span>` : ""}</div>
-        </div>`).join("") : '<div class="empty">—</div>'}
+      ${list.length ? list.map(t => {
+        const cardCls = [
+          "item-card",
+          state.selectedTaskId === t.id ? "selected" : "",
+          t.state === "en_attente_utilisateur" ? "waiting" : t.profile === "critique" && t.state !== "clos" ? "critique" : ""
+        ].filter(Boolean).join(" ");
+        return `
+        <div class="${cardCls}" data-select-task="${esc(t.id)}" style="cursor:pointer">
+          <div class="between">
+            <strong class="mono">${esc(t.id)}</strong>
+            <div class="row" style="gap:4px">
+              ${t.state === "en_attente_utilisateur" ? '<span class="badge danger">attente</span>' : ""}
+              <span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(t.profile)}</span>
+            </div>
+          </div>
+          <div style="font-weight:600;line-height:1.35">${esc(t.title)}</div>
+          <div class="meta"><span>v${t.version}</span>${t.owner_session ? `<span class="mono">@${esc(t.owner_session)}</span>` : ""}${t.parent_task_id ? `<span class="mono">↑${esc(t.parent_task_id)}</span>` : ""}</div>
+        </div>`;
+      }).join("") : '<div class="empty">—</div>'}
     </div>`;
   }).join("");
+}
+
+const NOMINAL_STAGES = [
+  { id: "triage", label: "Triage" },
+  { id: "plan", label: "Plan" },
+  { id: "execution", label: "Exécution" },
+  { id: "verification", label: "Vérification" },
+  { id: "clos", label: "Clos" }
+];
+const NEXT_STAGE_MAP = { triage: "plan", plan: "execution", execution: "verification", verification: "clos" };
+
+function getCurrentViewer() {
+  if (state.oidcEnabled) {
+    const role = state.oidcIdentity?.role || state.overview?.viewer?.role || "agent";
+    const actor = state.oidcIdentity?.actor || state.overview?.viewer?.actor || "oidc";
+    return { actor, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
+  }
+  const actor = ($("actorInput")?.value || "thibaut").trim() || "thibaut";
+  const role = $("roleSelect")?.value || state.overview?.viewer?.role || "human";
+  return { actor, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
+}
+
+function getGateDef(gateId) {
+  const gates = state.packDetail?.protocol?.gates || [];
+  return gates.find(g => g.id === gateId) || null;
+}
+
+function getProfileTransitionGates(profile, fromState, toState) {
+  const req = state.packDetail?.protocol?.profiles?.[profile]?.required_gates;
+  if (!req) return [];
+  return req[`${fromState}->${toState}`] || [];
+}
+
+function defaultEvidenceKindForGate(gateDef) {
+  if (!gateDef) return "manual";
+  if (gateDef.kind === "user_wait" || gateDef.kind === "manual") return "manual";
+  if (["test", "ci", "diff", "probe"].includes(gateDef.kind)) return gateDef.kind;
+  return "manual";
+}
+
+function gateKindLabel(kind) {
+  const map = {
+    user_wait: "porte humaine",
+    manual: "manuel",
+    test: "tests",
+    ci: "CI",
+    diff: "diff",
+    probe: "sonde"
+  };
+  return map[kind] || kind || "porte";
+}
+
+function renderTaskTrajectoryHtml(task, gatesNext) {
+  const isPaused = task.state === "suspendue" || task.state === "en_attente_utilisateur";
+  const effectiveState = isPaused ? (task.previous_state || "plan") : task.state;
+  const curIdx = NOMINAL_STAGES.findIndex(s => s.id === effectiveState);
+  const nextStatusByGate = new Map((gatesNext || []).map(g => [g.gate_id, g.status]));
+
+  const parts = [];
+  NOMINAL_STAGES.forEach((st, idx) => {
+    const isDone = curIdx >= 0 && idx < curIdx;
+    const isCurrent = idx === curIdx;
+    const isNext = !isPaused && curIdx >= 0 && idx === curIdx + 1;
+    const cls = [
+      "stage-step",
+      isDone ? "done" : "",
+      isCurrent ? (isPaused ? "paused" : "current") : "",
+      isNext ? "next" : ""
+    ].filter(Boolean).join(" ");
+
+    let reqGates = [];
+    if (idx > 0) {
+      const prevId = NOMINAL_STAGES[idx - 1].id;
+      reqGates = getProfileTransitionGates(task.profile, prevId, st.id);
+    }
+    const statusIcon = isDone ? "✓" : isCurrent ? (isPaused ? "⏸" : "●") : isNext ? "→" : "";
+
+    parts.push(`<div class="${cls}">
+      <div class="stage-step-head">
+        <span>${esc(st.label)}</span>
+        <span>${statusIcon}</span>
+      </div>
+      ${isCurrent && isPaused ? `<div class="meta" style="font-size:11px;color:var(--warn)">${esc(task.state === "en_attente_utilisateur" ? "En attente humaine" : "Suspendue")}</div>` : ""}
+      ${reqGates.length ? `<div class="stage-step-gates">${reqGates.map(gid => {
+        const gDef = getGateDef(gid);
+        const isHumanGate = gDef?.kind === "user_wait";
+        const curStatus = isNext ? nextStatusByGate.get(gid) : isDone ? "passed" : null;
+        const pCls = curStatus === "passed" ? "passed" : isHumanGate ? "human" : "";
+        const prefix = curStatus === "passed" ? "✓ " : isHumanGate ? "👤 " : "";
+        return `<span class="stage-mini-pill ${pCls}" title="${esc(gDef?.description || gid)}">${prefix}${esc(gid)}</span>`;
+      }).join("")}</div>` : `<div class="meta" style="font-size:10.5px">${idx === 0 ? "Entrée" : "Sans porte"}</div>`}
+    </div>`);
+
+    if (idx < NOMINAL_STAGES.length - 1) {
+      parts.push('<div class="stage-arrow" aria-hidden="true">→</div>');
+    }
+  });
+
+  return `<div class="stage-track" aria-label="Trajectoire vers clos">${parts.join("")}</div>`;
+}
+
+function openEvidenceModalForGate(task, gatesNext, preselectedGateId = null) {
+  const p = encodeURIComponent(state.project);
+  const tid = encodeURIComponent(task.id);
+  const allGates = (state.packDetail?.protocol?.gates || []).map(g => g.id);
+  const gateOptions = Array.from(new Set([
+    ...(preselectedGateId ? [preselectedGateId] : []),
+    ...gatesNext.map(g => g.gate_id),
+    ...allGates
+  ]));
+  const selectedId = preselectedGateId || gateOptions[0] || "";
+  const selectedDef = getGateDef(selectedId);
+  const defaultKind = defaultEvidenceKindForGate(selectedDef);
+  const kindList = ["manual", "test", "ci", "diff", "probe"];
+  const placeholder = selectedDef?.kind === "user_wait"
+    ? "Ex : Validation humaine confirmée après revue."
+    : selectedDef?.description || "Ex : cargo test 100 % vert dans trimtab-dev";
+
+  openModal(`Enregistrer une preuve — ${task.id}`, `<form style="display:flex;flex-direction:column;gap:10px">
+    <div class="field"><label>Porte (gate_id)</label>
+      <select name="gate_id" id="evModalGateSelect">${gateOptions.map(g => {
+        const gd = getGateDef(g);
+        const tag = gd ? ` (${gateKindLabel(gd.kind)})` : "";
+        return `<option value="${esc(g)}" ${g === selectedId ? "selected" : ""}>${esc(g)}${esc(tag)}</option>`;
+      }).join("")}</select>
+    </div>
+    ${selectedDef?.description ? `<div class="meta">${esc(selectedDef.description)}</div>` : ""}
+    <div class="grid-2" style="gap:8px">
+      <div class="field"><label>Type de preuve</label>
+        <select name="kind" id="evModalKindSelect">${kindList.map(k => `<option value="${k}" ${k === defaultKind ? "selected" : ""}>${k}</option>`).join("")}</select>
+      </div>
+      <div class="field"><label>Statut</label>
+        <select name="status"><option value="passed" selected>passed</option><option value="failed">failed</option><option value="pending">pending</option></select>
+      </div>
+    </div>
+    <div class="field"><label>Résumé factuel</label><textarea name="summary" required placeholder="${esc(placeholder)}"></textarea></div>
+    <button class="primary" type="submit">Enregistrer la preuve</button>
+  </form>`, async fd => {
+    await api(`/v1/projects/${p}/tasks/${tid}/evidences`, {
+      method: "POST",
+      body: JSON.stringify({
+        gate_id: fd.get("gate_id"), kind: fd.get("kind"), status: fd.get("status"),
+        summary: fd.get("summary"), source: "api"
+      })
+    });
+    toast(`Preuve enregistrée sur ${fd.get("gate_id")}`, "ok");
+    await refreshAll();
+  });
+
+  const gSel = document.getElementById("evModalGateSelect");
+  const kSel = document.getElementById("evModalKindSelect");
+  gSel?.addEventListener("change", () => {
+    const def = getGateDef(gSel.value);
+    if (kSel && def) kSel.value = defaultEvidenceKindForGate(def);
+  });
 }
 
 async function inspectTask(taskId, includeAdvisor = false) {
@@ -1986,79 +2194,196 @@ async function inspectTask(taskId, includeAdvisor = false) {
   const jit = await api(url);
   state.selectedTaskJit = jit;
   const t = jit.task;
-  $("inspTaskBadge").textContent = `${t.id} • ${t.state} • v${t.version}`;
+  const viewer = getCurrentViewer();
+  $("inspTaskBadge").textContent = `${t.id} • ${t.state} • ${t.profile} • v${t.version}`;
 
-  const NEXT_MAP = { triage: "plan", plan: "execution", execution: "verification", verification: "clos" };
-  const nextState = NEXT_MAP[t.state] || null;
+  const nextState = NEXT_STAGE_MAP[t.state] || null;
   const gatesNext = jit.gates_next?.gates || [];
   const blockingWaits = jit.blocking_waits || [];
+  const missingGates = gatesNext.filter(g => g.status !== "passed");
+  const missingHumanGates = missingGates.filter(g => getGateDef(g.gate_id)?.kind === "user_wait");
+  const missingTechGates = missingGates.filter(g => getGateDef(g.gate_id)?.kind !== "user_wait");
+
+  const sessionOwnedByOther = Boolean(t.owner_session && t.owner_session !== viewer.sessionId);
+  const sessionBlocked = !viewer.isHuman && sessionOwnedByOther;
+  const canTransitionNow = Boolean(nextState && jit.gates_next?.ready && !sessionBlocked && blockingWaits.length === 0);
+  const canOneClickValidateAndAdvance = Boolean(
+    nextState &&
+    viewer.isHuman &&
+    !sessionBlocked &&
+    blockingWaits.length === 0 &&
+    missingHumanGates.length > 0 &&
+    missingTechGates.length === 0
+  );
+
+  // Diagnostic explicite des raisons qui empêchent une transition directe
+  const blockers = [];
+  if (t.state === "en_attente_utilisateur") {
+    blockers.push(`Tâche en attente utilisateur : résolvez les ${blockingWaits.length} attente(s) bloquante(s) ci-dessous pour reprendre automatiquement vers « ${t.previous_state || "execution"} ».`);
+  } else if (t.state === "suspendue") {
+    blockers.push(`Tâche suspendue : cliquez sur « ▶ Reprendre » pour revenir à « ${t.previous_state || "execution"} » avant de poursuivre vers clos.`);
+  } else if (nextState) {
+    if (sessionBlocked) {
+      blockers.push(`Verrouillée par la session « ${t.owner_session} » : en rôle agent, seule cette session peut transitionner (passez en rôle human ou libérez le verrou).`);
+    }
+    if (blockingWaits.length > 0) {
+      blockers.push(`${blockingWaits.length} attente(s) humaine(s) bloquante(s) ouverte(s) : résolution humaine requise (D010).`);
+    }
+    for (const g of missingGates) {
+      const def = getGateDef(g.gate_id);
+      if (def?.kind === "user_wait") {
+        blockers.push(viewer.isHuman
+          ? `Porte humaine « ${g.gate_id} » en statut ${g.status} → cliquez sur « ✓ Valider cette porte » ci-dessous.`
+          : `Porte humaine « ${g.gate_id} » (${g.status}) → requiert le rôle human (D010).`);
+      } else {
+        blockers.push(`Porte technique « ${g.gate_id} » (${g.status}) → enregistrez une preuve vérifiée (« + Preuve »).`);
+      }
+    }
+  }
+
+  const transitionDisabledTitle = blockers.length
+    ? `Transition vers ${nextState} bloquée : ${blockers.join(" ")}`
+    : `Faire passer ${t.id} vers ${nextState}`;
 
   $("inspActions").innerHTML = `
-    <button class="sm" id="btnClaimTask">Revendiquer</button>
+    ${canOneClickValidateAndAdvance ? `<button class="sm primary" id="btnValidateAndTransition" data-target="${esc(nextState)}" title="Valider les portes humaines restantes et passer immédiatement en ${esc(nextState)}">✓ Valider &amp; passer en ${esc(nextState)}</button>` : ""}
+    ${nextState ? `<button class="sm ${canTransitionNow ? "ok" : ""}" id="btnTransitionNext" data-target="${esc(nextState)}" ${canTransitionNow ? "" : "disabled"} title="${esc(transitionDisabledTitle)}">→ Passer en ${esc(nextState)}</button>` : ""}
+    ${t.state === "suspendue" ? `<button class="sm ok" id="btnResumeTask" data-target="${esc(t.previous_state || "execution")}">▶ Reprendre (${esc(t.previous_state || "execution")})</button>` : ""}
+    <button class="sm" id="btnRecordEvidence">+ Preuve gate</button>
+    <button class="sm" id="btnClaimTask">${t.owner_session === viewer.sessionId ? "Re-revendiquer" : "Revendiquer"}</button>
     ${t.owner_session ? '<button class="sm" id="btnReleaseTask">Libérer</button>' : ""}
     <button class="sm" id="btnAmendTask">Amender</button>
-    <button class="sm" id="btnRecordEvidence">+ Preuve gate</button>
-    ${nextState ? `<button class="sm ok" id="btnTransitionNext" data-target="${nextState}">→ Passer en ${nextState}</button>` : ""}
-    ${t.state === "suspendue" ? `<button class="sm ok" id="btnResumeTask" data-target="${esc(t.previous_state || "execution")}">▶ Reprendre</button>` : ""}
-    ${!["clos", "suspendue"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">⚡ Urgence Push/Pop</button>' : ""}
-    <button class="sm" id="btnRunJitFromTask">✦ JiT Catching Tests</button>
-    <button class="sm" id="btnCopyJitJson">Copier JSON</button>
+    ${!["clos", "suspendue", "en_attente_utilisateur"].includes(t.state) ? '<button class="sm warn" id="btnPushUrgent">⚡ Urgence</button>' : ""}
+    <button class="sm" id="btnRunJitFromTask">✦ JiT Tests</button>
+    <button class="sm ghost" id="btnCopyJitJson">Copier JSON</button>
   `;
 
-  $("taskInspectorBody").innerHTML = `
-    <div class="grid-2">
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <div class="item-card">
-          <div style="font-size:15px;font-weight:700">${esc(t.title)}</div>
-          <div class="meta">
-            <span class="badge accent">${esc(t.state)}</span>
-            <span class="badge">${esc(t.profile)}</span>
-            <span>version ${t.version}</span>
-            ${t.owner_session ? `<span>session: <strong>${esc(t.owner_session)}</strong></span>` : "<span>non revendiquée</span>"}
-            ${t.git_branch ? `<span>branche: <span class="mono">${esc(t.git_branch)}</span></span>` : ""}
+  const blockerBannerHtml = t.state === "clos"
+    ? `<div class="blocker-box ok"><strong>✓ Tâche close</strong><div class="meta">Toutes les portes requises par le profil <span class="mono">${esc(t.profile)}</span> ont été franchies.</div></div>`
+    : blockers.length
+      ? `<div class="blocker-box ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">
+          <div class="between">
+            <strong>${nextState ? `Transition ${esc(t.state)} → ${esc(nextState)} bloquée` : `Tâche en pause (${esc(t.state)})`}</strong>
+            <span class="badge ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">${blockers.length} point(s) à lever</span>
           </div>
-          ${t.description ? `<div>${esc(t.description)}</div>` : ""}
-          ${t.next_action ? `<div class="meta"><strong>Prochaine action :</strong> ${esc(t.next_action)}</div>` : ""}
+          <ul class="blocker-list">${blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+          ${viewer.isHuman && sessionOwnedByOther ? `<div class="meta">Session active <span class="mono">@${esc(t.owner_session)}</span> — en tant que <strong>human</strong> (D010), vous pouvez valider et transitionner directement.</div>` : ""}
+        </div>`
+      : nextState
+        ? `<div class="blocker-box ok">
+            <div class="between">
+              <strong>✓ Prêt pour la transition ${esc(t.state)} → ${esc(nextState)}</strong>
+              <span class="badge ok">Toutes les portes sont au vert</span>
+            </div>
+            ${viewer.isHuman && sessionOwnedByOther ? `<div class="meta">Détenue par <span class="mono">@${esc(t.owner_session)}</span> — le rôle <strong>human</strong> est autorisé à transitionner directement.</div>` : ""}
+          </div>`
+        : "";
+
+  const gatesHtml = nextState
+    ? (gatesNext.length
+      ? gatesNext.map(g => {
+          const def = getGateDef(g.gate_id);
+          const isHumanGate = def?.kind === "user_wait";
+          const passed = g.status === "passed";
+          const rowCls = `gate-row ${esc(g.status)} ${isHumanGate ? "human" : ""}`;
+          let actionHtml = "";
+          if (passed) {
+            actionHtml = '<span class="badge ok">✓ Validée</span>';
+          } else if (isHumanGate) {
+            actionHtml = viewer.isHuman
+              ? `<div class="row" style="gap:5px">
+                  <button class="sm ok" data-quick-validate-gate="${esc(g.gate_id)}" title="Enregistrer immédiatement la validation humaine sur ${esc(g.gate_id)}">✓ Valider cette porte</button>
+                  <button class="sm ghost" data-open-evidence-gate="${esc(g.gate_id)}" title="Valider avec un commentaire personnalisé">✎ Note</button>
+                </div>`
+              : '<span class="badge danger" title="Seul un acteur au rôle human peut valider une porte user_wait (D010)">Rôle human requis</span>';
+          } else {
+            actionHtml = `<button class="sm" data-open-evidence-gate="${esc(g.gate_id)}" title="Enregistrer une preuve vérifiée pour ${esc(g.gate_id)}">+ Preuve</button>`;
+          }
+          return `<div class="${rowCls}">
+            <div class="gate-info">
+              <div class="row" style="gap:6px">
+                <strong class="mono">${esc(g.gate_id)}</strong>
+                <span class="badge ${isHumanGate ? "warn" : ""}">${esc(gateKindLabel(def?.kind))}</span>
+                <span class="badge ${passed ? "ok" : g.status === "failed" ? "danger" : "warn"}">${esc(g.status)}</span>
+              </div>
+              ${def?.description ? `<div class="gate-desc">${esc(def.description)}</div>` : ""}
+            </div>
+            ${actionHtml}
+          </div>`;
+        }).join("")
+      : '<div class="meta">Aucune porte bloquante requise pour passer en <strong>' + esc(nextState) + '</strong>.</div>')
+    : '<div class="meta">Aucune transition suivante (état ' + esc(t.state) + ').</div>';
+
+  const inlineWaitsHtml = blockingWaits.length
+    ? `<div class="item-card danger">
+        <div class="between"><strong>Attentes humaines bloquantes ouvertes (${blockingWaits.length})</strong><span class="badge danger">Résolution human requise</span></div>
+        ${blockingWaits.map(waitCardHtml).join("")}
+      </div>`
+    : "";
+
+  $("taskInspectorBody").innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px">
+      ${renderTaskTrajectoryHtml(t, gatesNext)}
+      ${blockerBannerHtml}
+      <div class="grid-2">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="item-card">
+            <div style="font-size:15px;font-weight:700">${esc(t.title)}</div>
+            <div class="meta">
+              <span class="badge accent">${esc(t.state)}</span>
+              <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(t.profile)}</span>
+              <span>v${t.version}</span>
+              ${t.owner_session ? `<span>session: <strong class="mono">${esc(t.owner_session)}</strong></span>` : "<span>non revendiquée</span>"}
+              ${t.git_branch ? `<span>branche: <span class="mono">${esc(t.git_branch)}</span></span>` : ""}
+            </div>
+            ${t.description ? `<div style="white-space:pre-line">${esc(t.description)}</div>` : ""}
+            ${t.next_action ? `<div class="meta"><strong>Prochaine action :</strong> ${esc(t.next_action)}</div>` : ""}
+          </div>
+
+          ${inlineWaitsHtml}
+
+          <div class="item-card">
+            <div class="between">
+              <strong>Portes pour ${nextState ? `${esc(t.state)} → ${esc(nextState)}` : "la transition suivante"}</strong>
+              <span class="badge ${jit.gates_next?.ready ? "ok" : "warn"}">${jit.gates_next?.ready ? "Prêt" : `${missingGates.length} restante(s)`}</span>
+            </div>
+            ${gatesHtml}
+          </div>
         </div>
 
-        <div class="item-card">
-          <div class="between"><strong>Portes pour la transition suivante</strong><span class="badge ${jit.gates_next?.ready ? "ok" : "warn"}">${jit.gates_next?.ready ? "Prêt" : "Bloqué / Portes requises"}</span></div>
-          ${gatesNext.length ? gatesNext.map(g => `
-            <div class="between"><span class="mono">${esc(g.gate_id)}</span><span class="badge ${g.status === "passed" ? "ok" : g.status === "failed" ? "danger" : "warn"}">${esc(g.status)}</span></div>
-          `).join("") : '<div class="meta">Aucune porte bloquante sur la prochaine transition.</div>'}
-          ${blockingWaits.length ? `<div class="badge danger">${blockingWaits.length} attente(s) humaine(s) bloquante(s) ouverte(s)</div>` : ""}
-        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="item-card">
+            <strong>Règles actives Just-In-Time (${(jit.rules || []).length})</strong>
+            ${(jit.rules || []).length ? jit.rules.map(r => `
+              <div style="border-top:1px solid var(--line);padding-top:6px">
+                <div class="row"><span class="badge accent mono">${esc(r.id)}</span><span class="badge ${r.level === "must" ? "warn" : ""}">${esc(r.level)}</span></div>
+                <div class="meta" style="margin-top:3px">${esc(r.instruction)}</div>
+              </div>`).join("") : '<div class="meta">Aucune règle filtrée à cette étape.</div>'}
+          </div>
 
-        <div class="item-card">
-          <strong>Règles actives Just-In-Time (${(jit.rules || []).length})</strong>
-          ${(jit.rules || []).length ? jit.rules.map(r => `
-            <div style="border-top:1px solid var(--line);padding-top:6px">
-              <div class="row"><span class="badge accent mono">${esc(r.id)}</span><span class="badge ${r.level === "must" ? "warn" : ""}">${esc(r.level)}</span></div>
-              <div class="meta" style="margin-top:3px">${esc(r.instruction)}</div>
-            </div>`).join("") : '<div class="meta">Aucune règle filtrée à cette étape.</div>'}
+          <details class="jit-details">
+            <summary>
+              <span>Paquet JSON Just-In-Time complet (debug / audit)</span>
+              <button class="sm" type="button" id="btnReloadJitAdvisor">+ Enrichir avec Conseiller</button>
+            </summary>
+            <pre>${esc(JSON.stringify(jit, null, 2))}</pre>
+          </details>
         </div>
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <div class="between">
-          <strong>Paquet JSON Just-In-Time complet</strong>
-          <button class="sm" id="btnReloadJitAdvisor">+ Enrichir avec Conseiller</button>
-        </div>
-        <pre>${esc(JSON.stringify(jit, null, 2))}</pre>
       </div>
     </div>`;
 
-  wireTaskInspectorButtons(t, gatesNext);
+  wireTaskInspectorButtons(t, gatesNext, missingHumanGates);
 }
 
-function wireTaskInspectorButtons(task, gatesNext) {
+function wireTaskInspectorButtons(task, gatesNext, missingHumanGates = []) {
   const p = encodeURIComponent(state.project);
   const tid = encodeURIComponent(task.id);
   const byId = id => document.getElementById(id);
+  const viewer = getCurrentViewer();
 
   byId("btnClaimTask")?.addEventListener("click", async () => {
     try {
-      const sess = `ui-${$("actorInput").value.trim() || "thibaut"}`;
+      const sess = viewer.sessionId;
       await api(`/v1/projects/${p}/tasks/${tid}/claim`, {
         method: "POST", body: JSON.stringify({ expected_version: task.version, session_id: sess })
       });
@@ -2088,6 +2413,65 @@ function wireTaskInspectorButtons(task, gatesNext) {
     } catch (e) { toast(e.message, "err"); }
   });
 
+  byId("btnValidateAndTransition")?.addEventListener("click", async ev => {
+    const btn = ev.currentTarget;
+    const target = btn.dataset.target;
+    btn.disabled = true;
+    try {
+      for (const g of missingHumanGates) {
+        await api(`/v1/projects/${p}/tasks/${tid}/evidences`, {
+          method: "POST",
+          body: JSON.stringify({
+            gate_id: g.gate_id,
+            kind: "manual",
+            status: "passed",
+            summary: `Validation humaine 1-clic depuis l'UI Trimtab par ${viewer.actor}`,
+            source: "api"
+          })
+        });
+      }
+      await api(`/v1/projects/${p}/tasks/${tid}/transition`, {
+        method: "POST",
+        body: JSON.stringify({ expected_version: task.version, target_state: target })
+      });
+      toast(`${task.id} validée et passée en ${target}`, "ok");
+      await refreshAll();
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message, "err");
+    }
+  });
+
+  document.querySelectorAll("[data-quick-validate-gate]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const gateId = btn.dataset.quickValidateGate;
+      btn.disabled = true;
+      try {
+        await api(`/v1/projects/${p}/tasks/${tid}/evidences`, {
+          method: "POST",
+          body: JSON.stringify({
+            gate_id: gateId,
+            kind: "manual",
+            status: "passed",
+            summary: `Validation humaine 1-clic depuis l'UI Trimtab par ${viewer.actor}`,
+            source: "api"
+          })
+        });
+        toast(`Porte humaine « ${gateId} » validée`, "ok");
+        await refreshAll();
+      } catch (e) {
+        btn.disabled = false;
+        toast(e.message, "err");
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-open-evidence-gate]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openEvidenceModalForGate(task, gatesNext, btn.dataset.openEvidenceGate);
+    });
+  });
+
   byId("btnResumeTask")?.addEventListener("click", async ev => {
     const target = ev.currentTarget.dataset.target;
     try {
@@ -2100,33 +2484,7 @@ function wireTaskInspectorButtons(task, gatesNext) {
   });
 
   byId("btnRecordEvidence")?.addEventListener("click", () => {
-    const allGates = (state.packDetail?.protocol?.gates || []).map(g => g.id);
-    const gateOptions = Array.from(new Set([...gatesNext.map(g => g.gate_id), ...allGates]));
-    openModal(`Enregistrer une preuve — ${task.id}`, `<form style="display:flex;flex-direction:column;gap:10px">
-      <div class="field"><label>Porte (gate_id)</label>
-        <select name="gate_id">${gateOptions.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("")}</select>
-      </div>
-      <div class="grid-2" style="gap:8px">
-        <div class="field"><label>Type</label>
-          <select name="kind"><option value="test">test</option><option value="manual">manual</option><option value="ci">ci</option><option value="file">file</option><option value="probe">probe</option></select>
-        </div>
-        <div class="field"><label>Statut</label>
-          <select name="status"><option value="passed">passed</option><option value="failed">failed</option><option value="pending">pending</option></select>
-        </div>
-      </div>
-      <div class="field"><label>Résumé factuel</label><textarea name="summary" required placeholder="Ex: cargo test 55/55 verts dans trimtab-dev"></textarea></div>
-      <button class="primary" type="submit">Enregistrer la preuve</button>
-    </form>`, async fd => {
-      await api(`/v1/projects/${p}/tasks/${tid}/evidences`, {
-        method: "POST",
-        body: JSON.stringify({
-          gate_id: fd.get("gate_id"), kind: fd.get("kind"), status: fd.get("status"),
-          summary: fd.get("summary"), source: "ui"
-        })
-      });
-      toast("Preuve enregistrée", "ok");
-      await refreshAll();
-    });
+    openEvidenceModalForGate(task, gatesNext, null);
   });
 
   byId("btnAmendTask")?.addEventListener("click", () => {
@@ -2171,7 +2529,10 @@ function wireTaskInspectorButtons(task, gatesNext) {
   });
 
   byId("btnCopyJitJson")?.addEventListener("click", () => copyText(JSON.stringify(state.selectedTaskJit, null, 2), "Paquet JSON JIT copié"));
-  byId("btnReloadJitAdvisor")?.addEventListener("click", () => inspectTask(task.id, true).catch(e => toast(e.message, "err")));
+  byId("btnReloadJitAdvisor")?.addEventListener("click", ev => {
+    ev.stopPropagation();
+    inspectTask(task.id, true).catch(e => toast(e.message, "err"));
+  });
   byId("btnRunJitFromTask")?.addEventListener("click", () => {
     setView("advisor");
     $("advisorTaskSelect").value = task.id;
@@ -2180,15 +2541,38 @@ function wireTaskInspectorButtons(task, gatesNext) {
 }
 
 function waitCardHtml(w) {
+  const viewer = getCurrentViewer();
+  const canResolve = !w.blocking || viewer.isHuman;
+  const userWaitGates = (state.packDetail?.protocol?.gates || []).filter(g => g.kind === "user_wait");
+  const linkedTask = w.task_id ? state.tasks.find(t => t.id === w.task_id) : null;
+  const suggestedGates = linkedTask
+    ? (() => {
+        const fromSt = linkedTask.state === "en_attente_utilisateur" ? (linkedTask.previous_state || "plan") : linkedTask.state;
+        const toSt = NEXT_STAGE_MAP[fromSt];
+        const req = toSt ? getProfileTransitionGates(linkedTask.profile, fromSt, toSt) : [];
+        return req.filter(gid => getGateDef(gid)?.kind === "user_wait");
+      })()
+    : [];
+  const allGateIds = Array.from(new Set([...suggestedGates, ...userWaitGates.map(g => g.id)]));
+  const preselected = suggestedGates.length === 1 ? suggestedGates[0] : "";
+
   return `<div class="item-card ${w.blocking ? "blocking" : ""}">
     <div class="between">
-      <div class="row"><strong class="mono">${esc(w.id)}</strong><span class="badge warn">${esc(w.kind)}</span>${w.blocking ? '<span class="badge danger">bloquante</span>' : ""}${w.task_id ? `<span class="badge accent mono">${esc(w.task_id)}</span>` : ""}</div>
+      <div class="row">
+        <strong class="mono">${esc(w.id)}</strong>
+        <span class="badge warn">${esc(w.kind)}</span>
+        ${w.blocking ? '<span class="badge danger">bloquante</span>' : ""}
+        ${w.task_id ? `<button type="button" class="sm ghost mono" data-open-task="${esc(w.task_id)}" style="padding:2px 6px">${esc(w.task_id)} ↗</button>` : ""}
+      </div>
     </div>
     <div>${esc(w.prompt)}</div>
     <div class="row">
-      <input data-wait-note="${esc(w.id)}" placeholder="Décision / note humaine…" style="flex:1">
-      <input data-wait-gate="${esc(w.id)}" placeholder="gate_id (optionnel)" style="width:145px">
-      <button class="primary sm" data-resolve-wait="${esc(w.id)}">Résoudre (human)</button>
+      <input data-wait-note="${esc(w.id)}" placeholder="Décision / note humaine…" style="flex:1;min-width:160px">
+      ${w.task_id && allGateIds.length ? `<select data-wait-gate="${esc(w.id)}" title="Porte satisfaite automatiquement par cette validation" style="max-width:220px">
+        <option value="">(Aucune porte liée)</option>
+        ${allGateIds.map(gid => `<option value="${esc(gid)}" ${gid === preselected ? "selected" : ""}>✓ ${esc(gid)}</option>`).join("")}
+      </select>` : `<input data-wait-gate="${esc(w.id)}" placeholder="gate_id (optionnel)" style="width:155px">`}
+      <button class="primary sm" data-resolve-wait="${esc(w.id)}" ${canResolve ? "" : 'disabled title="Résolution bloquante réservée au rôle human (D010)"'}>${canResolve ? "✓ Résoudre (human)" : "Rôle human requis"}</button>
     </div>
   </div>`;
 }
@@ -2698,7 +3082,16 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("beforeunload", () => disconnectLiveEvents("Fermé"));
 $("roleSelect").addEventListener("change", () => {
   toast(`Rôle local actif : ${$("roleSelect").value}`, "info");
+  renderAll();
+  if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
+    inspectTask(state.selectedTaskId, false).catch(() => {});
+  }
   if (state.view === "admin") loadAdminData().catch(() => {});
+});
+$("actorInput").addEventListener("change", () => {
+  if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
+    inspectTask(state.selectedTaskId, false).catch(() => {});
+  }
 });
 $("btnNewTask").addEventListener("click", openCreateTaskModal);
 $("btnQuickNewTask").addEventListener("click", openCreateTaskModal);
@@ -3374,8 +3767,9 @@ document.addEventListener("click", async e => {
   const resWait = e.target.closest("[data-resolve-wait]");
   if (resWait) {
     const wid = resWait.dataset.resolveWait;
-    const note = document.querySelector(`[data-wait-note="${CSS.escape(wid)}"]`)?.value || "Validé depuis l'interface Trimtab";
-    const gate = document.querySelector(`[data-wait-gate="${CSS.escape(wid)}"]`)?.value?.trim() || null;
+    const card = resWait.closest(".item-card");
+    const note = card?.querySelector("[data-wait-note]")?.value?.trim() || "Validé depuis l'interface Trimtab";
+    const gate = card?.querySelector("[data-wait-gate]")?.value?.trim() || null;
     try {
       await api(`/v1/projects/${encodeURIComponent(state.project)}/waits/${encodeURIComponent(wid)}/resolve`, {
         method: "POST", body: JSON.stringify({ resolution_note: note, satisfies_gate_id: gate })

@@ -277,34 +277,57 @@ export function computeBundledControlPoint(ax, ay, bx, by, ca, cb, beta = 0.72) 
   return [mx * (1 - beta) + gx * beta, my * (1 - beta) + gy * beta];
 }
 
-/** Grille O(1) anti-collision de labels écran (*label decluttering*). */
+/**
+ * Points intermédiaires de regroupement (Edge Bundling) 2D/3D sans pincement central :
+ * chaque extrémité converge doucement vers le centroïde de son propre amas avant de traverser.
+ */
+export function computeClusterWaypoints3d(ax, ay, az, bx, by, bz, ca, cb, pull = 0.32) {
+  if (!ca || !cb) return null;
+  const p1x = ax + (ca.x - ax) * pull;
+  const p1y = ay + (ca.y - ay) * pull;
+  const p1z = az + ((ca.z || 0) - az) * pull;
+  const p2x = bx + (cb.x - bx) * pull;
+  const p2y = by + (cb.y - by) * pull;
+  const p2z = bz + ((cb.z || 0) - bz) * pull;
+  return [p1x, p1y, p1z, p2x, p2y, p2z];
+}
+
+/** Détecteur anti-collision AABB exact pour labels & badges écran (*label decluttering*). */
 export class LabelCollisionGrid {
   constructor(width, height, cellW = 86, cellH = 20) {
+    this.width = Math.max(1, width || 1);
+    this.height = Math.max(1, height || 1);
     this.cellW = cellW;
     this.cellH = cellH;
-    this.cols = Math.max(1, Math.ceil(width / cellW));
-    this.rows = Math.max(1, Math.ceil(height / cellH));
-    this.occupied = new Uint8Array(this.cols * this.rows);
+    this.boxes = [];
   }
 
-  tryPlace(x, y, textWidth, textHeight = 16) {
-    const x0 = Math.max(0, Math.floor(x / this.cellW));
-    const x1 = Math.min(this.cols - 1, Math.floor((x + textWidth) / this.cellW));
-    const y0 = Math.max(0, Math.floor((y - textHeight * 0.7) / this.cellH));
-    const y1 = Math.min(this.rows - 1, Math.floor((y + textHeight * 0.4) / this.cellH));
-    if (x0 > x1 || y0 > y1) return false;
+  /** Tente de réserver la boîte `[x, y - h*0.7, x + w, y + h*0.35]` avec marge `pad` px. */
+  tryPlace(x, y, textWidth, textHeight = 16, pad = 4) {
+    const x0 = x - pad;
+    const y0 = y - textHeight * 0.72 - pad;
+    const x1 = x + textWidth + pad;
+    const y1 = y + textHeight * 0.36 + pad;
+    if (x1 < 0 || x0 > this.width || y1 < 0 || y0 > this.height) return false;
 
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        if (this.occupied[cy * this.cols + cx]) return false;
+    const boxes = this.boxes;
+    for (let i = 0; i < boxes.length; i += 4) {
+      if (x0 < boxes[i + 2] && x1 > boxes[i] && y0 < boxes[i + 3] && y1 > boxes[i + 1]) {
+        return false;
       }
     }
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        this.occupied[cy * this.cols + cx] = 1;
-      }
-    }
+    boxes.push(x0, y0, x1, y1);
     return true;
+  }
+
+  /** Réserve une boîte prioritaire (ex. pilule du nœud survolé) même en cas de collision. */
+  forcePlace(x, y, textWidth, textHeight = 16, pad = 4) {
+    this.boxes.push(
+      x - pad,
+      y - textHeight * 0.72 - pad,
+      x + textWidth + pad,
+      y + textHeight * 0.36 + pad
+    );
   }
 }
 
@@ -376,6 +399,7 @@ if (typeof window !== "undefined") {
     computeSmoothHull,
     computeDensityContours,
     computeBundledControlPoint,
+    computeClusterWaypoints3d,
     LabelCollisionGrid,
     resolveLensNodeStyle,
     easeInOutCubic,

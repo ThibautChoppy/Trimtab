@@ -129,6 +129,7 @@ layout(location = 1) in vec4 a_color;
 
 uniform vec2 u_viewport;
 uniform float u_is3d;
+uniform float u_edgeAlphaScale;
 uniform vec4 u_cam2d;
 uniform vec4 u_cam3d_pos;
 uniform vec4 u_cam3d_ang;
@@ -136,14 +137,12 @@ uniform vec4 u_cam3d_ang;
 out vec4 v_color;
 
 void main() {
-  v_color = a_color;
-  if (a_color.a <= 0.005) {
+  float effAlpha = a_color.a * u_edgeAlphaScale;
+  v_color = vec4(a_color.rgb, effAlpha);
+  if (effAlpha <= 0.002) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  float sx = 0.0;
-  float sy = 0.0;
-  float zNdc = 0.5;
   if (u_is3d > 0.5) {
     float dx = a_pos.x - u_cam3d_pos.x;
     float dy = a_pos.y - u_cam3d_pos.y;
@@ -156,20 +155,24 @@ void main() {
     float z1 = dx * syaw + dz * cy;
     float y2 = dy * cp - z1 * sp;
     float z2 = dy * sp + z1 * cp;
-    float zCam = max(22.0, z2 + u_cam3d_pos.w);
-    float scale = u_cam3d_ang.z / zCam;
-    sx = u_viewport.x * 0.5 + x1 * scale;
-    sy = u_viewport.y * 0.5 + y2 * scale;
-    zNdc = clamp((zCam - 20.0) / 4200.0, 0.0, 0.99);
-    v_color.a *= clamp(560.0 / zCam, 0.16, 1.0);
-  } else {
-    float z = u_cam2d.z;
-    sx = (a_pos.x - u_cam2d.x) * z + u_viewport.x * 0.5;
-    sy = (a_pos.y - u_cam2d.y) * z + u_viewport.y * 0.5;
+    float zCam = z2 + u_cam3d_pos.w;
+    // Projection homogène clip-space : clipping matériel exact sur le plan proche (zCam = 20)
+    float fov = u_cam3d_ang.z;
+    float nearP = 20.0;
+    float farP = 6500.0;
+    float clipX = x1 * (2.0 * fov / max(1.0, u_viewport.x));
+    float clipY = -y2 * (2.0 * fov / max(1.0, u_viewport.y));
+    float clipZ = ((farP + nearP) * zCam - 2.0 * farP * nearP) / (farP - nearP);
+    v_color.a *= clamp(620.0 / max(nearP, zCam), 0.16, 1.0);
+    gl_Position = vec4(clipX, clipY, clipZ, zCam);
+    return;
   }
+  float z = u_cam2d.z;
+  float sx = (a_pos.x - u_cam2d.x) * z + u_viewport.x * 0.5;
+  float sy = (a_pos.y - u_cam2d.y) * z + u_viewport.y * 0.5;
   float ndcX = (sx / u_viewport.x) * 2.0 - 1.0;
   float ndcY = 1.0 - (sy / u_viewport.y) * 2.0;
-  gl_Position = vec4(ndcX, ndcY, zNdc, 1.0);
+  gl_Position = vec4(ndcX, ndcY, 0.5, 1.0);
 }`;
 
 const GLSL_EDGE_FRAG = `#version 300 es
@@ -177,7 +180,7 @@ precision highp float;
 in vec4 v_color;
 out vec4 outColor;
 void main() {
-  if (v_color.a <= 0.005) discard;
+  if (v_color.a <= 0.002) discard;
   outColor = v_color;
 }`;
 
@@ -185,7 +188,7 @@ const WGSL_SHADER = `
 struct Uniforms {
   viewport: vec2<f32>,
   is3d: f32,
-  pad0: f32,
+  edgeAlphaScale: f32,
   cam2d: vec4<f32>,
   cam3d_pos: vec4<f32>,
   cam3d_ang: vec4<f32>,
@@ -290,14 +293,12 @@ struct EdgeOut {
 @vertex
 fn vs_edge(@location(0) worldPos: vec3<f32>, @location(1) color: vec4<f32>) -> EdgeOut {
   var out: EdgeOut;
-  out.color = color;
-  if (color.a <= 0.005) {
+  let effAlpha = color.a * uni.edgeAlphaScale;
+  out.color = vec4<f32>(color.rgb, effAlpha);
+  if (effAlpha <= 0.002) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
-  var sx: f32 = 0.0;
-  var sy: f32 = 0.0;
-  var zNdc: f32 = 0.5;
   if (uni.is3d > 0.5) {
     let dx = worldPos.x - uni.cam3d_pos.x;
     let dy = worldPos.y - uni.cam3d_pos.y;
@@ -310,24 +311,27 @@ fn vs_edge(@location(0) worldPos: vec3<f32>, @location(1) color: vec4<f32>) -> E
     let z1 = dx * syaw + dz * cy;
     let y2 = dy * cp - z1 * sp;
     let z2 = dy * sp + z1 * cp;
-    let zCam = max(22.0, z2 + uni.cam3d_pos.w);
-    let sc = uni.cam3d_ang.z / zCam;
-    sx = uni.viewport.x * 0.5 + x1 * sc;
-    sy = uni.viewport.y * 0.5 + y2 * sc;
-    zNdc = clamp((zCam - 20.0) / 4200.0, 0.0, 0.99);
-    out.color.a = out.color.a * clamp(560.0 / zCam, 0.16, 1.0);
-  } else {
-    let z = uni.cam2d.z;
-    sx = (worldPos.x - uni.cam2d.x) * z + uni.viewport.x * 0.5;
-    sy = (worldPos.y - uni.cam2d.y) * z + uni.viewport.y * 0.5;
+    let zCam = z2 + uni.cam3d_pos.w;
+    let fov = uni.cam3d_ang.z;
+    let nearP = 20.0;
+    let farP = 6500.0;
+    let clipX = x1 * (2.0 * fov / max(1.0, uni.viewport.x));
+    let clipY = -y2 * (2.0 * fov / max(1.0, uni.viewport.y));
+    let clipZ = (farP * (zCam - nearP)) / (farP - nearP);
+    out.color.a = out.color.a * clamp(620.0 / max(nearP, zCam), 0.16, 1.0);
+    out.pos = vec4<f32>(clipX, clipY, clipZ, zCam);
+    return out;
   }
-  out.pos = vec4<f32>((sx / uni.viewport.x) * 2.0 - 1.0, 1.0 - (sy / uni.viewport.y) * 2.0, zNdc, 1.0);
+  let z = uni.cam2d.z;
+  let sx = (worldPos.x - uni.cam2d.x) * z + uni.viewport.x * 0.5;
+  let sy = (worldPos.y - uni.cam2d.y) * z + uni.viewport.y * 0.5;
+  out.pos = vec4<f32>((sx / uni.viewport.x) * 2.0 - 1.0, 1.0 - (sy / uni.viewport.y) * 2.0, 0.5, 1.0);
   return out;
 }
 
 @fragment
 fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
-  if (in.color.a <= 0.005) { discard; }
+  if (in.color.a <= 0.002) { discard; }
   return in.color;
 }
 `;
@@ -372,6 +376,7 @@ export class UnifiedVizRenderer {
 
     this.nodeCount = 0;
     this.edgeVertexCount = 0;
+    this.focusEdgeVertexCount = 0;
 
     // Buffers CPU conservés pour hit-test spatial & repli Canvas2D
     this.posArr = new Float32Array(0);
@@ -380,6 +385,8 @@ export class UnifiedVizRenderer {
     this.ringArr = new Float32Array(0);
     this.edgePosArr = new Float32Array(0);
     this.edgeColArr = new Float32Array(0);
+    this.focusEdgePosArr = new Float32Array(0);
+    this.focusEdgeColArr = new Float32Array(0);
 
     this.gl = null;
     this.ctx2d = null;
@@ -427,6 +434,7 @@ export class UnifiedVizRenderer {
     this.edgeUni = {
       viewport: gl.getUniformLocation(this.glEdgeProg, "u_viewport"),
       is3d: gl.getUniformLocation(this.glEdgeProg, "u_is3d"),
+      edgeAlphaScale: gl.getUniformLocation(this.glEdgeProg, "u_edgeAlphaScale"),
       cam2d: gl.getUniformLocation(this.glEdgeProg, "u_cam2d"),
       cam3dPos: gl.getUniformLocation(this.glEdgeProg, "u_cam3d_pos"),
       cam3dAng: gl.getUniformLocation(this.glEdgeProg, "u_cam3d_ang"),
@@ -482,6 +490,19 @@ export class UnifiedVizRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
 
+    this.glFocusEdgePosBuf = gl.createBuffer();
+    this.glFocusEdgeColBuf = gl.createBuffer();
+    this.glFocusEdgeVao = gl.createVertexArray();
+    gl.bindVertexArray(this.glFocusEdgeVao);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glFocusEdgePosBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glFocusEdgeColBuf);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+
     gl.bindVertexArray(null);
   }
 
@@ -510,12 +531,20 @@ export class UnifiedVizRenderer {
       size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    const focusUniformBuf = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     const bindLayout = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } }],
     });
     const bindGroup = device.createBindGroup({
       layout: bindLayout,
       entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+    });
+    const focusBindGroup = device.createBindGroup({
+      layout: bindLayout,
+      entries: [{ binding: 0, resource: { buffer: focusUniformBuf } }],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] });
 
@@ -573,7 +602,9 @@ export class UnifiedVizRenderer {
       ctx,
       format,
       uniformBuf,
+      focusUniformBuf,
       bindGroup,
+      focusBindGroup,
       nodePipeline,
       edgePipeline,
       quadBuf,
@@ -583,6 +614,8 @@ export class UnifiedVizRenderer {
       ringBuf: null,
       edgePosBuf: null,
       edgeColBuf: null,
+      focusEdgePosBuf: null,
+      focusEdgeColBuf: null,
     };
     this.backend = "webgpu";
 
@@ -591,6 +624,9 @@ export class UnifiedVizRenderer {
     }
     if (this.edgeVertexCount > 0) {
       this.uploadEdgesGpu();
+    }
+    if (this.focusEdgeVertexCount > 0) {
+      this.uploadFocusEdgesGpu();
     }
   }
 
@@ -642,6 +678,30 @@ export class UnifiedVizRenderer {
     }
   }
 
+  /** Met à jour uniquement les attributs visuels (couleur, rayon, anneau) sans ré-uploader les positions. */
+  updateNodeVisuals(colorRGBA, radii, ringFlags) {
+    this.colArr = colorRGBA;
+    this.radArr = radii;
+    this.ringArr = ringFlags;
+    if (this.backend === "webgl2" && this.gl) {
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, colorRGBA, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glRadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, radii, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glRingBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, ringFlags, gl.DYNAMIC_DRAW);
+    } else if (this.backend === "webgpu" && this.gpu) {
+      if (this.gpu.colBuf && this.gpu.colBuf.size >= colorRGBA.byteLength) {
+        this.gpu.device.queue.writeBuffer(this.gpu.colBuf, 0, colorRGBA);
+        this.gpu.device.queue.writeBuffer(this.gpu.radBuf, 0, radii);
+        this.gpu.device.queue.writeBuffer(this.gpu.ringBuf, 0, ringFlags);
+      } else {
+        this.uploadNodesGpu();
+      }
+    }
+  }
+
   setEdges(vertexCount, edgePosXYZ, edgeColorRGBA) {
     this.edgeVertexCount = vertexCount;
     this.edgePosArr = edgePosXYZ;
@@ -655,6 +715,23 @@ export class UnifiedVizRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, edgeColorRGBA, gl.DYNAMIC_DRAW);
     } else if (this.backend === "webgpu" && this.gpu) {
       this.uploadEdgesGpu();
+    }
+  }
+
+  /** Passe dédiée aux arêtes focalisées (survol, sélection, onde d'impact) — O(degré) sans toucher au fond. */
+  setFocusEdges(vertexCount, edgePosXYZ, edgeColorRGBA) {
+    this.focusEdgeVertexCount = vertexCount;
+    this.focusEdgePosArr = edgePosXYZ;
+    this.focusEdgeColArr = edgeColorRGBA;
+
+    if (this.backend === "webgl2" && this.gl) {
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glFocusEdgePosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, edgePosXYZ, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glFocusEdgeColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, edgeColorRGBA, gl.DYNAMIC_DRAW);
+    } else if (this.backend === "webgpu" && this.gpu) {
+      this.uploadFocusEdgesGpu();
     }
   }
 
@@ -700,6 +777,26 @@ export class UnifiedVizRenderer {
     g.edgeColBuf = mk(this.edgeColArr, g.edgeColBuf);
   }
 
+  uploadFocusEdgesGpu() {
+    const g = this.gpu;
+    if (!g || this.focusEdgeVertexCount === 0) return;
+    const mk = (arr, old) => {
+      if (old && old.size >= arr.byteLength) {
+        g.device.queue.writeBuffer(old, 0, arr);
+        return old;
+      }
+      if (old) old.destroy();
+      const b = g.device.createBuffer({
+        size: Math.max(16, arr.byteLength),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      g.device.queue.writeBuffer(b, 0, arr);
+      return b;
+    };
+    g.focusEdgePosBuf = mk(this.focusEdgePosArr, g.focusEdgePosBuf);
+    g.focusEdgeColBuf = mk(this.focusEdgeColArr, g.focusEdgeColBuf);
+  }
+
   render(state) {
     if (this.backend === "webgpu" && this.gpu) {
       this.renderWebGpu(state);
@@ -726,8 +823,9 @@ export class UnifiedVizRenderer {
     const c2 = st.cam2d;
     const c3 = st.cam3d;
     const fov = Math.min(this.width, this.height) * 0.95;
+    const baseEdgeAlphaScale = st.baseEdgeAlphaScale ?? 1.0;
 
-    if (this.edgeVertexCount >= 2) {
+    if ((this.edgeVertexCount >= 2 && baseEdgeAlphaScale > 0.004) || this.focusEdgeVertexCount >= 2) {
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(this.glEdgeProg);
       gl.uniform2f(this.edgeUni.viewport, this.width, this.height);
@@ -735,8 +833,17 @@ export class UnifiedVizRenderer {
       gl.uniform4f(this.edgeUni.cam2d, c2.x, c2.y, c2.zoom, st.nodeScale || 1.0);
       gl.uniform4f(this.edgeUni.cam3dPos, c3.cx, c3.cy, c3.cz, c3.dist);
       gl.uniform4f(this.edgeUni.cam3dAng, c3.yaw, c3.pitch, fov, st.nodeScale || 1.0);
-      gl.bindVertexArray(this.glEdgeVao);
-      gl.drawArrays(gl.LINES, 0, this.edgeVertexCount);
+
+      if (this.edgeVertexCount >= 2 && baseEdgeAlphaScale > 0.004) {
+        gl.uniform1f(this.edgeUni.edgeAlphaScale, baseEdgeAlphaScale);
+        gl.bindVertexArray(this.glEdgeVao);
+        gl.drawArrays(gl.LINES, 0, this.edgeVertexCount);
+      }
+      if (this.focusEdgeVertexCount >= 2) {
+        gl.uniform1f(this.edgeUni.edgeAlphaScale, 1.0);
+        gl.bindVertexArray(this.glFocusEdgeVao);
+        gl.drawArrays(gl.LINES, 0, this.focusEdgeVertexCount);
+      }
     }
 
     if (this.nodeCount > 0) {
@@ -760,13 +867,20 @@ export class UnifiedVizRenderer {
     const c3 = st.cam3d;
     const fov = Math.min(this.width, this.height) * 0.95;
 
+    const baseEdgeAlphaScale = st.baseEdgeAlphaScale ?? 1.0;
     const uniData = new Float32Array([
-      this.width, this.height, st.is3d ? 1.0 : 0.0, 0.0,
+      this.width, this.height, st.is3d ? 1.0 : 0.0, baseEdgeAlphaScale,
       c2.x, c2.y, c2.zoom, st.nodeScale || 1.0,
       c3.cx, c3.cy, c3.cz, c3.dist,
       c3.yaw, c3.pitch, fov, st.nodeScale || 1.0,
     ]);
     g.device.queue.writeBuffer(g.uniformBuf, 0, uniData);
+
+    if (this.focusEdgeVertexCount >= 2) {
+      const focusUniData = new Float32Array(uniData);
+      focusUniData[3] = 1.0;
+      g.device.queue.writeBuffer(g.focusUniformBuf, 0, focusUniData);
+    }
 
     const bg = st.bgRgb || [0.031, 0.047, 0.075];
     const encoder = g.device.createCommandEncoder();
@@ -782,12 +896,20 @@ export class UnifiedVizRenderer {
       ],
     });
 
-    if (this.edgeVertexCount >= 2 && g.edgePosBuf && g.edgeColBuf) {
+    if (this.edgeVertexCount >= 2 && baseEdgeAlphaScale > 0.004 && g.edgePosBuf && g.edgeColBuf) {
       pass.setPipeline(g.edgePipeline);
       pass.setBindGroup(0, g.bindGroup);
       pass.setVertexBuffer(0, g.edgePosBuf);
       pass.setVertexBuffer(1, g.edgeColBuf);
       pass.draw(this.edgeVertexCount);
+    }
+
+    if (this.focusEdgeVertexCount >= 2 && g.focusEdgePosBuf && g.focusEdgeColBuf) {
+      pass.setPipeline(g.edgePipeline);
+      pass.setBindGroup(0, g.focusBindGroup);
+      pass.setVertexBuffer(0, g.focusEdgePosBuf);
+      pass.setVertexBuffer(1, g.focusEdgeColBuf);
+      pass.draw(this.focusEdgeVertexCount);
     }
 
     if (this.nodeCount > 0 && g.posBuf && g.colBuf && g.radBuf && g.ringBuf) {
@@ -837,25 +959,30 @@ export class UnifiedVizRenderer {
       return [w * 0.5 + x1 * s, h * 0.5 + y2 * s, s];
     };
 
-    // Arêtes
-    ctx.lineWidth = 1;
-    const maxEdgeDraw = Math.min(this.edgeVertexCount, 24000);
-    for (let i = 0; i < maxEdgeDraw; i += 2) {
-      const a = this.edgeColArr[i * 4 + 3];
-      if (a <= 0.01) continue;
-      const p0 = proj(this.edgePosArr[i * 3], this.edgePosArr[i * 3 + 1], this.edgePosArr[i * 3 + 2]);
-      const p1 = proj(this.edgePosArr[(i + 1) * 3], this.edgePosArr[(i + 1) * 3 + 1], this.edgePosArr[(i + 1) * 3 + 2]);
-      if (!p0 || !p1) continue;
-      if ((p0[0] < -20 && p1[0] < -20) || (p0[0] > w + 20 && p1[0] > w + 20)) continue;
-      const r = Math.round(this.edgeColArr[i * 4] * 255);
-      const g = Math.round(this.edgeColArr[i * 4 + 1] * 255);
-      const b = Math.round(this.edgeColArr[i * 4 + 2] * 255);
-      ctx.strokeStyle = `rgba(${r},${g},${b},${a.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.lineTo(p1[0], p1[1]);
-      ctx.stroke();
-    }
+    // Arêtes (fond + focalisées avec clipping plan proche 3D)
+    const drawEdgePass = (vCount, posA, colA, alphaScale, maxVerts, lineW) => {
+      if (vCount < 2 || alphaScale <= 0.004) return;
+      ctx.lineWidth = lineW;
+      const limit = Math.min(vCount, maxVerts);
+      for (let i = 0; i < limit; i += 2) {
+        const a = colA[i * 4 + 3] * alphaScale;
+        if (a <= 0.008) continue;
+        const p0 = proj(posA[i * 3], posA[i * 3 + 1], posA[i * 3 + 2]);
+        const p1 = proj(posA[(i + 1) * 3], posA[(i + 1) * 3 + 1], posA[(i + 1) * 3 + 2]);
+        if (!p0 || !p1) continue;
+        if ((p0[0] < -20 && p1[0] < -20) || (p0[0] > w + 20 && p1[0] > w + 20)) continue;
+        const r = Math.round(colA[i * 4] * 255);
+        const g = Math.round(colA[i * 4 + 1] * 255);
+        const b = Math.round(colA[i * 4 + 2] * 255);
+        ctx.strokeStyle = `rgba(${r},${g},${b},${Math.min(1, a).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+      }
+    };
+    drawEdgePass(this.edgeVertexCount, this.edgePosArr, this.edgeColArr, st.baseEdgeAlphaScale ?? 1.0, 24000, 1);
+    drawEdgePass(this.focusEdgeVertexCount, this.focusEdgePosArr, this.focusEdgeColArr, 1.0, 4000, 1.35);
 
     // Nœuds
     for (let i = 0; i < this.nodeCount; i++) {

@@ -3,7 +3,7 @@ import {
   KIND_COLORS,
   LANG_COLORS,
   LabelCollisionGrid,
-  computeBundledControlPoint,
+  computeClusterWaypoints3d,
   computeLodLevel,
   computeSmoothHull,
   deterministicColor,
@@ -14,6 +14,8 @@ import {
   resolveLensNodeStyle,
 } from "/assets/math-viz.js";
 import { UnifiedVizRenderer } from "/assets/render-engine.js";
+
+const EMPTY_F32 = new Float32Array(0);
 
 const STORAGE_KEY = "trimtab-graph-settings-v14";
 
@@ -80,9 +82,11 @@ export class ObsidianGraphExplorer {
     this.edges = [];
     this.crossEdges = [];
     this.adj = new Map();
+    this.incidentEdgesByNode = new Map();
     this.repoAnchors = new Map();
     this.commAnchors = new Map();
     this.communityById = new Map();
+    this.cachedGroupCentroids = [];
 
     // Filtres client
     this.enabledRepos = null;
@@ -130,6 +134,12 @@ export class ObsidianGraphExplorer {
     this.dpr = 1;
     this.fpsStats = { frames: 0, lastTs: 0, fps: 60 };
     this.gpuDirty = true;
+    this.focusDirty = true;
+    this.posArr = EMPTY_F32;
+    this.colArr = EMPTY_F32;
+    this.radArr = EMPTY_F32;
+    this.ringArr = EMPTY_F32;
+    this._lastLight = null;
 
     this.canvas = document.getElementById("gxCanvas");
     this.canvasWrap = this.canvas ? this.canvas.parentElement : null;
@@ -197,7 +207,7 @@ export class ObsidianGraphExplorer {
     byId("gxDetailClose")?.addEventListener("click", () => {
       this.selectedId = null;
       this.wavefront = null;
-      this.gpuDirty = true;
+      this.focusDirty = true;
       this.renderDetailDrawer(null);
     });
 
@@ -261,7 +271,7 @@ export class ObsidianGraphExplorer {
     const liveInp = byId("gxLiveSearch");
     liveInp?.addEventListener("input", () => {
       this.liveSearch = liveInp.value.trim().toLowerCase();
-      this.gpuDirty = true;
+      this.focusDirty = true;
       this.renderLiveMatches();
     });
 
@@ -275,7 +285,7 @@ export class ObsidianGraphExplorer {
       if (inp) inp.value = "";
       this.semanticHitIds.clear();
       this.semanticHits = [];
-      this.gpuDirty = true;
+      this.focusDirty = true;
       const box = byId("gxSemanticResults");
       if (box) box.innerHTML = "";
     });
@@ -307,7 +317,7 @@ export class ObsidianGraphExplorer {
       const clearWave = e.target.closest("[data-gx-clear-wave]");
       if (clearWave) {
         this.wavefront = null;
-        this.gpuDirty = true;
+        this.focusDirty = true;
         if (this.selectedId && this.nodeById.has(this.selectedId)) {
           this.renderDetailDrawer(this.nodeById.get(this.selectedId));
         }
@@ -443,13 +453,14 @@ export class ObsidianGraphExplorer {
     if (mode === "3d") {
       for (const n of this.nodes) {
         if (Math.abs(n.z) < 0.01) {
-          const anchor = this.commAnchors.get(n.community_id) || this.repoAnchors.get(n.repo_id);
+          const anchor = this.repoAnchors.get(n.repo_id) || this.commAnchors.get(n.community_id);
           const h = hashString(`${n.id}:z`);
-          n.z = (anchor ? anchor.z : 0) + ((h % 1000) / 1000 - 0.5) * 160;
+          n.z = (anchor ? (anchor.z3 ?? anchor.z ?? 0) : 0) + ((h % 1000) / 1000 - 0.5) * 180;
         }
       }
-      this.syncGpuPositions();
     }
+    this.gpuDirty = true;
+    this.focusDirty = true;
     this.alpha = Math.max(this.alpha, 0.45);
     this.zoomToFit();
   }
@@ -613,16 +624,23 @@ export class ObsidianGraphExplorer {
 
     const rawNodes = payload.nodes || [];
     const largeMode = rawNodes.length > 3500;
+    const is3dInit = this.settings.mode === "3d";
     const spread = largeMode ? 190 : 120;
 
     for (let i = 0; i < rawNodes.length; i++) {
       const raw = rawNodes[i];
       const prev = prevMap.get(raw.id);
-      const rAnchor = this.repoAnchors.get(raw.repo_id) || { x: 0, y: 0, z: 0 };
+      const rAnchor = this.repoAnchors.get(raw.repo_id) || { x: 0, y: 0, z: 0, x3: 0, y3: 0, z3: 0 };
       const cAnchor = this.commAnchors.get(raw.community_id ?? 0) || rAnchor;
-      const ax = (rAnchor.x * 0.6 + cAnchor.x * 0.4);
-      const ay = (rAnchor.y * 0.6 + cAnchor.y * 0.4);
-      const az = (rAnchor.z * 0.6 + cAnchor.z * 0.4);
+      const rx = is3dInit ? rAnchor.x3 : rAnchor.x;
+      const ry = is3dInit ? rAnchor.y3 : rAnchor.y;
+      const rz = is3dInit ? rAnchor.z3 : rAnchor.z;
+      const cx = is3dInit ? cAnchor.x3 : cAnchor.x;
+      const cy = is3dInit ? cAnchor.y3 : cAnchor.y;
+      const cz = is3dInit ? cAnchor.z3 : cAnchor.z;
+      const ax = rx * 0.65 + cx * 0.35;
+      const ay = ry * 0.65 + cy * 0.35;
+      const az = rz * 0.65 + cz * 0.35;
       const h1 = hashString(`${raw.id}:x`);
       const h2 = hashString(`${raw.id}:y`);
       const h3 = hashString(`${raw.id}:z`);
@@ -667,27 +685,42 @@ export class ObsidianGraphExplorer {
 
     this.edges = [];
     this.adj = new Map();
+    this.incidentEdgesByNode = new Map();
+    const indexIncident = (src, dst, isCross, kind) => {
+      if (!this.adj.has(src)) this.adj.set(src, new Set());
+      if (!this.adj.has(dst)) this.adj.set(dst, new Set());
+      this.adj.get(src).add(dst);
+      this.adj.get(dst).add(src);
+      let sList = this.incidentEdgesByNode.get(src);
+      if (!sList) {
+        sList = [];
+        this.incidentEdgesByNode.set(src, sList);
+      }
+      sList.push({ otherId: dst, isCross, kind });
+      let dList = this.incidentEdgesByNode.get(dst);
+      if (!dList) {
+        dList = [];
+        this.incidentEdgesByNode.set(dst, dList);
+      }
+      dList.push({ otherId: src, isCross, kind });
+    };
+
     for (const e of payload.edges || []) {
       if (!this.nodeById.has(e.source) || !this.nodeById.has(e.target)) continue;
       this.edges.push({ source: e.source, target: e.target, kind: e.kind, isCross: false });
-      if (!this.adj.has(e.source)) this.adj.set(e.source, new Set());
-      if (!this.adj.has(e.target)) this.adj.set(e.target, new Set());
-      this.adj.get(e.source).add(e.target);
-      this.adj.get(e.target).add(e.source);
+      indexIncident(e.source, e.target, false, e.kind);
     }
 
     this.crossEdges = [];
     for (const ce of payload.cross_edges || []) {
       if (!this.nodeById.has(ce.source) || !this.nodeById.has(ce.target)) continue;
       this.crossEdges.push(ce);
-      if (!this.adj.has(ce.source)) this.adj.set(ce.source, new Set());
-      if (!this.adj.has(ce.target)) this.adj.set(ce.target, new Set());
-      this.adj.get(ce.source).add(ce.target);
-      this.adj.get(ce.target).add(ce.source);
+      indexIncident(ce.source, ce.target, true, ce.kind || "bridge");
     }
 
     this.alpha = largeMode ? 0.35 : 1.0;
     this.gpuDirty = true;
+    this.focusDirty = true;
     this.renderFilterCheckboxes();
     this.renderProvenance();
     this.renderBridgesPanel();
@@ -1052,7 +1085,7 @@ export class ObsidianGraphExplorer {
       );
       this.semanticHits = res.hits || [];
       this.semanticHitIds = new Set(this.semanticHits.map((h) => h.symbol.id));
-      this.gpuDirty = true;
+      this.focusDirty = true;
       const srcLabel = res.source === "qdrant_semantic" ? "Qdrant" : "Repli SQLite";
       if (box) {
         box.innerHTML = this.semanticHits.length
@@ -1163,7 +1196,7 @@ export class ObsidianGraphExplorer {
     const n = this.nodeById.get(id);
     if (!n) return;
     this.selectedId = n.id;
-    this.gpuDirty = true;
+    this.focusDirty = true;
     if (this.settings.mode === "2d") {
       this.cam2d.tx = n.x;
       this.cam2d.ty = n.y;
@@ -1217,7 +1250,7 @@ export class ObsidianGraphExplorer {
         waveEdges: rep.wave_edges || [],
         report: rep,
       };
-      this.gpuDirty = true;
+      this.focusDirty = true;
       const rootNode = this.nodeById.get(rep.root.id);
       if (rootNode) this.renderDetailDrawer(rootNode);
       this.toast(
@@ -1354,6 +1387,18 @@ export class ObsidianGraphExplorer {
       this.edges.push({ source: src, target: dst, kind, isCross: false });
       this.adj.get(src).add(dst);
       this.adj.get(dst).add(src);
+      let sList = this.incidentEdgesByNode.get(src);
+      if (!sList) {
+        sList = [];
+        this.incidentEdgesByNode.set(src, sList);
+      }
+      sList.push({ otherId: dst, isCross: false, kind });
+      let dList = this.incidentEdgesByNode.get(dst);
+      if (!dList) {
+        dList = [];
+        this.incidentEdgesByNode.set(dst, dList);
+      }
+      dList.push({ otherId: src, isCross: false, kind });
       this.gpuDirty = true;
     }
   }
@@ -1610,32 +1655,71 @@ export class ObsidianGraphExplorer {
         this.posArr[i * 3 + 2] = n.z;
       }
       this.renderer.updatePositions(this.posArr);
-      this.rebuildEdgeGpuBuffer();
+      this.rebuildBaseEdgeGpuBuffer();
+      this.rebuildFocusEdgeGpuBuffer();
+      this.refreshGroupCentroids();
     }
   }
 
-  rebuildGpuBuffers() {
-    if (!this.renderer) return;
+  /** Pré-calcule les centroïdes 3D par dépôt ou communauté hors boucle frame (D015). */
+  refreshGroupCentroids() {
+    const byRepo = this.settings.lens === "repo";
+    const acc = new Map();
+    for (let i = 0; i < this.nodes.length; i++) {
+      const n = this.nodes[i];
+      if (!this.isNodeVisible(n)) continue;
+      const gid = byRepo ? n.repo_id : n.community_id;
+      let cc = acc.get(gid);
+      if (!cc) {
+        cc = {
+          gid,
+          x: 0,
+          y: 0,
+          z: 0,
+          count: 0,
+          label: byRepo ? n.repo_id : this.communityLabel(n.community_id),
+          colorKey: byRepo ? `repo:${n.repo_id}` : `comm:${n.community_id}`,
+        };
+        acc.set(gid, cc);
+      }
+      cc.x += n.x;
+      cc.y += n.y;
+      cc.z += n.z;
+      cc.count += 1;
+    }
+    const list = [];
+    for (const cc of acc.values()) {
+      if (cc.count === 0) continue;
+      cc.x /= cc.count;
+      cc.y /= cc.count;
+      cc.z /= cc.count;
+      list.push(cc);
+    }
+    list.sort((a, b) => b.count - a.count);
+    this.cachedGroupCentroids = list;
+  }
+
+  /** Remplit en place colArr/radArr/ringArr sans réallouer de tableaux (O(N) rapide au survol). */
+  fillNodeVisualBuffers() {
     const nLen = this.nodes.length;
-    this.posArr = new Float32Array(nLen * 3);
-    const colArr = new Float32Array(nLen * 4);
-    const radArr = new Float32Array(nLen);
-    const ringArr = new Float32Array(nLen);
+    if (this.colArr.length !== nLen * 4) this.colArr = new Float32Array(nLen * 4);
+    if (this.radArr.length !== nLen) this.radArr = new Float32Array(nLen);
+    if (this.ringArr.length !== nLen) this.ringArr = new Float32Array(nLen);
+
+    const colArr = this.colArr;
+    const radArr = this.radArr;
+    const ringArr = this.ringArr;
 
     const focusId = this.hoveredId ?? this.selectedId;
-    const focusNeighbors = focusId != null ? this.adj.get(focusId) || new Set() : null;
+    const focusNeighbors = focusId != null ? this.adj.get(focusId) || null : null;
     const hasSearch = this.liveSearch.length > 0;
-    const light = isLightTheme();
 
     for (let i = 0; i < nLen; i++) {
       const n = this.nodes[i];
-      this.posArr[i * 3] = n.x;
-      this.posArr[i * 3 + 1] = n.y;
-      this.posArr[i * 3 + 2] = n.z;
-
       if (!this.isNodeVisible(n)) {
         colArr[i * 4 + 3] = 0.0;
         radArr[i] = 0.0;
+        ringArr[i] = 0.0;
         continue;
       }
 
@@ -1668,11 +1752,11 @@ export class ObsidianGraphExplorer {
             ring = 1.0;
           }
         } else {
-          alpha = 0.10;
+          alpha = 0.08;
         }
       } else {
-        if (focusId != null && !isSel && !isHov && !isNb) alpha = Math.min(alpha, 0.12);
-        if (hasSearch && !this.isNodeSearchMatch(n) && !isSel && !isHov) alpha = Math.min(alpha, 0.12);
+        if (focusId != null && !isSel && !isHov && !isNb) alpha = Math.min(alpha, 0.10);
+        if (hasSearch && !this.isNodeSearchMatch(n) && !isSel && !isHov) alpha = Math.min(alpha, 0.10);
         if (isSel || isHov || n.fx != null) ring = 1.0;
         if (isSem) ring = 2.0;
       }
@@ -1683,46 +1767,103 @@ export class ObsidianGraphExplorer {
       colArr[i * 4 + 2] = rgba[2];
       colArr[i * 4 + 3] = rgba[3];
 
-      const baseR = (3.3 + Math.min(8.2, Math.log1p(n.degree) * 1.9)) * style.scale;
-      radArr[i] = isSel || isHov ? baseR * 1.25 : baseR;
+      const baseR = (3.2 + Math.min(7.8, Math.log1p(n.degree) * 1.85)) * style.scale;
+      radArr[i] = isSel || isHov ? baseR * 1.32 : isNb && focusId != null ? baseR * 1.12 : baseR;
       ringArr[i] = ring;
     }
-
-    this.renderer.setNodes(nLen, this.posArr, colArr, radArr, ringArr);
-    this.rebuildEdgeGpuBuffer();
-    this.gpuDirty = false;
   }
 
-  rebuildEdgeGpuBuffer() {
+  rebuildGpuBuffers() {
     if (!this.renderer) return;
-    const focusId = this.hoveredId ?? this.selectedId;
-    const light = isLightTheme();
-    const useBundle = Boolean(this.settings.edgeBundling);
+    const nLen = this.nodes.length;
+    if (this.posArr.length !== nLen * 3) this.posArr = new Float32Array(nLen * 3);
+    for (let i = 0; i < nLen; i++) {
+      const n = this.nodes[i];
+      this.posArr[i * 3] = n.x;
+      this.posArr[i * 3 + 1] = n.y;
+      this.posArr[i * 3 + 2] = n.z;
+    }
+    this.fillNodeVisualBuffers();
+    this.renderer.setNodes(nLen, this.posArr, this.colArr, this.radArr, this.ringArr);
+    this.rebuildBaseEdgeGpuBuffer();
+    this.rebuildFocusEdgeGpuBuffer();
+    this.refreshGroupCentroids();
+    this.gpuDirty = false;
+    this.focusDirty = false;
+  }
 
-    // Calcule les centroïdes mondiaux par communauté pour le bundling
+  /** Chemin rapide au survol/sélection : ne reconstruit jamais les 60k arêtes de fond. */
+  updateFocusGpuBuffers() {
+    if (!this.renderer) return;
+    if (this.posArr.length !== this.nodes.length * 3) {
+      this.rebuildGpuBuffers();
+      return;
+    }
+    this.fillNodeVisualBuffers();
+    this.renderer.updateNodeVisuals(this.colArr, this.radArr, this.ringArr);
+    this.rebuildFocusEdgeGpuBuffer();
+    this.focusDirty = false;
+  }
+
+  rebuildBaseEdgeGpuBuffer() {
+    if (!this.renderer) return;
+    const light = isLightTheme();
+    const is3d = this.settings.mode === "3d";
+    const nLen = this.nodes.length;
+    // En 3D sur grands graphes (> 3000 nœuds), segments directs propres pour éviter tout pincement/éventail central
+    const useBundle = Boolean(this.settings.edgeBundling) && (!is3d || nLen <= 3000);
+
+    // Calcule les vrais centroïdes 3D des communautés et dépôts visibles
     const commCenters = new Map();
+    const repoCenters = new Map();
     if (useBundle) {
-      const acc = new Map();
-      for (const n of this.nodes) {
+      const accC = new Map();
+      const accR = new Map();
+      for (let i = 0; i < nLen; i++) {
+        const n = this.nodes[i];
         if (!this.isNodeVisible(n)) continue;
-        let a = acc.get(n.community_id);
-        if (!a) {
-          a = { x: 0, y: 0, z: 0, cnt: 0 };
-          acc.set(n.community_id, a);
+        let ac = accC.get(n.community_id);
+        if (!ac) {
+          ac = { x: 0, y: 0, z: 0, cnt: 0 };
+          accC.set(n.community_id, ac);
         }
-        a.x += n.x;
-        a.y += n.y;
-        a.z += n.z;
-        a.cnt += 1;
+        ac.x += n.x;
+        ac.y += n.y;
+        ac.z += n.z;
+        ac.cnt += 1;
+
+        let ar = accR.get(n.repo_id);
+        if (!ar) {
+          ar = { x: 0, y: 0, z: 0, cnt: 0 };
+          accR.set(n.repo_id, ar);
+        }
+        ar.x += n.x;
+        ar.y += n.y;
+        ar.z += n.z;
+        ar.cnt += 1;
       }
-      for (const [cid, a] of acc.entries()) {
+      for (const [cid, a] of accC.entries()) {
         commCenters.set(cid, { x: a.x / a.cnt, y: a.y / a.cnt, z: a.z / a.cnt });
+      }
+      for (const [rid, a] of accR.entries()) {
+        repoCenters.set(rid, { x: a.x / a.cnt, y: a.y / a.cnt, z: a.z / a.cnt });
       }
     }
 
-    const baseCol = parseColorToRgba(light ? "#64748b" : "#475569", focusId != null ? 0.06 : 0.22);
-    const hiCol = parseColorToRgba("#38bdf8", 0.92);
-    const crossCol = parseColorToRgba("#f472b6", this.settings.lens === "bridges" ? 0.85 : 0.42);
+    // Calibrage d'opacité adaptatif à la densité : empêche toute saturation en nappe opaque sur 31k nœuds
+    const edgeTotal = this.edges.length;
+    const densityScale = edgeTotal > 20000 ? 0.28 : edgeTotal > 6000 ? 0.48 : edgeTotal > 1500 ? 0.72 : 1.0;
+    const baseAlpha = Math.max(0.035, (light ? 0.24 : 0.20) * densityScale);
+
+    const crossTotal = this.crossEdges.length;
+    const crossDensity = crossTotal > 800 ? 0.24 : crossTotal > 250 ? 0.45 : 0.75;
+    const isBridgeLens = this.settings.lens === "bridges";
+    const crossAlpha = isBridgeLens
+      ? Math.max(0.14, 0.50 * crossDensity)
+      : Math.max(0.04, 0.20 * crossDensity);
+
+    const baseCol = parseColorToRgba(light ? "#64748b" : "#475569", baseAlpha);
+    const crossCol = parseColorToRgba("#f472b6", crossAlpha);
 
     const segsPos = [];
     const segsCol = [];
@@ -1732,40 +1873,134 @@ export class ObsidianGraphExplorer {
       segsCol.push(col[0], col[1], col[2], col[3], col[0], col[1], col[2], col[3]);
     };
 
-    const maxEdges = Math.min(this.edges.length, 45000);
-    for (let i = 0; i < maxEdges; i++) {
+    const maxEdges = Math.min(edgeTotal, nLen > 12000 ? 32000 : 45000);
+    const edgeStep = edgeTotal > maxEdges ? Math.max(1, Math.floor(edgeTotal / maxEdges)) : 1;
+    for (let i = 0; i < edgeTotal; i += edgeStep) {
       const e = this.edges[i];
       const a = this.nodeById.get(e.source);
       const b = this.nodeById.get(e.target);
       if (!a || !b || !this.isNodeVisible(a) || !this.isNodeVisible(b)) continue;
-      const isHi = focusId != null && (e.source === focusId || e.target === focusId);
-      const col = isHi ? hiCol : baseCol;
-      if (useBundle && a.community_id !== b.community_id && segsPos.length < 240000) {
+      if (useBundle && a.community_id !== b.community_id && segsPos.length < 210000) {
         const ca = commCenters.get(a.community_id);
         const cb = commCenters.get(b.community_id);
-        const cp = computeBundledControlPoint(a.x, a.y, b.x, b.y, ca, cb, 0.65);
-        const cz = ca && cb ? (a.z + b.z) * 0.25 + (ca.z + cb.z) * 0.25 : (a.z + b.z) * 0.5;
-        pushSeg(a.x, a.y, a.z, cp[0], cp[1], cz, col);
-        pushSeg(cp[0], cp[1], cz, b.x, b.y, b.z, col);
-      } else {
-        pushSeg(a.x, a.y, a.z, b.x, b.y, b.z, col);
+        const wp = computeClusterWaypoints3d(a.x, a.y, a.z, b.x, b.y, b.z, ca, cb, 0.28);
+        if (wp) {
+          pushSeg(a.x, a.y, a.z, wp[0], wp[1], wp[2], baseCol);
+          pushSeg(wp[0], wp[1], wp[2], wp[3], wp[4], wp[5], baseCol);
+          pushSeg(wp[3], wp[4], wp[5], b.x, b.y, b.z, baseCol);
+          continue;
+        }
       }
+      pushSeg(a.x, a.y, a.z, b.x, b.y, b.z, baseCol);
     }
 
-    // Arêtes inter-dépôts bundlées en 3 segments
-    for (const ce of this.crossEdges) {
+    // Ponts inter-dépôts : jamais de pincement central (0,0) ; opacité maîtrisée & échantillonnage propre
+    const maxCross = isBridgeLens ? 1500 : nLen > 10000 ? 600 : 1200;
+    const crossStep = crossTotal > maxCross ? Math.max(1, Math.floor(crossTotal / maxCross)) : 1;
+    for (let i = 0; i < crossTotal; i += crossStep) {
+      const ce = this.crossEdges[i];
       const a = this.nodeById.get(ce.source);
       const b = this.nodeById.get(ce.target);
       if (!a || !b || !this.isNodeVisible(a) || !this.isNodeVisible(b)) continue;
-      const ra = this.repoAnchors.get(a.repo_id);
-      const rb = this.repoAnchors.get(b.repo_id);
-      const cp = computeBundledControlPoint(a.x, a.y, b.x, b.y, ra, rb, 0.78);
-      const cz = (a.z + b.z) * 0.5;
-      pushSeg(a.x, a.y, a.z, cp[0], cp[1], cz, crossCol);
-      pushSeg(cp[0], cp[1], cz, b.x, b.y, b.z, crossCol);
+      if (useBundle && segsPos.length < 240000) {
+        const ra = repoCenters.get(a.repo_id);
+        const rb = repoCenters.get(b.repo_id);
+        const wp = computeClusterWaypoints3d(a.x, a.y, a.z, b.x, b.y, b.z, ra, rb, 0.30);
+        if (wp) {
+          pushSeg(a.x, a.y, a.z, wp[0], wp[1], wp[2], crossCol);
+          pushSeg(wp[0], wp[1], wp[2], wp[3], wp[4], wp[5], crossCol);
+          pushSeg(wp[3], wp[4], wp[5], b.x, b.y, b.z, crossCol);
+          continue;
+        }
+      }
+      pushSeg(a.x, a.y, a.z, b.x, b.y, b.z, crossCol);
     }
 
     this.renderer.setEdges(
+      segsPos.length / 3,
+      new Float32Array(segsPos),
+      new Float32Array(segsCol)
+    );
+  }
+
+  /** Construit le mini-buffer des seules arêtes directes du nœud focalisé ou de l'onde d'impact (O(degré)). */
+  rebuildFocusEdgeGpuBuffer() {
+    if (!this.renderer) return;
+    const segsPos = [];
+    const segsCol = [];
+    const pushSeg = (ax, ay, az, bx, by, bz, col) => {
+      segsPos.push(ax, ay, az, bx, by, bz);
+      segsCol.push(col[0], col[1], col[2], col[3], col[0], col[1], col[2], col[3]);
+    };
+
+    if (this.wavefront) {
+      const upCol = parseColorToRgba("#f97316", 0.78);
+      const downCol = parseColorToRgba("#38bdf8", 0.72);
+      const testCol = parseColorToRgba("#22c55e", 0.82);
+      for (const we of this.wavefront.waveEdges || []) {
+        const a = this.nodeById.get(we.source);
+        const b = this.nodeById.get(we.target);
+        if (!a || !b || !this.isNodeVisible(a) || !this.isNodeVisible(b)) continue;
+        const dirA = this.wavefront.dirById.get(a.id);
+        const dirB = this.wavefront.dirById.get(b.id);
+        const col =
+          dirA === "test" || dirB === "test"
+            ? testCol
+            : dirA === "upstream" || dirB === "upstream"
+              ? upCol
+              : downCol;
+        pushSeg(a.x, a.y, a.z, b.x, b.y, b.z, col);
+      }
+      this.renderer.setFocusEdges(
+        segsPos.length / 3,
+        new Float32Array(segsPos),
+        new Float32Array(segsCol)
+      );
+      return;
+    }
+
+    const focusId = this.hoveredId ?? this.selectedId;
+    if (focusId == null) {
+      this.renderer.setFocusEdges(0, EMPTY_F32, EMPTY_F32);
+      return;
+    }
+    const focusNode = this.nodeById.get(focusId);
+    if (!focusNode || !this.isNodeVisible(focusNode)) {
+      this.renderer.setFocusEdges(0, EMPTY_F32, EMPTY_F32);
+      return;
+    }
+
+    const incident = this.incidentEdgesByNode.get(focusId) || [];
+    const totalInc = incident.length;
+    if (totalInc === 0) {
+      this.renderer.setFocusEdges(0, EMPTY_F32, EMPTY_F32);
+      return;
+    }
+
+    // Opacité maîtrisée même sur un super-hub (ex. `new`, `get`) + plafond net à 240 liens directs
+    const localAlpha = totalInc > 90 ? 0.34 : totalInc > 30 ? 0.56 : 0.86;
+    const crossAlpha = totalInc > 90 ? 0.42 : totalInc > 30 ? 0.64 : 0.90;
+    const localCol = parseColorToRgba("#38bdf8", localAlpha);
+    const crossCol = parseColorToRgba("#f472b6", crossAlpha);
+
+    const maxDraw = Math.min(totalInc, 240);
+    const step = totalInc > maxDraw ? Math.max(1, Math.floor(totalInc / maxDraw)) : 1;
+    for (let i = 0; i < totalInc; i += step) {
+      const item = incident[i];
+      const other = this.nodeById.get(item.otherId);
+      if (!other || !this.isNodeVisible(other)) continue;
+      pushSeg(
+        focusNode.x,
+        focusNode.y,
+        focusNode.z,
+        other.x,
+        other.y,
+        other.z,
+        item.isCross ? crossCol : localCol
+      );
+    }
+
+    this.renderer.setFocusEdges(
       segsPos.length / 3,
       new Float32Array(segsPos),
       new Float32Array(segsCol)
@@ -1835,17 +2070,36 @@ export class ObsidianGraphExplorer {
 
   draw(ts) {
     if (!this.renderer || !this.width || !this.height) return;
+    const light = isLightTheme();
+    if (this._lastLight !== light) {
+      this._lastLight = light;
+      this.gpuDirty = true;
+    }
     if (this.gpuDirty) {
       this.rebuildGpuBuffers();
+    } else if (this.focusDirty) {
+      this.updateFocusGpuBuffers();
     }
 
-    const light = isLightTheme();
     const is3d = this.settings.mode === "3d";
+    const lod = computeLodLevel(this.settings.lod, this.cam2d.zoom, is3d, this.cam3d.dist);
+    const focusId = this.hoveredId ?? this.selectedId;
+    let baseEdgeAlphaScale = 1.0;
+    if (this.wavefront) {
+      baseEdgeAlphaScale = 0.03;
+    } else if (focusId != null) {
+      // Sur grands graphes : masquer totalement le bruit de fond au survol pour ne montrer que les liens directs
+      baseEdgeAlphaScale = this.nodes.length > 2500 ? 0.0 : 0.09;
+    } else if (this.nodes.length > 8000) {
+      baseEdgeAlphaScale = lod === "macro" ? 0.55 : lod === "meso" ? 0.82 : 1.0;
+    }
+
     const camState = {
       is3d,
       cam2d: this.cam2d,
       cam3d: this.cam3d,
       nodeScale: this.settings.nodeScale || 1.0,
+      baseEdgeAlphaScale,
       bgRgb: light ? [0.957, 0.969, 0.984] : [0.031, 0.047, 0.075],
       bgHex: light ? "#f4f7fb" : "#080c13",
     };
@@ -1880,59 +2134,73 @@ export class ObsidianGraphExplorer {
     const lod = computeLodLevel(this.settings.lod, this.cam2d.zoom, is3d, this.cam3d.dist);
     const fg = light ? "#0f172a" : "#e8eef7";
     const muted = light ? "#64748b" : "#889bb5";
+    const pillBg = light ? "rgba(255,255,255,0.92)" : "rgba(12,19,32,0.90)";
 
-    const projNode = (n) => {
-      if (is3d) return this.project3d(n.x, n.y, n.z);
-      const p = this.worldToScreen2d(n.x, n.y);
-      return { sx: p.sx, sy: p.sy, scale: this.cam2d.zoom };
-    };
+    // Pré-calcule cos/sin caméra une seule fois par frame (au lieu de 124k appels/frame sur 31k nœuds)
+    const cyCam = Math.cos(this.cam3d.yaw);
+    const syCam = Math.sin(this.cam3d.yaw);
+    const cpCam = Math.cos(this.cam3d.pitch);
+    const spCam = Math.sin(this.cam3d.pitch);
+    const fov = Math.min(this.width || 800, this.height || 520) * 0.95;
+    const hw = this.width * 0.5;
+    const hh = this.height * 0.5;
 
-    // 1. Enveloppes convexes douces par communauté ou dépôt (2D Macro/Méso)
-    const commPts = new Map();
-    const commCentroids = new Map();
-    for (const n of this.nodes) {
-      if (!this.isNodeVisible(n)) continue;
-      const p = projNode(n);
-      if (!p) continue;
-      const gid = this.settings.lens === "repo" ? n.repo_id : n.community_id;
-      let cc = commCentroids.get(gid);
-      if (!cc) {
-        cc = { sx: 0, sy: 0, count: 0, label: this.settings.lens === "repo" ? n.repo_id : this.communityLabel(n.community_id), colorKey: this.settings.lens === "repo" ? `repo:${n.repo_id}` : `comm:${n.community_id}` };
-        commCentroids.set(gid, cc);
+    const projXYZ = (wx, wy, wz) => {
+      if (!is3d) {
+        return {
+          sx: (wx - this.cam2d.x) * this.cam2d.zoom + hw,
+          sy: (wy - this.cam2d.y) * this.cam2d.zoom + hh,
+          scale: this.cam2d.zoom,
+        };
       }
-      cc.sx += p.sx;
-      cc.sy += p.sy;
-      cc.count += 1;
+      const dx = wx - this.cam3d.cx;
+      const dy = wy - this.cam3d.cy;
+      const dz = wz - this.cam3d.cz;
+      const x1 = dx * cyCam - dz * syCam;
+      const z1 = dx * syCam + dz * cyCam;
+      const y2 = dy * cpCam - z1 * spCam;
+      const z2 = dy * spCam + z1 * cpCam;
+      const zCam = z2 + this.cam3d.dist;
+      if (zCam < 20) return null;
+      const sc = fov / zCam;
+      return { sx: hw + x1 * sc, sy: hh + y2 * sc, scale: sc, depth: zCam };
+    };
+    const projNode = (n) => projXYZ(n.x, n.y, n.z);
 
-      if (!is3d && this.settings.showHulls && p.sx > -80 && p.sx < this.width + 80 && p.sy > -80 && p.sy < this.height + 80) {
+    // 1. Enveloppes convexes douces par communauté ou dépôt (2D Macro/Méso uniquement)
+    if (!is3d && this.settings.showHulls && lod !== "micro") {
+      const byRepo = this.settings.lens === "repo";
+      const commPts = new Map();
+      const step = this.nodes.length > 6000 ? Math.max(1, Math.floor(this.nodes.length / 4000)) : 1;
+      for (let i = 0; i < this.nodes.length; i += step) {
+        const n = this.nodes[i];
+        if (!this.isNodeVisible(n)) continue;
+        const p = projNode(n);
+        if (!p || p.sx < -80 || p.sx > this.width + 80 || p.sy < -80 || p.sy > this.height + 80) continue;
+        const gid = byRepo ? n.repo_id : n.community_id;
         let arr = commPts.get(gid);
         if (!arr) {
           arr = [];
           commPts.set(gid, arr);
         }
-        if (arr.length < 350) arr.push([p.sx, p.sy]);
+        if (arr.length < 280) arr.push([p.sx, p.sy]);
       }
-    }
-
-    if (!is3d && this.settings.showHulls && lod !== "micro") {
-      for (const [gid, pts] of commPts.entries()) {
-        if (pts.length < 4) continue;
+      for (const cc of this.cachedGroupCentroids) {
+        const pts = commPts.get(cc.gid);
+        if (!pts || pts.length < 4) continue;
         const hull = computeSmoothHull(pts, 16);
         if (hull.length < 3) continue;
-        const meta = commCentroids.get(gid);
-        const col = deterministicColor(meta.colorKey, light);
+        const col = deterministicColor(cc.colorKey, light);
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(hull[0][0], hull[0][1]);
-        for (let i = 1; i < hull.length; i++) {
-          ctx.lineTo(hull[i][0], hull[i][1]);
-        }
+        for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i][0], hull[i][1]);
         ctx.closePath();
         ctx.fillStyle = col;
         ctx.globalAlpha = light ? 0.055 : 0.065;
         ctx.fill();
         ctx.strokeStyle = col;
-        ctx.globalAlpha = light ? 0.25 : 0.28;
+        ctx.globalAlpha = light ? 0.24 : 0.26;
         ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.restore();
@@ -1963,21 +2231,79 @@ export class ObsidianGraphExplorer {
       }
     }
 
-    // 3. Labels LOD sans collision
+    // 3. Labels LOD sans collision AABB exacte
     const grid = new LabelCollisionGrid(this.width, this.height, 92, 20);
+    const focusId = this.hoveredId ?? this.selectedId;
+    const focusNode = focusId != null ? this.nodeById.get(focusId) : null;
+
+    const drawNodePill = (p, label, borderColor, isPrimary) => {
+      ctx.save();
+      ctx.font = isPrimary
+        ? "600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        : "11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+      const tw = ctx.measureText(label).width + 12;
+      const th = isPrimary ? 20 : 17;
+      let lx = p.sx + 10;
+      if (lx + tw > this.width - 8) lx = Math.max(8, p.sx - tw - 10);
+      const ly = Math.max(16, Math.min(this.height - 12, p.sy + 3));
+      if (isPrimary) {
+        grid.forcePlace(lx, ly, tw, th, 4);
+      } else if (!grid.tryPlace(lx, ly, tw, th, 4)) {
+        ctx.restore();
+        return;
+      }
+      ctx.fillStyle = pillBg;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = isPrimary ? 1.5 : 1.0;
+      ctx.beginPath();
+      ctx.roundRect(lx, ly - th * 0.7, tw, th, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "left";
+      ctx.fillText(label, lx + 6, ly);
+      ctx.restore();
+    };
+
+    // 3a. En mode survol / sélection : pilule prioritaire du nœud focalisé + voisins directs uniquement
+    if (focusNode && this.isNodeVisible(focusNode)) {
+      const fp = projNode(focusNode);
+      if (fp && fp.sx > -20 && fp.sx < this.width + 20 && fp.sy > -20 && fp.sy < this.height + 20) {
+        drawNodePill(fp, focusNode.name.slice(0, 34), this.nodeStyle(focusNode).color, true);
+      }
+      const nbSet = this.adj.get(focusId);
+      if (nbSet && nbSet.size > 0) {
+        const neighbors = [];
+        for (const nid of nbSet) {
+          const nb = this.nodeById.get(nid);
+          if (nb && this.isNodeVisible(nb)) neighbors.push(nb);
+        }
+        neighbors.sort((a, b) => b.degree - a.degree);
+        for (const nb of neighbors.slice(0, 14)) {
+          const np = projNode(nb);
+          if (!np || np.sx < 10 || np.sx > this.width - 30 || np.sy < 14 || np.sy > this.height - 14) continue;
+          drawNodePill(np, nb.name.slice(0, 26), this.nodeStyle(nb).color, false);
+        }
+      }
+    }
+
+    // 3b. Badges dépôts / communautés (atténués pendant un survol, jamais empilés sur le nœud focalisé)
     if (lod === "macro" || lod === "meso") {
       ctx.font = "600 11.5px Inter, system-ui, sans-serif";
-      const sortedComms = Array.from(commCentroids.values()).sort((a, b) => b.count - a.count);
-      for (const cc of sortedComms.slice(0, 18)) {
-        const cx = cc.sx / cc.count;
-        const cy = cc.sy / cc.count;
-        if (cx < 20 || cx > this.width - 20 || cy < 20 || cy > this.height - 20) continue;
+      const badgeAlpha = focusNode ? 0.42 : 0.94;
+      for (const cc of this.cachedGroupCentroids.slice(0, 16)) {
+        const cp = projXYZ(cc.x, cc.y, cc.z);
+        if (!cp) continue;
+        const cx = cp.sx;
+        const cy = cp.sy;
+        if (cx < 24 || cx > this.width - 24 || cy < 20 || cy > this.height - 20) continue;
         const txt = `${cc.label} (${cc.count})`;
         const tw = ctx.measureText(txt).width + 16;
-        if (!grid.tryPlace(cx - tw * 0.5, cy, tw, 22)) continue;
+        if (!grid.tryPlace(cx - tw * 0.5, cy, tw, 22, 6)) continue;
         const col = deterministicColor(cc.colorKey, light);
         ctx.save();
-        ctx.fillStyle = light ? "rgba(255,255,255,0.88)" : "rgba(15,23,38,0.88)";
+        ctx.globalAlpha = badgeAlpha;
+        ctx.fillStyle = pillBg;
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
@@ -1991,29 +2317,41 @@ export class ObsidianGraphExplorer {
       }
     }
 
-    if (this.settings.labelsOnZoom && (lod !== "macro" || this.selectedId || this.hoveredId || this.liveSearch)) {
+    // 3c. Labels des hubs / résultats de recherche (hors mode survol pour éviter la pollution `new`/`get`)
+    if (!focusNode && this.settings.labelsOnZoom && (lod !== "macro" || this.liveSearch || this.semanticHitIds.size > 0)) {
       ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-      const focusId = this.hoveredId ?? this.selectedId;
-      const focusNbs = focusId != null ? this.adj.get(focusId) || new Set() : null;
-      const priorityNodes = this.nodes.filter(
-        (n) =>
-          this.isNodeVisible(n) &&
-          (n.id === focusId ||
-            (focusNbs && focusNbs.has(n.id)) ||
-            this.semanticHitIds.has(n.id) ||
-            (this.liveSearch && this.isNodeSearchMatch(n)) ||
-            (lod === "micro" ? n.degree >= 2 : n.degree >= 12))
-      );
-      priorityNodes.sort((a, b) => (a.id === focusId ? -1 : b.id === focusId ? 1 : b.degree - a.degree));
+      const minDeg = lod === "micro" ? 3 : this.nodes.length > 8000 ? 28 : 14;
+      const priorityNodes = [];
+      for (let i = 0; i < this.nodes.length; i++) {
+        const n = this.nodes[i];
+        if (!this.isNodeVisible(n)) continue;
+        if (
+          this.semanticHitIds.has(n.id) ||
+          (this.liveSearch && this.isNodeSearchMatch(n)) ||
+          n.degree >= minDeg
+        ) {
+          priorityNodes.push(n);
+        }
+      }
+      priorityNodes.sort((a, b) => {
+        const aSem = this.semanticHitIds.has(a.id) ? 1 : 0;
+        const bSem = this.semanticHitIds.has(b.id) ? 1 : 0;
+        if (aSem !== bSem) return bSem - aSem;
+        return b.degree - a.degree;
+      });
 
-      for (const n of priorityNodes.slice(0, 80)) {
+      const haloCol = light ? "rgba(244,247,251,0.88)" : "rgba(8,12,19,0.86)";
+      for (const n of priorityNodes.slice(0, 42)) {
         const p = projNode(n);
         if (!p || p.sx < 10 || p.sx > this.width - 40 || p.sy < 14 || p.sy > this.height - 14) continue;
-        const lbl = n.name.slice(0, 28);
+        const lbl = n.name.slice(0, 26);
         const tw = ctx.measureText(lbl).width + 8;
         const lx = p.sx + 8;
         const ly = p.sy + 3;
-        if (n.id !== focusId && !grid.tryPlace(lx, ly, tw, 16)) continue;
+        if (!grid.tryPlace(lx, ly, tw, 16, 4)) continue;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = haloCol;
+        ctx.strokeText(lbl, lx, ly);
         ctx.fillStyle = fg;
         ctx.fillText(lbl, lx, ly);
       }
@@ -2086,7 +2424,7 @@ export class ObsidianGraphExplorer {
       if (!inside || e.target.closest(".gx-detail-drawer")) {
         if (this.hoveredId != null) {
           this.hoveredId = null;
-          this.gpuDirty = true;
+          this.focusDirty = true;
         }
         this.hideTooltip();
         return;
@@ -2095,7 +2433,7 @@ export class ObsidianGraphExplorer {
       const nextHov = hit ? hit.id : null;
       if (nextHov !== this.hoveredId) {
         this.hoveredId = nextHov;
-        this.gpuDirty = true;
+        this.focusDirty = true;
       }
       this.canvasWrap.style.cursor = hit ? "pointer" : "grab";
       if (hit) this.showTooltip(hit, pos.x, pos.y);
@@ -2190,11 +2528,14 @@ export class ObsidianGraphExplorer {
   showTooltip(n, x, y) {
     if (!this.tooltip) return;
     this.tooltip.style.display = "block";
-    this.tooltip.style.left = `${Math.min((this.width || 600) - 250, x + 14)}px`;
-    this.tooltip.style.top = `${Math.max(8, y - 10)}px`;
+    const maxL = Math.max(8, (this.width || 600) - 298);
+    const maxT = Math.max(8, (this.height || 400) - 96);
+    this.tooltip.style.left = `${Math.max(8, Math.min(maxL, x + 14))}px`;
+    this.tooltip.style.top = `${Math.max(8, Math.min(maxT, y - 10))}px`;
+    const incCount = (this.incidentEdgesByNode.get(n.id) || []).length;
     this.tooltip.innerHTML = `
       <div class="mono"><strong>${escHtml(n.name)}</strong></div>
-      <div class="meta">${escHtml(n.repo_id)} • ${escHtml(n.kind)} • ${escHtml(n.language)} • deg ${n.degree}</div>
+      <div class="meta">${escHtml(n.repo_id)} • ${escHtml(n.kind)} • ${escHtml(n.language)} • deg ${n.degree}${incCount ? ` (${incCount} liens affichés)` : ""}</div>
       <div class="meta">${escHtml(this.communityLabel(n.community_id))}</div>
       <div class="meta mono">${escHtml(n.file_path)}:${n.start_line}</div>`;
   }

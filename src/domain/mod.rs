@@ -218,6 +218,7 @@ pub enum EvidenceSource {
     Cli,
     Webhook,
     Probe,
+    #[serde(alias = "ui")]
     Api,
     Mcp,
 }
