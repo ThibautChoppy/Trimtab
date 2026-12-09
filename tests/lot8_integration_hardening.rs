@@ -259,8 +259,9 @@ async fn oidc_auth_config_discovers_pkce_endpoints_and_callback_serves_ui() {
         "le scope Zitadel doit être ajouté automatiquement : {body}"
     );
 
-    // 2. /auth/callback sert la SPA contenant le flux PKCE et l'écran de connexion sans 401
+    // 2. /auth/callback sert la SPA et /assets/app.js porte le flux PKCE sans 401
     let cb = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri("/auth/callback?code=abc&state=xyz")
@@ -280,8 +281,30 @@ async fn oidc_auth_config_discovers_pkce_endpoints_and_callback_serves_ui() {
     )
     .expect("utf8");
     assert!(html.contains("btnOidcLogin"));
-    assert!(html.contains("code_challenge_method"));
-    assert!(html.contains("handleOidcCallbackIfPresent"));
+    assert!(html.contains("/assets/app.js"));
+
+    let app_js_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .body(Body::empty())
+                .expect("app.js req"),
+        )
+        .await
+        .expect("app.js resp");
+    assert_eq!(app_js_resp.status(), StatusCode::OK);
+    let app_js = String::from_utf8(
+        app_js_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("app.js body")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf8");
+    assert!(app_js.contains("code_challenge_method"));
+    assert!(app_js.contains("handleOidcCallbackIfPresent"));
 
     srv.abort();
 }

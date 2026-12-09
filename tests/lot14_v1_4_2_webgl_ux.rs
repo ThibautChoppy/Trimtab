@@ -88,12 +88,34 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
 
     let (st_idx, html) = get_text(&app, "/").await?;
     assert_eq!(st_idx, StatusCode::OK);
-    assert!(html.contains("renderTaskTrajectoryHtml"));
-    assert!(html.contains("data-quick-validate-gate"));
-    assert!(html.contains("btnValidateAndTransition"));
-    assert!(html.contains("stage-track"));
-    assert!(html.contains("gate-row"));
-    assert!(html.contains("blocker-box"));
+    assert!(html.contains("/assets/tokens.css"));
+    assert!(html.contains("/assets/components.css"));
+    assert!(html.contains("/assets/app.js"));
+
+    let (st_tok, tokens_css) = get_text(&app, "/assets/tokens.css").await?;
+    assert_eq!(st_tok, StatusCode::OK);
+    assert!(tokens_css.contains("@layer"));
+    assert!(tokens_css.contains("--z-sticky"));
+    assert!(tokens_css.contains("oklch("));
+
+    let (st_cmp, comp_css) = get_text(&app, "/assets/components.css").await?;
+    assert_eq!(st_cmp, StatusCode::OK);
+    assert!(comp_css.contains("stage-track"));
+    assert!(comp_css.contains("gate-row"));
+    assert!(comp_css.contains("blocker-box"));
+    assert!(comp_css.contains("corner-shape: squircle"));
+    assert!(comp_css.contains("@container"));
+    assert!(comp_css.contains("pointer: coarse"));
+    assert!(comp_css.contains("44px"));
+    assert!(comp_css.contains("-webkit-text-security: disc"));
+
+    let (st_app, app_js) = get_text(&app, "/assets/app.js").await?;
+    assert_eq!(st_app, StatusCode::OK);
+    assert!(app_js.contains("renderTaskTrajectoryHtml"));
+    assert!(app_js.contains("data-quick-validate-gate"));
+    assert!(app_js.contains("btnValidateAndTransition"));
+    assert!(app_js.contains("FilterableCombobox"));
+    assert!(app_js.contains("showModal"));
 
     let (st_re, re_js) = get_text(&app, "/assets/render-engine.js").await?;
     assert_eq!(st_re, StatusCode::OK);
@@ -120,16 +142,25 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     assert!(vm_js.contains("baseEdgeAlphaScale"));
 
     // D001 : zéro couplage à un projet tiers dans l'UI générique
-    let all_ui = format!("{html}\n{re_js}\n{ge_js}\n{mv_js}\n{vm_js}").to_ascii_lowercase();
+    let all_ui =
+        format!("{html}\n{tokens_css}\n{comp_css}\n{app_js}\n{re_js}\n{ge_js}\n{mv_js}\n{vm_js}")
+            .to_ascii_lowercase();
     assert!(!all_ui.contains("lockheed"));
+    assert!(!all_ui.contains("cdn.jsdelivr.net"));
+    assert!(!all_ui.contains("unpkg.com"));
 
-    // V1.5 : refonte UX/UI inspirée Apple HIG (Spotlight Cmd+K, tiroir latéral, vue Liste/Tableau, Step 0 visuel)
-    assert!(html.contains("spotlightBackdrop"));
-    assert!(html.contains("inspector-sheet"));
+    // V1.5.1 : Top Layer natif (<dialog> + [popover]), switches, champ secret anti-Bitwarden, tri aria-sort, combobox
+    assert!(html.contains("<dialog class=\"tt-dialog inspector-sheet\""));
+    assert!(html.contains("<dialog class=\"tt-dialog spotlight-dialog\""));
+    assert!(html.contains("<dialog class=\"tt-dialog modal-dialog\""));
+    assert!(html.contains("popover=\"auto\""));
+    assert!(html.contains("role=\"switch\""));
+    assert!(html.contains("data-bwignore=\"true\""));
+    assert!(html.contains("aria-sort=\"descending\""));
+    assert!(html.contains("data-combobox="));
     assert!(html.contains("taskViewToggle"));
     assert!(html.contains("taskProfilePills"));
     assert!(html.contains("wizPresetCards"));
-    assert!(html.contains("profilePopover"));
 
     Ok(())
 }

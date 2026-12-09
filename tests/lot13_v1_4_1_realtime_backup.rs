@@ -918,7 +918,7 @@ async fn full_backup_and_restore_cycle_proves_100_percent_integrity() {
         .uri("/")
         .body(Body::empty())
         .expect("ui req");
-    let ui_resp = app_empty.oneshot(ui_req).await.expect("ui resp");
+    let ui_resp = app_empty.clone().oneshot(ui_req).await.expect("ui resp");
     assert_eq!(ui_resp.status(), StatusCode::OK);
     let ui_html = String::from_utf8(
         ui_resp
@@ -930,10 +930,29 @@ async fn full_backup_and_restore_cycle_proves_100_percent_integrity() {
             .to_vec(),
     )
     .expect("utf8");
-    assert!(ui_html.contains("EventSource"));
+    let js_req = Request::builder()
+        .method(Method::GET)
+        .uri("/assets/app.js")
+        .body(Body::empty())
+        .expect("app.js req");
+    let js_resp = app_empty.oneshot(js_req).await.expect("app.js resp");
+    assert_eq!(js_resp.status(), StatusCode::OK);
+    let app_js = String::from_utf8(
+        js_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("app.js body")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf8");
     assert!(ui_html.contains("liveBadge"));
-    assert!(ui_html.contains("visibilitychange"));
     assert!(ui_html.contains("btnAdminBackupExport"));
+    assert!(app_js.contains("EventSource"));
+    assert!(app_js.contains("visibilitychange"));
     assert!(!ui_html.contains("cdn.jsdelivr.net"));
     assert!(!ui_html.contains("unpkg.com"));
+    assert!(!app_js.contains("cdn.jsdelivr.net"));
+    assert!(!app_js.contains("unpkg.com"));
 }

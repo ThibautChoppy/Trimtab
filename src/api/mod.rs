@@ -31,7 +31,10 @@ use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
-use crate::ui::{graph_explorer_js, index_html, math_viz_js, render_engine_js, vector_map_js};
+use crate::ui::{
+    app_js, components_css, graph_explorer_js, index_html, math_viz_js, render_engine_js,
+    tokens_css, vector_map_js,
+};
 use tokio::sync::broadcast;
 
 /// État partagé de l'application HTTP (4 piliers + MCP + SSE temps réel + Micro-UI).
@@ -150,6 +153,9 @@ pub struct AuthConfigResponse {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/assets/tokens.css", get(tokens_css))
+        .route("/assets/components.css", get(components_css))
+        .route("/assets/app.js", get(app_js))
         .route("/assets/math-viz.js", get(math_viz_js))
         .route("/assets/render-engine.js", get(render_engine_js))
         .route("/assets/graph-explorer.js", get(graph_explorer_js))

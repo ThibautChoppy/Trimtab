@@ -1,0 +1,149 @@
+/* ============================================================================
+   Trimtab V1.5.1 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
+   Zéro CDN • @layer canonique • @supports oklch • Échelle --z-* unique
+   ============================================================================ */
+@layer reset, tokens, base, components, views, utilities;
+
+@layer tokens {
+  :root {
+    /* Échelle z-index unique (modales, Spotlight, tiroir & popover utilisent le Top Layer natif) */
+    --z-base: 1;
+    --z-canvas-overlay: 3;
+    --z-canvas-hud: 8;
+    --z-canvas-drawer: 12;
+    --z-tooltip: 22;
+    --z-sticky: 25;
+    --z-sidebar: 35;
+    --z-combo: 45;
+    --z-toast: 60;
+
+    /* Surfaces Sombre — Obsidian Pro */
+    --bg: #000000;
+    --bg-ambient: radial-gradient(ellipse 75% 45% at 55% -12%, rgba(10, 132, 255, .09), transparent 68%);
+    --bg2: #0d0d10;
+    --sidebar-bg: rgba(18, 18, 22, .84);
+    --topbar-bg: rgba(10, 10, 13, .76);
+    --panel: rgba(24, 24, 29, .80);
+    --panel-solid: #16161b;
+    --panel2: #202026;
+    --panel-hover: #26262e;
+    --line: rgba(255, 255, 255, .085);
+    --line2: rgba(255, 255, 255, .16);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, .06);
+
+    /* Texte */
+    --text: #f5f5f7;
+    --muted: #9898a0;
+    --soft: #66666e;
+
+    /* Couleurs sémantiques système (repli sRGB) */
+    --accent: #0a84ff;
+    --accent-hover: #389cff;
+    --accent2: #5e5ce6;
+    --accent-bg: rgba(10, 132, 255, .14);
+    --focus-ring: rgba(10, 132, 255, .36);
+
+    --ok: #30d158;
+    --ok-bg: rgba(48, 209, 88, .13);
+    --warn: #ff9f0a;
+    --warn-bg: rgba(255, 159, 10, .14);
+    --danger: #ff453a;
+    --danger-bg: rgba(255, 69, 58, .14);
+    --purple: #bf5af2;
+    --purple-bg: rgba(191, 90, 242, .14);
+
+    /* Ombres */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
+    --shadow: 0 8px 30px rgba(0, 0, 0, .42), 0 1px 2px rgba(0, 0, 0, .28);
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, .64), 0 4px 16px rgba(0, 0, 0, .40);
+
+    /* Géométrie & dynamique */
+    --r-xl: 20px;
+    --r-lg: 16px;
+    --r: 12px;
+    --r-sm: 9px;
+    --r-pill: 999px;
+    --ease: cubic-bezier(.22, 1, .36, 1);
+
+    /* Typographie native Apple */
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
+    --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  [data-theme="light"] {
+    /* Surfaces Clair — Porcelain */
+    --bg: #f5f5f7;
+    --bg-ambient: radial-gradient(ellipse 80% 45% at 55% -15%, rgba(0, 113, 227, .07), transparent 68%);
+    --bg2: #ececf1;
+    --sidebar-bg: rgba(242, 242, 247, .84);
+    --topbar-bg: rgba(245, 245, 247, .78);
+    --panel: rgba(255, 255, 255, .92);
+    --panel-solid: #ffffff;
+    --panel2: #f2f2f7;
+    --panel-hover: #e8e8ee;
+    --line: rgba(0, 0, 0, .075);
+    --line2: rgba(0, 0, 0, .15);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, .9);
+
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --soft: #8e8e93;
+
+    --accent: #0071e3;
+    --accent-hover: #0077ed;
+    --accent2: #5856d6;
+    --accent-bg: rgba(0, 113, 227, .10);
+    --focus-ring: rgba(0, 113, 227, .28);
+
+    --ok: #248a3d;
+    --ok-bg: rgba(52, 199, 89, .13);
+    --warn: #b25000;
+    --warn-bg: rgba(255, 149, 0, .13);
+    --danger: #d70015;
+    --danger-bg: rgba(255, 59, 48, .11);
+    --purple: #8944ab;
+    --purple-bg: rgba(175, 82, 222, .11);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .04);
+    --shadow: 0 2px 12px rgba(0, 0, 0, .045), 0 1px 2px rgba(0, 0, 0, .03);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, .16), 0 4px 16px rgba(0, 0, 0, .06);
+  }
+
+  /* Amélioration progressive : couleurs sémantiques perceptuellement uniformes en OKLCH */
+  @supports (color: oklch(0.65 0.2 255)) {
+    :root {
+      --accent: oklch(0.63 0.21 255);
+      --accent-hover: oklch(0.70 0.19 255);
+      --accent2: oklch(0.56 0.22 276);
+      --accent-bg: oklch(0.63 0.21 255 / 0.15);
+      --focus-ring: oklch(0.63 0.21 255 / 0.36);
+
+      --ok: oklch(0.74 0.20 148);
+      --ok-bg: oklch(0.74 0.20 148 / 0.14);
+      --warn: oklch(0.78 0.17 70);
+      --warn-bg: oklch(0.78 0.17 70 / 0.15);
+      --danger: oklch(0.65 0.22 27);
+      --danger-bg: oklch(0.65 0.22 27 / 0.15);
+      --purple: oklch(0.68 0.22 310);
+      --purple-bg: oklch(0.68 0.22 310 / 0.15);
+    }
+
+    [data-theme="light"] {
+      --accent: oklch(0.54 0.20 255);
+      --accent-hover: oklch(0.58 0.20 255);
+      --accent2: oklch(0.51 0.21 276);
+      --accent-bg: oklch(0.54 0.20 255 / 0.10);
+      --focus-ring: oklch(0.54 0.20 255 / 0.28);
+
+      --ok: oklch(0.54 0.16 148);
+      --ok-bg: oklch(0.68 0.19 148 / 0.13);
+      --warn: oklch(0.56 0.16 55);
+      --warn-bg: oklch(0.74 0.17 70 / 0.13);
+      --danger: oklch(0.53 0.22 25);
+      --danger-bg: oklch(0.62 0.22 26 / 0.11);
+      --purple: oklch(0.51 0.18 310);
+      --purple-bg: oklch(0.64 0.20 310 / 0.11);
+    }
+  }
+}
