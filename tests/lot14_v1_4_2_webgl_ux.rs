@@ -162,6 +162,21 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     assert!(html.contains("taskProfilePills"));
     assert!(html.contains("wizPresetCards"));
 
+    // V1.5.2 : Responsive fluide (ultrawide -> mobile), sidebar backdrop & résolution profil OIDC
+    assert!(html.contains("id=\"sidebarBackdrop\""));
+    assert!(html.contains("search-pill-input"));
+    assert!(html.contains("oidc-user-badge"));
+    assert!(html.contains("?v=1.5.2"));
+    assert!(tokens_css.contains("--content-max"));
+    assert!(tokens_css.contains("--z-sidebar-backdrop"));
+    assert!(comp_css.contains("100dvh"));
+    assert!(comp_css.contains("#view-tasks.view, #view-graph.view"));
+    assert!(comp_css.contains(".task-owner-chip"));
+    assert!(comp_css.contains(".sidebar-backdrop"));
+    assert!(app_js.contains("resolveOidcIdentity"));
+    assert!(app_js.contains("isOpaqueIdentifier"));
+    assert!(app_js.contains("TextDecoder"));
+
     Ok(())
 }
 

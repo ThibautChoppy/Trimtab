@@ -1,6 +1,6 @@
 /* ============================================================================
-   Trimtab V1.5.1 — Application Web Modulaire (ES Module, zéro CDN)
-   Top Layer natif (<dialog> + [popover]), combobox filtrable, tri aria-sort
+   Trimtab V1.5.2 — Application Web Modulaire (ES Module, zéro CDN)
+   Top Layer natif (<dialog> + [popover]), Responsive fluide & OIDC profils
    ============================================================================ */
 import { ObsidianGraphExplorer } from "/assets/graph-explorer.js";
 import { VectorMapExplorer } from "/assets/vector-map.js";
@@ -38,6 +38,7 @@ const state = {
   oidcEnabled: false,
   authConfig: null,
   oidcToken: "",
+  oidcIdToken: "",
   oidcIdentity: null,
   sse: null,
   sseProject: "",
@@ -409,8 +410,81 @@ function parseJwtPayload(token) {
     if (parts.length !== 3) return null;
     const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    return JSON.parse(atob(padded));
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder("utf-8").decode(bytes));
   } catch { return null; }
+}
+
+function isOpaqueIdentifier(val) {
+  const s = String(val || "").trim();
+  if (!s) return true;
+  if (/^\d{8,}$/.test(s)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  return false;
+}
+
+function cleanClaim(obj, key) {
+  if (!obj || typeof obj !== "object") return "";
+  const v = obj[key];
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function pickReadableClaim(sources, keys, subject) {
+  let opaqueFallback = "";
+  for (const key of keys) {
+    for (const src of sources) {
+      const val = cleanClaim(src, key);
+      if (!val) continue;
+      const redundantOpaque = (subject && val === subject && isOpaqueIdentifier(val)) || isOpaqueIdentifier(val);
+      if (!redundantOpaque) return val;
+      if (!opaqueFallback) opaqueFallback = val;
+    }
+  }
+  return opaqueFallback;
+}
+
+function formatGreetingName(raw) {
+  const s = String(raw || "").trim();
+  if (!s || isOpaqueIdentifier(s)) return "";
+  const local = s.includes("@") ? s.split("@")[0] : s;
+  const first = local.split(/[\s._-]+/).filter(Boolean)[0] || local;
+  if (!first || isOpaqueIdentifier(first)) return "";
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+function resolveOidcIdentity(accessClaims, idClaims, viewer) {
+  const subject = cleanClaim(accessClaims, "sub") || cleanClaim(idClaims, "sub");
+  const sources = [idClaims, accessClaims];
+  const viewerActor = typeof viewer?.actor === "string" ? viewer.actor.trim() : "";
+
+  const claimActor = pickReadableClaim(
+    sources,
+    ["preferred_username", "nickname", "name", "given_name", "email", "username"],
+    subject
+  );
+  const fullName = pickReadableClaim(sources, ["name", "given_name"], subject);
+  const givenName = pickReadableClaim(sources, ["given_name", "nickname"], subject);
+  const email = pickReadableClaim(sources, ["email"], subject);
+
+  const actor = (viewerActor && !isOpaqueIdentifier(viewerActor))
+    ? viewerActor
+    : (claimActor && !isOpaqueIdentifier(claimActor))
+      ? claimActor
+      : (viewerActor || claimActor || subject || "oidc");
+
+  const displayName = (viewerActor && !isOpaqueIdentifier(viewerActor))
+    ? viewerActor
+    : (claimActor && !isOpaqueIdentifier(claimActor))
+      ? claimActor
+      : (fullName || email || actor);
+
+  const greetingRaw = givenName || (fullName ? fullName.split(/\s+/)[0] : "") || displayName;
+  const greetingName = formatGreetingName(greetingRaw);
+  const role = viewer?.role || extractRolePreview(accessClaims || idClaims, state.authConfig);
+
+  return { actor, displayName, greetingName, fullName, email, subject, role };
 }
 
 function extractRolePreview(claims, cfg) {
@@ -500,19 +574,26 @@ function updateOidcUiState(reasonMsg = "") {
   setOidcGateError("");
   $("btnOidcLoginTop").style.display = "none";
   $("btnOidcLogout").style.display = "inline-flex";
-  const claims = parseJwtPayload(state.oidcToken);
+  const accessClaims = parseJwtPayload(state.oidcToken);
+  const idClaims = parseJwtPayload(state.oidcIdToken || sessionStorage.getItem(OIDC_KEYS.idToken) || "");
   const viewer = state.overview?.viewer;
-  const actor = viewer?.actor || claims?.preferred_username || claims?.email || claims?.sub || "oidc";
-  const role = viewer?.role || extractRolePreview(claims, state.authConfig);
-  state.oidcIdentity = { actor, role };
-  $("oidcUserBadge").textContent = `${actor} • ${role}`;
-  $("oidcUserBadge").className = role === "human" ? "badge ok" : "badge accent";
-  $("oidcUserBadge").style.display = "inline-flex";
+  const ident = resolveOidcIdentity(accessClaims, idClaims, viewer);
+  state.oidcIdentity = ident;
+  const badge = $("oidcUserBadge");
+  badge.textContent = `${ident.displayName} • ${ident.role}`;
+  const tipParts = [ident.fullName || ident.displayName];
+  if (ident.email && ident.email !== ident.displayName) tipParts.push(ident.email);
+  if (ident.subject && ident.subject !== ident.displayName) tipParts.push(`sub: ${ident.subject}`);
+  tipParts.push(`rôle: ${ident.role}`);
+  badge.title = tipParts.filter(Boolean).join(" • ");
+  badge.className = ident.role === "human" ? "badge ok oidc-user-badge" : "badge accent oidc-user-badge";
+  badge.style.display = "inline-block";
 }
 
 function clearOidcSession(reasonMsg = "") {
   disconnectLiveEvents("Auth requise");
   state.oidcToken = "";
+  state.oidcIdToken = "";
   state.oidcIdentity = null;
   Object.values(OIDC_KEYS).forEach(k => sessionStorage.removeItem(k));
   if ($("bearerInput")) $("bearerInput").value = "";
@@ -599,6 +680,7 @@ async function handleOidcCallbackIfPresent() {
     if (!chosen) throw new Error("Aucun jeton JWT retourné par le fournisseur OIDC");
 
     state.oidcToken = chosen;
+    state.oidcIdToken = idTok;
     sessionStorage.setItem(OIDC_KEYS.token, chosen);
     if (idTok) sessionStorage.setItem(OIDC_KEYS.idToken, idTok);
     updateOidcUiState();
@@ -777,7 +859,7 @@ function setView(viewName) {
   $("pageTitle").textContent = VIEW_TITLES[viewName] || "Trimtab";
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${viewName}`));
   document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === viewName));
-  $("sidebar").classList.remove("open");
+  closeSidebar();
   if (viewName !== "graph") {
     graphExplorer?.stopLoop();
     vectorMap?.stopLoop();
@@ -941,8 +1023,8 @@ async function refreshAll(opts = {}) {
     state.overview = overviewRes;
     state.packDetail = packRes;
 
-    renderAll();
     updateOidcUiState();
+    renderAll();
     if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
       const sheetOpen = Boolean($("taskInspectorPanel")?.open);
       await inspectTask(state.selectedTaskId, false, sheetOpen);
@@ -987,7 +1069,7 @@ function renderDashboard(m, activeTasks, openInbox) {
   const qOk = state.overview?.engine?.qdrant_reachable;
   const hour = new Date().getHours();
   const greet = hour < 18 ? "Bonjour" : "Bonsoir";
-  const displayName = viewer.actor ? viewer.actor.charAt(0).toUpperCase() + viewer.actor.slice(1) : "";
+  const displayName = viewer.greetingName || "";
 
   $("dashHeroTitle").textContent = `${greet}${displayName ? ` ${displayName}` : ""}`;
   $("dashHeroSub").textContent = blocking > 0
@@ -1161,8 +1243,8 @@ function renderKanban() {
               <span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(t.profile)}</span>
             </div>
           </div>
-          <div style="font-weight:600;line-height:1.38;font-size:13px">${esc(t.title)}</div>
-          <div class="meta" style="font-size:11.5px"><span>v${t.version}</span>${t.owner_session ? `<span class="mono">@${esc(t.owner_session)}</span>` : ""}</div>
+          <div class="task-card-title">${esc(t.title)}</div>
+          <div class="meta" style="font-size:11.5px;flex-wrap:nowrap;min-width:0"><span style="flex:0 0 auto">v${t.version}</span>${t.owner_session ? `<span class="mono task-owner-chip" title="@${esc(t.owner_session)}">@${esc(t.owner_session)}</span>` : ""}</div>
         </div>`;
       }).join("") : '<div class="empty" style="padding:20px 4px">—</div>'}
     </div>`;
@@ -1197,13 +1279,16 @@ const NEXT_STAGE_MAP = { triage: "plan", plan: "execution", execution: "verifica
 
 function getCurrentViewer() {
   if (state.oidcEnabled) {
-    const role = state.oidcIdentity?.role || state.overview?.viewer?.role || "agent";
-    const actor = state.oidcIdentity?.actor || state.overview?.viewer?.actor || "oidc";
-    return { actor, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
+    const ident = state.oidcIdentity;
+    const role = ident?.role || state.overview?.viewer?.role || "agent";
+    const actor = ident?.actor || state.overview?.viewer?.actor || "oidc";
+    const displayName = ident?.displayName || actor;
+    const greetingName = ident?.greetingName ?? formatGreetingName(displayName);
+    return { actor, displayName, greetingName, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
   }
   const actor = ($("actorInput")?.value || "thibaut").trim() || "thibaut";
   const role = $("roleSelect")?.value || state.overview?.viewer?.role || "human";
-  return { actor, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
+  return { actor, displayName: actor, greetingName: formatGreetingName(actor), role, sessionId: `ui-${actor}`, isHuman: role === "human" };
 }
 
 function getGateDef(gateId) {
@@ -1648,7 +1733,7 @@ function waitCardHtml(w) {
       </div>
     </div>
     <div style="font-size:13.5px;line-height:1.45">${esc(w.prompt)}</div>
-    <div class="row">
+    <div class="row wait-actions-row">
       <input data-wait-note="${esc(w.id)}" placeholder="Votre réponse ou décision…" style="flex:1;min-width:160px">
       ${w.task_id && allGateIds.length ? `<select data-wait-gate="${esc(w.id)}" style="max-width:210px">
         <option value="">Sans porte liée</option>
@@ -1875,12 +1960,13 @@ function renderAdmin() {
   if (!ov) return;
   const eng = ov.engine, st = ov.storage, sec = ov.security;
 
+  const viewer = getCurrentViewer();
   $("adminKpis").innerHTML = `
     <div class="kpi"><div class="kpi-label">Disponibilité</div><div class="kpi-val">${fmtUptime(eng.uptime_seconds)}</div><div class="kpi-sub">Trimtab v${esc(eng.version)}</div></div>
     <div class="kpi"><div class="kpi-label">Projets</div><div class="kpi-val">${(ov.projects || []).length}</div><div class="kpi-sub">${(ov.projects || []).map(p => esc(p.project_id)).join(", ")}</div></div>
     <div class="kpi"><div class="kpi-label">SQLite WAL</div><div class="kpi-val">${fmtBytes(st.db_size_bytes)}</div><div class="kpi-sub">WAL ${fmtBytes(st.wal_size_bytes)} • v${esc(st.sqlite_version)}</div></div>
     <div class="kpi"><div class="kpi-label">Qdrant</div><div class="kpi-val" style="color:${eng.qdrant_reachable ? "var(--ok)" : "var(--warn)"}">${eng.qdrant_reachable ? "Actif" : "Hors ligne"}</div><div class="kpi-sub mono">${esc(eng.qdrant_url)}</div></div>
-    <div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">${esc(ov.viewer.role)}</div><div class="kpi-sub">${esc(ov.viewer.actor)}</div></div>`;
+    <div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">${esc(ov.viewer.role)}</div><div class="kpi-sub" title="${esc(ov.viewer.actor)}">${esc(viewer.displayName)}</div></div>`;
 
   $("adminQdrantBadge").className = eng.qdrant_reachable ? "badge ok" : "badge warn";
   $("adminQdrantBadge").textContent = eng.qdrant_reachable ? "Qdrant OK" : "Qdrant Off";
@@ -2344,11 +2430,29 @@ bindDialogBehaviors($("taskInspectorPanel"));
 setupSecretMaskToggle();
 initComboboxes();
 
+function openSidebar() {
+  $("sidebar")?.classList.add("open");
+  $("sidebarBackdrop")?.classList.add("open");
+  $("menuToggle")?.setAttribute("aria-expanded", "true");
+}
+
+function closeSidebar() {
+  $("sidebar")?.classList.remove("open");
+  $("sidebarBackdrop")?.classList.remove("open");
+  $("menuToggle")?.setAttribute("aria-expanded", "false");
+}
+
+function toggleSidebar() {
+  if ($("sidebar")?.classList.contains("open")) closeSidebar();
+  else openSidebar();
+}
+
 $("sidebarNav").addEventListener("click", e => {
   const btn = e.target.closest(".nav-item");
   if (btn) setView(btn.dataset.view);
 });
-$("menuToggle").addEventListener("click", () => $("sidebar").classList.toggle("open"));
+$("menuToggle").addEventListener("click", toggleSidebar);
+$("sidebarBackdrop")?.addEventListener("click", closeSidebar);
 $("modalClose").addEventListener("click", closeModal);
 $("btnCloseTaskSheet").addEventListener("click", closeTaskSheet);
 
@@ -2893,6 +2997,10 @@ document.addEventListener("keydown", e => {
     else openSpotlight();
     return;
   }
+  if (e.key === "Escape" && $("sidebar")?.classList.contains("open")) {
+    closeSidebar();
+    return;
+  }
   if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
   if ($("modalBackdrop")?.open || $("spotlightBackdrop")?.open || $("taskInspectorPanel")?.open) return;
   if (state.oidcEnabled && !state.oidcToken) return;
@@ -2926,6 +3034,7 @@ async function init() {
     const handled = await handleOidcCallbackIfPresent();
     if (!handled) {
       state.oidcToken = sessionStorage.getItem(OIDC_KEYS.token) || "";
+      state.oidcIdToken = sessionStorage.getItem(OIDC_KEYS.idToken) || "";
       updateOidcUiState();
     }
     if (!state.oidcToken) return;

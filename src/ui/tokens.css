@@ -1,5 +1,5 @@
 /* ============================================================================
-   Trimtab V1.5.1 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
+   Trimtab V1.5.2 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
    Zéro CDN • @layer canonique • @supports oklch • Échelle --z-* unique
    ============================================================================ */
 @layer reset, tokens, base, components, views, utilities;
@@ -13,9 +13,14 @@
     --z-canvas-drawer: 12;
     --z-tooltip: 22;
     --z-sticky: 25;
+    --z-sidebar-backdrop: 34;
     --z-sidebar: 35;
     --z-combo: 45;
     --z-toast: 60;
+
+    /* Gabarits responsive fluides (mobile -> ultrawide) */
+    --sidebar-w: 254px;
+    --content-max: 1760px;
 
     /* Surfaces Sombre — Obsidian Pro */
     --bg: #000000;

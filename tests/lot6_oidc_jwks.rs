@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -367,4 +368,181 @@ async fn verifies_zitadel_oidc_jwks_roles_and_key_rotation() {
         resolved.get("resolved_by_role").and_then(Value::as_str),
         Some("human")
     );
+}
+
+#[tokio::test]
+async fn enriches_opaque_oidc_sub_via_userinfo_cache_without_elevating_role() {
+    let key = generate_ed25519_key("ui-key-1").expect("key");
+    let userinfo_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&userinfo_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let issuer = format!("http://{addr}");
+    let issuer_disc = issuer.clone();
+    let jwk_val = key.jwk.clone();
+
+    let idp = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let iss = issuer_disc.clone();
+                async move {
+                    Json(json!({
+                        "issuer": iss,
+                        "jwks_uri": format!("{iss}/oauth/v2/keys"),
+                        "userinfo_endpoint": format!("{iss}/oidc/v1/userinfo"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/oauth/v2/keys",
+            get(move || {
+                let k = jwk_val.clone();
+                async move { Json(json!({ "keys": [k] })) }
+            }),
+        )
+        .route(
+            "/oidc/v1/userinfo",
+            get(move |headers: axum::http::HeaderMap| {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth.contains("sub-mismatch") {
+                        return Json(json!({
+                            "sub": "autre-utilisateur",
+                            "preferred_username": "usurpateur"
+                        }));
+                    }
+                    Json(json!({
+                        "sub": "401359126745776134",
+                        "preferred_username": "thibaut",
+                        "given_name": "Thibaut",
+                        "name": "Thibaut D.",
+                        "urn:zitadel:iam:org:project:roles": { "human": {} }
+                    }))
+                }
+            }),
+        );
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, idp).await;
+    });
+
+    let dir = tempdir().expect("tempdir");
+    let db = Database::open(&dir.path().join("trimtab.db")).expect("open db");
+    let packs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packs");
+    let packs = Arc::new(PackRegistry::load_from_path(&packs_dir).expect("load packs"));
+    db.sync_projects(&packs).expect("sync projects");
+
+    let oidc_cfg = OidcConfig {
+        enabled: true,
+        issuer_url: Some(issuer.clone()),
+        jwks_url: None,
+        audience: Some("trimtab-api".to_string()),
+        role_claim: "urn:zitadel:iam:org:project:roles".to_string(),
+        human_role_value: "human".to_string(),
+        agent_role_value: "agent".to_string(),
+        ..OidcConfig::default()
+    };
+    let config = Arc::new(AppConfig {
+        bind: "127.0.0.1:0".parse::<SocketAddr>().expect("addr"),
+        db_path: dir.path().join("trimtab.db"),
+        packs_dir,
+        work_dir: dir.path().join("work"),
+        qdrant_url: "http://127.0.0.1:6333".to_string(),
+        llm_mode: "off".to_string(),
+        oidc: oidc_cfg,
+    });
+    let state = AppState::new(config, db, packs).expect("state");
+    let app = router(state);
+
+    let now = unix_now();
+
+    // 1. Access token Zitadel réaliste : uniquement `sub` numérique + rôle `human` (aucun username dans l'access token)
+    let zitadel_human_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "aud": "trimtab-api",
+            "sub": "401359126745776134",
+            "exp": now + 600,
+            "urn:zitadel:iam:org:project:roles": {
+                "human": { "org-1": "trimtab.local" }
+            }
+        }),
+    )
+    .expect("sign zitadel human");
+
+    let (st1, ov1) = send_json(
+        &app,
+        "GET",
+        "/v1/admin/overview",
+        Some(&zitadel_human_jwt),
+        None,
+    )
+    .await
+    .expect("overview 1");
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(ov1["viewer"]["actor"].as_str(), Some("thibaut"));
+    assert_eq!(ov1["viewer"]["role"].as_str(), Some("human"));
+    assert_eq!(userinfo_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Second appel : servi depuis le cache mémoire sans nouvel appel réseau à userinfo_endpoint
+    let (st2, ov2) = send_json(
+        &app,
+        "GET",
+        "/v1/admin/overview",
+        Some(&zitadel_human_jwt),
+        None,
+    )
+    .await
+    .expect("overview 2");
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(ov2["viewer"]["actor"].as_str(), Some("thibaut"));
+    assert_eq!(userinfo_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Moindre privilège D010 : un JWT `agent` ne peut jamais être élevé en `human` via userinfo
+    let agent_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "aud": "trimtab-api",
+            "sub": "401359126745776134",
+            "exp": now + 600,
+            "urn:zitadel:iam:org:project:roles": {
+                "agent": { "org-1": "trimtab.local" }
+            }
+        }),
+    )
+    .expect("sign agent");
+    let (st3, ov3) = send_json(&app, "GET", "/v1/admin/overview", Some(&agent_jwt), None)
+        .await
+        .expect("overview 3");
+    assert_eq!(st3, StatusCode::OK);
+    assert_eq!(ov3["viewer"]["actor"].as_str(), Some("thibaut"));
+    assert_eq!(ov3["viewer"]["role"].as_str(), Some("agent"));
+
+    // 4. Vérification anti-substitution OIDC Core §5.3.4 : si userinfo renvoie un autre `sub`, on le rejette
+    let mismatch_jwt = sign_jwt(
+        &key,
+        &json!({
+            "iss": issuer,
+            "aud": "trimtab-api",
+            "sub": "999999999999999999",
+            "exp": now + 600,
+            "urn:zitadel:iam:org:project:roles": { "human": {} }
+        }),
+    )
+    .expect("sign mismatch");
+    let (st4, ov4) = send_json(&app, "GET", "/v1/admin/overview", Some(&mismatch_jwt), None)
+        .await
+        .expect("overview 4");
+    assert_eq!(st4, StatusCode::OK);
+    assert_eq!(ov4["viewer"]["actor"].as_str(), Some("999999999999999999"));
 }

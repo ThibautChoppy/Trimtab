@@ -1,6 +1,7 @@
 //! Validation cryptographique OIDC / JWKS native (compatible Zitadel, Keycloak et tout IdP OIDC, D010).
 //! Conçu pour matériel contraint (D015) : cache JWKS borné en mémoire avec TTL et rotation sécurisée des clés.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,10 @@ use crate::security::{ActorRole, OidcConfig};
 const DEFAULT_JWKS_TTL: Duration = Duration::from_secs(300);
 const DEFAULT_REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const USERINFO_HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+const USERINFO_CACHE_TTL: Duration = Duration::from_secs(600);
+const USERINFO_NEGATIVE_TTL: Duration = Duration::from_secs(60);
+const MAX_USERINFO_CACHE_ENTRIES: usize = 64;
 const JWT_LEEWAY_SECS: u64 = 30;
 
 /// Identité vérifiée cryptographiquement à partir d'un jeton JWT OIDC.
@@ -57,6 +62,13 @@ pub struct OidcPublicEndpoints {
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
     pub end_session_endpoint: Option<String>,
+    pub userinfo_endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedUserInfo {
+    actor: Option<String>,
+    fetched_at: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -66,6 +78,7 @@ struct JwksCacheState {
     jwks: Option<JwkSet>,
     fetched_at: Option<Instant>,
     last_refresh_attempt: Option<Instant>,
+    userinfo_cache: HashMap<String, CachedUserInfo>,
 }
 
 /// Vérificateur JWT/JWKS partagé entre les handlers HTTP et MCP.
@@ -126,6 +139,7 @@ impl OidcVerifier {
             authorization_endpoint: clean_opt(doc.authorization_endpoint),
             token_endpoint: clean_opt(doc.token_endpoint),
             end_session_endpoint: clean_opt(doc.end_session_endpoint),
+            userinfo_endpoint: clean_opt(doc.userinfo_endpoint),
         };
         let mut guard = self.cache.write().await;
         if guard.resolved_jwks_url.is_none() {
@@ -185,7 +199,110 @@ impl OidcVerifier {
         let token_data = decode::<Map<String, Value>>(token, &decoding_key, &validation)
             .map_err(|_| OidcError::InvalidToken)?;
 
-        Ok(build_identity(&token_data.claims, &self.config))
+        let mut identity = build_identity(&token_data.claims, &self.config);
+        if !has_readable_actor_claim(&token_data.claims, identity.subject.as_deref()) {
+            if let Some(sub) = identity.subject.as_deref() {
+                if let Some(resolved_actor) = self.resolve_userinfo_actor(sub, token).await {
+                    identity.actor = resolved_actor;
+                }
+            }
+        }
+
+        Ok(identity)
+    }
+
+    /// Enrichit le nom d'affichage/acteur depuis `userinfo_endpoint` lorsque l'access token JWT
+    /// ne contient pas de claims de profil (ex. Zitadel / OIDC standard où seul `sub` figure dans
+    /// l'access token). Ne modifie jamais le rôle cryptographique extrait du JWT (D010).
+    async fn resolve_userinfo_actor(&self, subject: &str, token: &str) -> Option<String> {
+        {
+            let guard = self.cache.read().await;
+            if let Some(entry) = guard.userinfo_cache.get(subject) {
+                let ttl = if entry.actor.is_some() {
+                    USERINFO_CACHE_TTL
+                } else {
+                    USERINFO_NEGATIVE_TTL
+                };
+                if entry.fetched_at.elapsed() < ttl {
+                    return entry.actor.clone();
+                }
+            }
+        }
+
+        let userinfo_url = {
+            let guard = self.cache.read().await;
+            guard
+                .public_endpoints
+                .as_ref()
+                .and_then(|ep| ep.userinfo_endpoint.clone())
+        };
+        let userinfo_url = match userinfo_url {
+            Some(url) => url,
+            None => self.discover_public_endpoints().await.userinfo_endpoint?,
+        };
+
+        let resolved = self
+            .fetch_userinfo_actor(&userinfo_url, subject, token)
+            .await;
+
+        let mut guard = self.cache.write().await;
+        if guard.userinfo_cache.len() >= MAX_USERINFO_CACHE_ENTRIES
+            && !guard.userinfo_cache.contains_key(subject)
+        {
+            guard.userinfo_cache.retain(|_, v| {
+                let ttl = if v.actor.is_some() {
+                    USERINFO_CACHE_TTL
+                } else {
+                    USERINFO_NEGATIVE_TTL
+                };
+                v.fetched_at.elapsed() < ttl
+            });
+            if guard.userinfo_cache.len() >= MAX_USERINFO_CACHE_ENTRIES {
+                if let Some(oldest_key) = guard
+                    .userinfo_cache
+                    .iter()
+                    .min_by_key(|(_, v)| v.fetched_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.userinfo_cache.remove(&oldest_key);
+                }
+            }
+        }
+        guard.userinfo_cache.insert(
+            subject.to_string(),
+            CachedUserInfo {
+                actor: resolved.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+        resolved
+    }
+
+    async fn fetch_userinfo_actor(
+        &self,
+        userinfo_url: &str,
+        expected_subject: &str,
+        token: &str,
+    ) -> Option<String> {
+        let resp = self
+            .http
+            .get(userinfo_url)
+            .bearer_auth(token)
+            .timeout(USERINFO_HTTP_TIMEOUT)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let profile = resp.json::<Map<String, Value>>().await.ok()?;
+        // OIDC Core §5.3.4 : vérifier que le `sub` retourné correspond au `sub` du JWT validé.
+        if let Some(resp_sub) = claim_non_empty_str(&profile, "sub") {
+            if resp_sub != expected_subject {
+                return None;
+            }
+        }
+        extract_preferred_actor(&profile, Some(expected_subject))
     }
 
     async fn resolve_jwk(&self, kid: Option<&str>) -> Result<Jwk, OidcError> {
@@ -278,6 +395,7 @@ impl OidcVerifier {
             authorization_endpoint: clean_opt(doc.authorization_endpoint),
             token_endpoint: clean_opt(doc.token_endpoint),
             end_session_endpoint: clean_opt(doc.end_session_endpoint),
+            userinfo_endpoint: clean_opt(doc.userinfo_endpoint),
         };
         Ok((trimmed.to_string(), Some(endpoints)))
     }
@@ -332,6 +450,8 @@ struct OidcDiscoveryDoc {
     token_endpoint: Option<String>,
     #[serde(default)]
     end_session_endpoint: Option<String>,
+    #[serde(default)]
+    userinfo_endpoint: Option<String>,
 }
 
 fn is_allowed_asymmetric_alg(alg: Algorithm) -> bool {
@@ -366,8 +486,7 @@ fn find_matching_jwk(jwks: &JwkSet, kid: Option<&str>) -> Option<Jwk> {
 fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedOidcIdentity {
     let role = extract_role_from_claims(claims, config);
     let subject = claim_non_empty_str(claims, "sub");
-    let actor = claim_non_empty_str(claims, "preferred_username")
-        .or_else(|| claim_non_empty_str(claims, "email"))
+    let actor = extract_preferred_actor(claims, subject.as_deref())
         .or_else(|| subject.clone())
         .unwrap_or_else(|| "oidc-user".to_string());
     let session_id = claim_non_empty_str(claims, "sid");
@@ -378,6 +497,41 @@ fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedO
         session_id,
         subject,
     }
+}
+
+fn has_readable_actor_claim(claims: &Map<String, Value>, subject: Option<&str>) -> bool {
+    extract_preferred_actor(claims, subject)
+        .is_some_and(|actor| !(subject.is_some_and(|s| s == actor) && is_opaque_numeric_id(&actor)))
+}
+
+fn is_opaque_numeric_id(value: &str) -> bool {
+    value.len() >= 8 && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn extract_preferred_actor(claims: &Map<String, Value>, subject: Option<&str>) -> Option<String> {
+    let candidates = [
+        claim_non_empty_str(claims, "preferred_username"),
+        claim_non_empty_str(claims, "nickname"),
+        claim_non_empty_str(claims, "name"),
+        claim_non_empty_str(claims, "given_name"),
+        claim_non_empty_str(claims, "email"),
+        claim_non_empty_str(claims, "username"),
+    ];
+
+    // Préférer un identifiant humain lisible (ignorer un claim redondant avec un `sub` numérique pur
+    // s'il existe un claim plus parlant comme `name`, `given_name` ou `email`).
+    let mut fallback: Option<String> = None;
+    for candidate in candidates.into_iter().flatten() {
+        let is_redundant_opaque =
+            subject.is_some_and(|s| s == candidate) && is_opaque_numeric_id(&candidate);
+        if !is_redundant_opaque {
+            return Some(candidate);
+        }
+        if fallback.is_none() {
+            fallback = Some(candidate);
+        }
+    }
+    fallback
 }
 
 fn claim_non_empty_str(claims: &Map<String, Value>, key: &str) -> Option<String> {

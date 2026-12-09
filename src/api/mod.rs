@@ -148,6 +148,7 @@ pub struct AuthConfigResponse {
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
     pub end_session_endpoint: Option<String>,
+    pub userinfo_endpoint: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -440,6 +441,7 @@ async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> 
         authorization_endpoint: endpoints.authorization_endpoint,
         token_endpoint: endpoints.token_endpoint,
         end_session_endpoint: endpoints.end_session_endpoint,
+        userinfo_endpoint: endpoints.userinfo_endpoint,
     })
 }
 
