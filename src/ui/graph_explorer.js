@@ -2100,8 +2100,8 @@ export class ObsidianGraphExplorer {
       cam3d: this.cam3d,
       nodeScale: this.settings.nodeScale || 1.0,
       baseEdgeAlphaScale,
-      bgRgb: light ? [0.957, 0.969, 0.984] : [0.031, 0.047, 0.075],
-      bgHex: light ? "#f4f7fb" : "#080c13",
+      bgRgb: light ? [0.961, 0.961, 0.969] : [0.039, 0.039, 0.051],
+      bgHex: light ? "#f5f5f7" : "#0a0a0d",
     };
     this.renderer.render(camState);
     this.drawOverlay(ts, light, is3d);
@@ -2132,9 +2132,9 @@ export class ObsidianGraphExplorer {
     ctx.clearRect(0, 0, this.width, this.height);
 
     const lod = computeLodLevel(this.settings.lod, this.cam2d.zoom, is3d, this.cam3d.dist);
-    const fg = light ? "#0f172a" : "#e8eef7";
-    const muted = light ? "#64748b" : "#889bb5";
-    const pillBg = light ? "rgba(255,255,255,0.92)" : "rgba(12,19,32,0.90)";
+    const fg = light ? "#1d1d1f" : "#f5f5f7";
+    const muted = light ? "#6e6e73" : "#98989f";
+    const pillBg = light ? "rgba(255,255,255,0.88)" : "rgba(22,22,26,0.88)";
 
     // Pré-calcule cos/sin caméra une seule fois par frame (au lieu de 124k appels/frame sur 31k nœuds)
     const cyCam = Math.cos(this.cam3d.yaw);
@@ -2340,7 +2340,7 @@ export class ObsidianGraphExplorer {
         return b.degree - a.degree;
       });
 
-      const haloCol = light ? "rgba(244,247,251,0.88)" : "rgba(8,12,19,0.86)";
+      const haloCol = light ? "rgba(245,245,247,0.90)" : "rgba(10,10,13,0.88)";
       for (const n of priorityNodes.slice(0, 42)) {
         const p = projNode(n);
         if (!p || p.sx < 10 || p.sx > this.width - 40 || p.sy < 14 || p.sy > this.height - 14) continue;

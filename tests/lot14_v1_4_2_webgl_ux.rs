@@ -123,6 +123,14 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     let all_ui = format!("{html}\n{re_js}\n{ge_js}\n{mv_js}\n{vm_js}").to_ascii_lowercase();
     assert!(!all_ui.contains("lockheed"));
 
+    // V1.5 : refonte UX/UI inspirée Apple HIG (Spotlight Cmd+K, tiroir latéral, vue Liste/Tableau, Step 0 visuel)
+    assert!(html.contains("spotlightBackdrop"));
+    assert!(html.contains("inspector-sheet"));
+    assert!(html.contains("taskViewToggle"));
+    assert!(html.contains("taskProfilePills"));
+    assert!(html.contains("wizPresetCards"));
+    assert!(html.contains("profilePopover"));
+
     Ok(())
 }
 

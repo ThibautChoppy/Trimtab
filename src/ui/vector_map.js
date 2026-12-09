@@ -940,8 +940,8 @@ export class VectorMapExplorer {
       cam3d: this.cam3d,
       nodeScale: 1.0,
       baseEdgeAlphaScale,
-      bgRgb: light ? [0.957, 0.969, 0.984] : [0.031, 0.047, 0.075],
-      bgHex: light ? "#f4f7fb" : "#080c13",
+      bgRgb: light ? [0.961, 0.961, 0.969] : [0.039, 0.039, 0.051],
+      bgHex: light ? "#f5f5f7" : "#0a0a0d",
     });
     this.drawOverlay(ts, light, is3d);
     this.updateFps(ts, is3d);
@@ -991,8 +991,8 @@ export class VectorMapExplorer {
     ctx.scale(this.dpr, this.dpr);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    const fg = light ? "#0f172a" : "#e8eef7";
-    const muted = light ? "#64748b" : "#889bb5";
+    const fg = light ? "#1d1d1f" : "#f5f5f7";
+    const muted = light ? "#6e6e73" : "#98989f";
     const lod = computeLodLevel("auto", this.cam2d.zoom, is3d, this.cam3d.dist);
 
     // 1. Axes orthogonaux en PCA 2D

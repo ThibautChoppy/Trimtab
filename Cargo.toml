@@ -1,6 +1,6 @@
 [package]
 name = "trimtab"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2021"
 description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
 license = "LicenseRef-Proprietary"

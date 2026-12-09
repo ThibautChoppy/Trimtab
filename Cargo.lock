@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "trimtab"
-version = "1.4.2"
+version = "1.5.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
