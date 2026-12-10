@@ -17,6 +17,8 @@ const state = {
   projects: [],
   tasks: [],
   waits: [],
+  execRuns: [],
+  execMeta: { enabled: false, targets: [] },
   inbox: [],
   audit: [],
   reposStatus: { sync_states: [], jobs: [] },
@@ -57,6 +59,7 @@ const VIEW_TITLES = {
   dashboard: "Vue d'ensemble",
   tasks: "Tâches",
   waits: "Attentes & Inbox",
+  exec: "Exécutions",
   graph: "Graphe & Vecteurs",
   repos: "Dépôts",
   advisor: "Conseiller IA",
@@ -1006,14 +1009,15 @@ async function loadProjects(keepProjectId = null) {
 async function refreshAll(opts = {}) {
   const p = encodeURIComponent(state.project);
   try {
-    const [tasksRes, waitsRes, inboxRes, reposRes, auditRes, overviewRes, packRes] = await Promise.all([
+    const [tasksRes, waitsRes, inboxRes, reposRes, auditRes, overviewRes, packRes, execRes] = await Promise.all([
       api(`/v1/projects/${p}/tasks?limit=150`),
       api(`/v1/projects/${p}/waits?limit=80`),
       api(`/v1/projects/${p}/inbox?limit=80`),
       api(`/v1/projects/${p}/repos/status?limit=40`),
       api(`/v1/projects/${p}/audit?limit=80`),
       api("/v1/admin/overview"),
-      api(`/v1/admin/projects/${p}/pack`)
+      api(`/v1/admin/projects/${p}/pack`),
+      api(`/v1/projects/${p}/exec?limit=80`).catch(() => ({ enabled: false, targets: [], runs: [] }))
     ]);
     state.tasks = tasksRes.tasks || [];
     state.waits = waitsRes.waits || [];
@@ -1022,6 +1026,13 @@ async function refreshAll(opts = {}) {
     state.audit = auditRes.events || [];
     state.overview = overviewRes;
     state.packDetail = packRes;
+    state.execRuns = execRes.runs || [];
+    state.execMeta = {
+      enabled: Boolean(execRes.enabled),
+      targets: execRes.targets || [],
+      default_timeout_secs: execRes.default_timeout_secs,
+      approval_ttl_secs: execRes.approval_ttl_secs
+    };
 
     updateOidcUiState();
     renderAll();
@@ -1046,6 +1057,11 @@ function renderAll() {
   $("navTasksCount").textContent = activeTasks.length;
   $("navWaitsCount").textContent = state.waits.length;
   $("navWaitsCount").className = state.waits.length ? "nav-pill warn" : "nav-pill";
+  const pendingExecCount = state.execRuns.filter(r => r.status === "pending_approval").length;
+  if ($("navExecCount")) {
+    $("navExecCount").textContent = pendingExecCount > 0 ? pendingExecCount : state.execRuns.length;
+    $("navExecCount").className = pendingExecCount > 0 ? "nav-pill danger" : "nav-pill";
+  }
   $("navSymbolsCount").textContent = metrics.code_symbols ?? 0;
   $("navReposCount").textContent = (state.packDetail?.repos?.repositories || []).length;
   $("graphStatsBadge").textContent = `${metrics.code_symbols ?? 0} symboles • ${metrics.code_edges ?? 0} arêtes`;
@@ -1053,6 +1069,7 @@ function renderAll() {
   renderDashboard(metrics, activeTasks, openInbox);
   renderKanban();
   renderWaitsAndInbox(openInbox);
+  renderExecView();
   renderRepos();
   renderAdvisorSelector();
   renderAudit();
@@ -1735,8 +1752,182 @@ function wireTaskInspectorButtons(task, gatesNext, missingHumanGates = []) {
   });
 }
 
-/* ---------------- Waits & Inbox ---------------- */
+/* ---------------- Waits & Inbox + Approbations Exec Zero Trust ---------------- */
+function parseExecWaitMeta(w) {
+  if (!w || !w.options_json) return null;
+  try {
+    const parsed = JSON.parse(w.options_json);
+    if (parsed && parsed.type === "exec_approval" && parsed.run_id) return parsed;
+  } catch {}
+  return null;
+}
+
+function fmtTtlCountdown(isoExpires) {
+  if (!isoExpires) return "—";
+  const ms = Date.parse(isoExpires) - Date.now();
+  if (!Number.isFinite(ms)) return "—";
+  if (ms <= 0) return "Expiré";
+  const totalSec = Math.ceil(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function updateExecCountdowns() {
+  document.querySelectorAll("[data-exec-expires]").forEach(el => {
+    const iso = el.dataset.execExpires;
+    const label = fmtTtlCountdown(iso);
+    el.textContent = label === "Expiré" ? "TTL expiré" : `TTL ${label}`;
+    el.classList.toggle("danger", label === "Expiré");
+  });
+}
+
+function execApprovalCardHtml(meta, waitId = null, taskId = null) {
+  const viewer = getCurrentViewer();
+  const isBecome = Boolean(meta.become);
+  const shortSha = String(meta.command_sha256 || "").slice(0, 12);
+  const ttlLabel = fmtTtlCountdown(meta.expires_at);
+  const expired = ttlLabel === "Expiré";
+  const canAct = viewer.isHuman && !expired;
+  const disabledAttr = canAct ? "" : `disabled title="${expired ? "TTL expiré" : "Action strictement réservée au rôle Humain"}"`;
+
+  return `<div class="exec-card pending ${isBecome ? "privileged" : ""}">
+    <div class="between">
+      <div class="row">
+        <span class="mono" style="font-weight:650">${esc(meta.run_id || meta.id)}</span>
+        ${isBecome ? '<span class="badge exec-become">BECOME / SUDO</span>' : '<span class="badge warn">WRITE</span>'}
+        <span class="badge accent mono">@${esc(meta.target_id)}</span>
+        ${taskId ? `<button type="button" class="xs ghost mono" data-open-task="${esc(taskId)}">${esc(taskId)} ↗</button>` : ""}
+        ${waitId ? `<span class="badge mono">${esc(waitId)}</span>` : ""}
+      </div>
+      <span class="badge exec-ttl ${expired ? "danger" : "warn"}" data-exec-expires="${esc(meta.expires_at || "")}">${expired ? "TTL expiré" : `TTL ${esc(ttlLabel)}`}</span>
+    </div>
+    <div class="exec-cmd-box">${esc(meta.command)}</div>
+    <div class="meta">
+      ${meta.cwd ? `<span class="mono">cwd: ${esc(meta.cwd)}</span>` : ""}
+      <span class="mono" title="${esc(meta.command_sha256 || "")}">sha256: ${esc(shortSha)}</span>
+      ${meta.requested_by ? `<span>demandé par <strong>${esc(meta.requested_by)}</strong></span>` : ""}
+      ${meta.reason ? `<span>Motif : ${esc(meta.reason)}</span>` : ""}
+    </div>
+    <div class="row wait-actions-row">
+      <input data-exec-note="${esc(meta.run_id || meta.id)}" placeholder="Note d'approbation ou motif de refus (optionnel)…" style="flex:1;min-width:160px">
+      <button type="button" class="sm danger pill" data-exec-reject="${esc(meta.run_id || meta.id)}" ${viewer.isHuman ? "" : 'disabled title="Réservé au rôle Humain"'}>Refuser</button>
+      <button type="button" class="sm ${isBecome ? "warn" : "ok"} pill" data-exec-approve="${esc(meta.run_id || meta.id)}" ${disabledAttr}>${viewer.isHuman ? "Approuver &amp; Exécuter" : "Humain requis"}</button>
+    </div>
+  </div>`;
+}
+
+function execStatusBadgeHtml(status) {
+  const map = {
+    pending_approval: ["warn", "en attente"],
+    approved: ["accent", "approuvé"],
+    running: ["accent", "en cours"],
+    succeeded: ["ok", "réussi"],
+    failed: ["danger", "échoué"],
+    rejected: ["danger", "refusé"],
+    expired: ["warn", "expiré"],
+    denied: ["danger", "interdit"]
+  };
+  const [cls, label] = map[status] || ["", status || "inconnu"];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
+function execHistoryCardHtml(r) {
+  const hasOutput = Boolean((r.stdout_redacted && r.stdout_redacted.length) || (r.stderr_redacted && r.stderr_redacted.length));
+  const shortSha = String(r.command_sha256 || "").slice(0, 12);
+  return `<div class="exec-card ${r.become ? "privileged" : ""}">
+    <div class="between">
+      <div class="row">
+        <span class="mono" style="font-weight:650">${esc(r.id)}</span>
+        ${execStatusBadgeHtml(r.status)}
+        ${r.become ? '<span class="badge exec-become">BECOME / SUDO</span>' : `<span class="badge">${esc(r.classification)}</span>`}
+        <span class="badge accent mono">@${esc(r.target_id)}</span>
+        ${r.task_id ? `<button type="button" class="xs ghost mono" data-open-task="${esc(r.task_id)}">${esc(r.task_id)} ↗</button>` : ""}
+      </div>
+      <div class="meta">
+        ${typeof r.exit_code === "number" ? `<span class="badge ${r.exit_code === 0 ? "ok" : "danger"} mono">exit ${r.exit_code}</span>` : ""}
+        ${typeof r.duration_ms === "number" ? `<span class="mono">${r.duration_ms} ms</span>` : ""}
+      </div>
+    </div>
+    <div class="exec-cmd-box">${esc(r.command)}</div>
+    <div class="meta">
+      <span class="mono" title="${esc(r.command_sha256 || "")}">sha256: ${esc(shortSha)}</span>
+      <span>par <strong>${esc(r.requested_by)}</strong> (${esc(r.requested_by_role)})</span>
+      ${r.approved_by ? `<span>approuvé par <strong>${esc(r.approved_by)}</strong></span>` : ""}
+      ${r.rejection_reason ? `<span style="color:var(--danger)">${esc(r.rejection_reason)}</span>` : ""}
+      ${r.reason ? `<span>Motif : ${esc(r.reason)}</span>` : ""}
+    </div>
+    ${hasOutput ? `<details class="exec-output-details">
+      <summary>▸ Sorties redactées (stdout / stderr)</summary>
+      <div class="exec-output-grid">
+        ${r.stdout_redacted ? `<div><div class="exec-output-label">stdout (redacté)</div><pre>${esc(r.stdout_redacted)}</pre></div>` : ""}
+        ${r.stderr_redacted ? `<div><div class="exec-output-label">stderr (redacté)</div><pre>${esc(r.stderr_redacted)}</pre></div>` : ""}
+      </div>
+    </details>` : ""}
+  </div>`;
+}
+
+function renderExecView() {
+  const badge = $("execEnabledBadge");
+  if (badge) {
+    badge.textContent = state.execMeta.enabled ? "Actif (Zero Trust)" : "Désactivé (fail-closed)";
+    badge.className = state.execMeta.enabled ? "badge ok" : "badge";
+  }
+
+  const pending = state.execRuns.filter(r => r.status === "pending_approval");
+  if ($("execPendingBadge")) $("execPendingBadge").textContent = pending.length;
+  if ($("execPendingList")) {
+    $("execPendingList").innerHTML = pending.length
+      ? pending.map(r => execApprovalCardHtml({
+          run_id: r.id,
+          target_id: r.target_id,
+          cwd: r.cwd,
+          command: r.command,
+          become: r.become,
+          classification: r.classification,
+          reason: r.reason,
+          requested_by: r.requested_by,
+          command_sha256: r.command_sha256,
+          expires_at: r.expires_at
+        }, r.wait_id, r.task_id)).join("")
+      : '<div class="empty">Aucune commande en attente d\'approbation humaine.</div>';
+  }
+
+  const statusFilter = $("execStatusFilter")?.value || "";
+  const filtered = state.execRuns.filter(r => !statusFilter || r.status === statusFilter);
+  if ($("execHistoryBadge")) $("execHistoryBadge").textContent = filtered.length;
+  if ($("execHistoryList")) {
+    $("execHistoryList").innerHTML = filtered.length
+      ? filtered.map(execHistoryCardHtml).join("")
+      : '<div class="empty">Aucune exécution correspondant à ce filtre.</div>';
+  }
+
+  const targets = state.execMeta.targets || [];
+  if ($("execTargetsBadge")) $("execTargetsBadge").textContent = targets.length;
+  if ($("execTargetsList")) {
+    $("execTargetsList").innerHTML = targets.length
+      ? targets.map(t => `<div class="item-card">
+          <div class="between">
+            <strong class="mono">${esc(t.id)}</strong>
+            <div class="row">
+              <span class="badge">${esc(t.transport || "ssh")}</span>
+              ${t.allow_become ? '<span class="badge danger">become autorisé</span>' : '<span class="badge ok">sans become</span>'}
+            </div>
+          </div>
+          <div class="meta mono">${esc(t.user)}@${esc(t.host)}:${esc(t.port)} • max ${esc(t.max_timeout_secs)}s • ${esc(t.allowed_readonly_patterns_count ?? 0)} pattern(s) read_only</div>
+        </div>`).join("")
+      : '<div class="empty">Aucune cible déclarée. Ajoutez <code>exec.yaml</code> avec <code>enabled: true</code> dans le pack projet.</div>';
+  }
+  updateExecCountdowns();
+}
+
 function waitCardHtml(w) {
+  const execMeta = parseExecWaitMeta(w);
+  if (execMeta) {
+    const liveRun = state.execRuns.find(r => r.id === execMeta.run_id);
+    if (liveRun && !execMeta.requested_by) execMeta.requested_by = liveRun.requested_by;
+    return execApprovalCardHtml(execMeta, w.id, w.task_id);
+  }
   const viewer = getCurrentViewer();
   const canResolve = !w.blocking || viewer.isHuman;
   const userWaitGates = (state.packDetail?.protocol?.gates || []).filter(g => g.kind === "user_wait");
@@ -2552,6 +2743,10 @@ $("btnApplyBearer").addEventListener("click", async () => {
   state.oidcToken = tok;
   sessionStorage.setItem(OIDC_KEYS.token, tok);
   updateOidcUiState();
+  $("execStatusFilter")?.addEventListener("change", () => renderExecView());
+  $("btnExecRefresh")?.addEventListener("click", () => refreshAll().then(() => toast("Exécutions actualisées", "ok")));
+  setInterval(updateExecCountdowns, 1000);
+
   await bootstrapAuthenticatedApp();
 });
 $("btnTheme").addEventListener("click", () => {
@@ -2900,6 +3095,44 @@ document.addEventListener("click", async e => {
     return;
   }
 
+  const execApprove = e.target.closest("[data-exec-approve]");
+  if (execApprove) {
+    const runId = execApprove.dataset.execApprove;
+    const card = execApprove.closest(".exec-card");
+    const note = card?.querySelector("[data-exec-note]")?.value?.trim() || null;
+    execApprove.disabled = true;
+    try {
+      const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/exec/${encodeURIComponent(runId)}/approve`, {
+        method: "POST", body: JSON.stringify({ note })
+      });
+      toast(`Exécution ${runId} terminée (statut : ${res.status}, exit=${res.exit_code ?? "?"})`, res.status === "succeeded" ? "ok" : "warn");
+      await refreshAll();
+    } catch (err) {
+      execApprove.disabled = false;
+      toast(err.message, "err");
+    }
+    return;
+  }
+
+  const execReject = e.target.closest("[data-exec-reject]");
+  if (execReject) {
+    const runId = execReject.dataset.execReject;
+    const card = execReject.closest(".exec-card");
+    const reason = card?.querySelector("[data-exec-note]")?.value?.trim() || "Refusé depuis l'interface Trimtab";
+    execReject.disabled = true;
+    try {
+      await api(`/v1/projects/${encodeURIComponent(state.project)}/exec/${encodeURIComponent(runId)}/reject`, {
+        method: "POST", body: JSON.stringify({ reason })
+      });
+      toast(`Exécution ${runId} refusée`, "ok");
+      await refreshAll();
+    } catch (err) {
+      execReject.disabled = false;
+      toast(err.message, "err");
+    }
+    return;
+  }
+
   const promInbox = e.target.closest("[data-promote-inbox]");
   if (promInbox) {
     const iid = promInbox.dataset.promoteInbox;
@@ -3071,6 +3304,10 @@ async function init() {
   } else {
     updateOidcUiState();
   }
+
+  $("execStatusFilter")?.addEventListener("change", () => renderExecView());
+  $("btnExecRefresh")?.addEventListener("click", () => refreshAll().then(() => toast("Exécutions actualisées", "ok")));
+  setInterval(updateExecCountdowns, 1000);
 
   await bootstrapAuthenticatedApp();
 }

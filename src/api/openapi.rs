@@ -600,6 +600,81 @@ pub fn openapi_document() -> Value {
         )],
     );
 
+    // Exécution de commandes distantes Zero Trust (V1.7.0)
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/exec",
+        &[
+            (
+                "get",
+                "Liste l'historique audité des exécutions distantes (?task_id=&status=&limit=)",
+            ),
+            (
+                "post",
+                "Soumet une commande distante (exécution directe si read_only, sinon approbation humaine bloquante)",
+            ),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/exec/{run_id}",
+        &[(
+            "get",
+            "Détail d'une exécution distante avec sorties stdout/stderr redactées",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/exec/{run_id}/approve",
+        &[(
+            "post",
+            "Approuve et exécute une commande en attente (rôle human obligatoire, usage unique, vérification command_sha256 & TTL)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/exec/{run_id}/reject",
+        &[(
+            "post",
+            "Refuse une commande en attente et annule la user_wait associée (rôle human obligatoire)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/api/projects/{project_id}/exec",
+        &[
+            (
+                "get",
+                "Alias REST : liste l'historique audité des exécutions distantes",
+            ),
+            (
+                "post",
+                "Alias REST : soumet une commande distante Zero Trust",
+            ),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/api/projects/{project_id}/exec/{run_id}",
+        &[("get", "Alias REST : détail d'une exécution distante")],
+    );
+    add_ops(
+        &mut paths,
+        "/api/projects/{project_id}/exec/{run_id}/approve",
+        &[(
+            "post",
+            "Alias REST : approuve et exécute (rôle human obligatoire)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/api/projects/{project_id}/exec/{run_id}/reject",
+        &[(
+            "post",
+            "Alias REST : refuse une exécution en attente (rôle human obligatoire)",
+        )],
+    );
+
     json!({
         "openapi": "3.1.0",
         "info": {

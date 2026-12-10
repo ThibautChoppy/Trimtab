@@ -1,0 +1,43 @@
+# Exemple générique de configuration d'exécution distante Zero Trust (`exec.yaml`).
+# Par défaut l'exécution distante est DÉSACTIVÉE (`enabled: false`) tant qu'un fichier
+# `exec.yaml` valide avec `enabled: true` n'est pas déclaré dans le pack du projet.
+#
+# Sécurité :
+# - Aucune clé privée ni secret en clair ici : seul le nom de variable d'environnement
+#   `private_key_env` est déclaré et résolu exclusivement via `<VAR>_FILE` (mode 0600 en tmpfs).
+# - L'empreinte `known_host_fingerprint` est épinglée (`StrictHostKeyChecking=yes`).
+# - Les commandes `write` et `become: true` (`sudo`) exigent systématiquement une
+#   approbation humaine explicite (rôle OIDC `human` + `user_wait` bloquante).
+
+version: 1
+enabled: false
+default_timeout_secs: 60
+approval_ttl_secs: 600
+max_output_bytes: 65536
+
+targets:
+  - id: management-node
+    transport: ssh
+    host: "10.0.0.10"
+    port: 22
+    user: "trimtab-exec"
+    # Accepte une empreinte `SHA256:<base64>` ou une clé publique OpenSSH épinglée (`ssh-ed25519 AAAA...`)
+    known_host_fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+    # Résolu exclusivement via `TRIMTAB_EXEC_SSH_KEY_FILE` (ex. `/run/secrets/exec_ssh_key`)
+    private_key_env: "TRIMTAB_EXEC_SSH_KEY"
+    allow_become: false
+    sudo_command: "sudo -n"
+    max_timeout_secs: 180
+    allowed_readonly_patterns:
+      - "uptime"
+      - "uname -a"
+      - "df -h"
+      - "free -m"
+      - "systemctl status *"
+      - "docker ps *"
+      - "journalctl -u * --no-pager -n *"
+    denied_patterns:
+      - "rm -rf /"
+      - "mkfs*"
+      - "dd if=*"
+      - ":(){ :|:& };:"

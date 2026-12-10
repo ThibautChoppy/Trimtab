@@ -17,6 +17,7 @@ use crate::domain::{
     EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd, RecordEvidenceCmd, ReleaseTaskCmd,
     RigourProfile, TaskState, TransitionTaskCmd, WaitKind,
 };
+use crate::exec::{ExecListFilter, ExecRunCmd, ExecRunOutcome, ExecRunStatus};
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -548,6 +549,9 @@ async fn execute_tool(
         | "design_export_code"
         | "design_import_figma"
         | "design_call_raw" => Box::pin(execute_design_tool(state, actor, name, args)).await,
+        "exec_run" | "exec_status" | "exec_list" => {
+            Box::pin(execute_exec_tool(state, actor, name, args)).await
+        }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
 }
@@ -1496,7 +1500,185 @@ pub(crate) fn tools_catalog() -> Value {
     {
         base_arr.extend(design_arr);
     }
+    if let (Value::Array(base_arr), Value::Array(exec_arr)) = (&mut base, exec_tools_catalog()) {
+        base_arr.extend(exec_arr);
+    }
     base
+}
+
+async fn execute_exec_tool(
+    state: &AppState,
+    actor: &ActorContext,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    match name {
+        "exec_run" => {
+            let eff = effective_actor(actor, args);
+            let project_id = req_str(args, "project_id")?.to_string();
+            let task_id = req_str(args, "task_id")?.to_string();
+            let target_id = req_str(args, "target_id")?.to_string();
+            let command = req_str(args, "command")?.to_string();
+            let reason = req_str(args, "reason")?.to_string();
+            let cwd = opt_str(args, "cwd").map(str::to_string);
+            let become_root = args.get("become").and_then(Value::as_bool).unwrap_or(false);
+            let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+
+            let outcome = state
+                .exec
+                .run_command(
+                    &eff,
+                    ExecRunCmd {
+                        project_id: project_id.clone(),
+                        task_id,
+                        target_id,
+                        command,
+                        cwd,
+                        become_root,
+                        reason,
+                        timeout_secs,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+
+            match outcome {
+                ExecRunOutcome::Executed(run) => {
+                    state.emit_event(
+                        project_id,
+                        "exec",
+                        "exec.finished",
+                        Some(&run.id),
+                        &eff.actor,
+                    );
+                    let mut val = json!(run);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("run_id".to_string(), json!(run.id));
+                    }
+                    Ok(val)
+                }
+                ExecRunOutcome::PendingApproval(run) => {
+                    state.emit_event(
+                        project_id.clone(),
+                        "exec",
+                        "exec.pending",
+                        Some(&run.id),
+                        &eff.actor,
+                    );
+                    if let Some(ref wid) = run.wait_id {
+                        state.emit_event(project_id, "wait", "wait_opened", Some(wid), &eff.actor);
+                    }
+                    Ok(json!({
+                        "status": "pending_approval",
+                        "run_id": run.id,
+                        "id": run.id,
+                        "wait_id": run.wait_id,
+                        "target_id": run.target_id,
+                        "classification": run.classification,
+                        "become": run.become_root,
+                        "command_sha256": run.command_sha256,
+                        "expires_at": run.expires_at,
+                        "message": "Approbation humaine explicite requise avant toute exécution."
+                    }))
+                }
+            }
+        }
+        "exec_status" => {
+            let project_id = req_str(args, "project_id")?;
+            let run_id = req_str(args, "run_id")?;
+            let run = state
+                .exec
+                .get_run(project_id, run_id)
+                .map_err(|e| e.to_string())?;
+            let mut val = json!(run);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("run_id".to_string(), json!(run.id));
+            }
+            Ok(val)
+        }
+        "exec_list" => {
+            let project_id = req_str(args, "project_id")?;
+            let task_id = opt_str(args, "task_id").map(str::to_string);
+            let status = match opt_str(args, "status") {
+                Some(raw) => Some(
+                    ExecRunStatus::from_str_slug(raw)
+                        .ok_or_else(|| format!("statut exec inconnu : '{raw}'"))?,
+                ),
+                None => None,
+            };
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(50);
+            let runs = state
+                .exec
+                .list_runs(
+                    project_id,
+                    ExecListFilter {
+                        task_id,
+                        status,
+                        limit,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "runs": runs }))
+        }
+        other => Err(format!("outil MCP exec inconnu : '{other}'")),
+    }
+}
+
+fn exec_tools_catalog() -> Value {
+    json!([
+        {
+            "name": "exec_run",
+            "description": "Exécute une commande sur une cible distante déclarée dans exec.yaml (Zero Trust). Exécution directe uniquement pour la classe read_only (liée à une task_id active détenue par la session). Toute mutation (write) ou élévation become (sudo) crée une demande pending_approval et ouvre une user_wait bloquante exigeant une validation humaine explicite.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "task_id", "target_id", "command", "reason"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "target_id": { "type": "string" },
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "become": { "type": "boolean", "description": "Demande d'élévation sudo (exige allow_become: true sur la cible et approbation humaine explicite)." },
+                    "reason": { "type": "string", "description": "Motif opérationnel affiché à l'opérateur humain et journalisé." },
+                    "timeout_secs": { "type": "integer" },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "exec_status",
+            "description": "Retourne l'état courant et les sorties stdout/stderr redactées d'une exécution distante par run_id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "run_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "run_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "exec_list",
+            "description": "Liste de façon bornée l'historique audité des exécutions distantes d'un projet.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending_approval", "approved", "running", "succeeded", "failed", "rejected", "expired", "denied"]
+                    },
+                    "limit": { "type": "integer" }
+                }
+            }
+        }
+    ])
 }
 
 fn design_tools_catalog() -> Value {

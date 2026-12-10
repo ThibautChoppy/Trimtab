@@ -195,6 +195,20 @@ pub async fn inspect_project_pack(
         },
         "repos": pack.repos,
         "resources": pack.resources,
+        "exec": {
+            "enabled": pack.exec.enabled,
+            "default_timeout_secs": pack.exec.default_timeout_secs,
+            "approval_ttl_secs": pack.exec.approval_ttl_secs,
+            "targets": pack.exec.targets.iter().map(|t| json!({
+                "id": t.id,
+                "transport": t.transport.as_str(),
+                "host": t.host,
+                "port": t.port,
+                "user": t.user,
+                "allow_become": t.allow_become,
+                "max_timeout_secs": t.max_timeout_secs,
+            })).collect::<Vec<_>>(),
+        },
         "metrics": metrics
     })))
 }

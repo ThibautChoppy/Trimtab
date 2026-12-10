@@ -5,6 +5,7 @@ pub mod codegraph;
 pub mod config;
 pub mod design;
 pub mod domain;
+pub mod exec;
 pub mod forge;
 pub mod inference;
 pub mod mcp;

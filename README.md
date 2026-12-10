@@ -164,6 +164,14 @@ Copiez `packs/default/design.example.yaml` vers `packs/<projet>/design.yaml` et 
   2. **Repli Headless (0 Mo RAM au repos)** : si la GUI est fermée et qu'un `file_path` `.op` est fourni, Trimtab invoque ponctuellement `openpencil-desktop --mcp <path.op>` (stdio JSON-RPC) ou `op import:figma <file.fig> --out <output.op>`.
 - **Traçabilité** : passer `task_id` à `design_screenshot` / `design_apply` / `design_export_code` / `design_import_figma` enregistre automatiquement une preuve vérifiée (`record_evidence` avec SHA-256).
 
+### G. Exécution de commandes distantes Zero Trust (`exec.yaml`, V1.7.0)
+L'exécution distante est **désactivée par défaut (`enabled: false`)** tant qu'un fichier `exec.yaml` valide n'est pas présent dans le pack du projet (`packs/<projet>/exec.yaml` ou `/data/packs/<projet>/exec.yaml`, voir le modèle générique `packs/default/exec.example.yaml`) :
+- **Transport SSH durci** (`trait ExecTransport`) : clé privée Ed25519 / certificat chargé **exclusivement via `<VAR>_FILE`** en fichier éphémère `0600` sous `/tmp/trimtab-work` (tmpfs), `StrictHostKeyChecking=yes` avec empreinte `known_host_fingerprint` épinglée (`SHA256:...` ou clé publique OpenSSH).
+- **Politique à 3 classes** :
+  - `read_only` : allowlist déclarative sans métacaractères shell, exécutable directement par un agent sur une `task_id` active détenue par sa session ;
+  - `write` (`become: false` hors allowlist) et `privileged` (`become: true` / `sudo -n`, exige `allow_become: true` sur la cible) : ouvrent automatiquement une `user_wait` bloquante avec empreinte `command_sha256` et TTL, et **n'exécutent jamais avant approbation explicite d'un acteur de rôle `human`** (`POST /api/projects/{id}/exec/{run_id}/approve` ou validation dans la Boîte d'attentes / panneau **Exécutions**).
+- **Anti-fuite de secrets** : masquage automatique des tokens, clés PEM et variables sensibles sur `stdout`/`stderr` avant persistance SQLite (`64 KiB` max par défaut) et retour MCP (`exec_run`, `exec_status`, `exec_list`).
+
 ---
 
 ## Commandes CLI utiles (`trimtab.cmd` sous Windows / `docker compose exec -T trimtab trimtab` sous Linux)
