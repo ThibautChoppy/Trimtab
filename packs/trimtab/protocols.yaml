@@ -47,7 +47,7 @@ gates:
     kind: user_wait
     wait_kind: validation
     blocking: true
-    description: "Validation explicite de Thibaut avant changement critique ou irréversible."
+    description: "Validation humaine explicite avant changement critique ou irréversible."
   - id: docker_fmt_clippy_zero_warning
     kind: test
     description: "cargo fmt --check et cargo clippy --all-targets -- -D warnings verts dans trimtab-dev (D009, D015)."

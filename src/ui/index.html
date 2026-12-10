@@ -127,25 +127,25 @@
       <!-- Menu Profil / Session en Popover Top Layer natif -->
       <div id="localProfileWrap">
         <button class="profile-btn" id="btnProfileMenu" type="button" popovertarget="profilePopover" title="Identité et rôle de session">
-          <span class="profile-avatar" id="profileAvatar">T</span>
-          <span id="profileLabel">thibaut</span>
+          <span class="profile-avatar" id="profileAvatar">L</span>
+          <span id="profileLabel">local-admin</span>
           <span class="profile-role-dot" id="profileRoleDot"></span>
         </button>
         <div class="profile-popover" id="profilePopover" popover="auto">
           <div class="profile-pop-head">
-            <span class="profile-avatar" id="profileAvatarPop">T</span>
+            <span class="profile-avatar" id="profileAvatarPop">L</span>
             <div>
-              <div style="font-weight:650;font-size:13.5px" id="profilePopName">thibaut</div>
+              <div style="font-weight:650;font-size:13.5px" id="profilePopName">local-admin</div>
               <div style="font-size:11.5px;color:var(--muted)" id="profilePopRole">Session locale • Humain</div>
             </div>
           </div>
           <div class="field">
             <label for="actorInput">Nom d'utilisateur</label>
-            <input id="actorInput" value="thibaut" autocomplete="off" title="Identité locale (X-Trimtab-Actor)">
+            <input id="actorInput" value="local-admin" autocomplete="off" title="Identité locale (X-Trimtab-Actor)">
           </div>
           <div class="field">
-            <label for="roleSelect">Mode de permission (D010)</label>
-            <select id="roleSelect" title="Rôle local (D010 : human vs agent)">
+            <label for="roleSelect">Mode de permission</label>
+            <select id="roleSelect" title="Rôle local (human vs agent)">
               <option value="human">Humain (validation &amp; admin)</option>
               <option value="agent">Agent IA (lecture / exécution)</option>
             </select>

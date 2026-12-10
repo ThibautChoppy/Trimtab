@@ -8,7 +8,7 @@
 5. **Offre un vrai Step 0 Néophyte clé en main** : création/édition guidée de projets depuis l'UI Web (`/data/packs`), template open-source de Vault Projet Obsidian (`templates/project-vault/`), et copie 1 clic `AGENTS.md` / `CLAUDE.md` & snippet MCP ;
 6. **Connecte un Studio de Design vectoriel local-first 100 % Rust** (`ZSeven-W/openpencil` v0.9.x, MIT, `wgpu`, fichiers JSON `.op` Git-first) via une **façade MCP curatée de 9 outils `design_*`** (Live HTTP + fallback Headless 0 Mo RAM au repos + `record_evidence` auto, `read_only` par défaut).
 
-> Licence privée — Tous droits réservés (Thibaut CHOPPY). Voir [LICENSE](LICENSE).
+> **Source-Available (double licence)** : gratuit pour un usage privé, personnel, académique ou non commercial sous [**PolyForm Noncommercial License 1.0.0**](LICENSE) (voir [NOTICE](NOTICE)). Toute utilisation commerciale ou en entreprise requiert une [**licence commerciale**](COMMERCIAL-LICENSE.md).
 
 ---
 
@@ -164,7 +164,7 @@ Copiez `packs/default/design.example.yaml` vers `packs/<projet>/design.yaml` et 
   2. **Repli Headless (0 Mo RAM au repos)** : si la GUI est fermée et qu'un `file_path` `.op` est fourni, Trimtab invoque ponctuellement `openpencil-desktop --mcp <path.op>` (stdio JSON-RPC) ou `op import:figma <file.fig> --out <output.op>`.
 - **Traçabilité** : passer `task_id` à `design_screenshot` / `design_apply` / `design_export_code` / `design_import_figma` enregistre automatiquement une preuve vérifiée (`record_evidence` avec SHA-256).
 
-### G. Exécution de commandes distantes Zero Trust (`exec.yaml`, V1.7.0)
+### I. Exécution de commandes distantes Zero Trust (`exec.yaml`, V1.7.0)
 L'exécution distante est **désactivée par défaut (`enabled: false`)** tant qu'un fichier `exec.yaml` valide n'est pas présent dans le pack du projet (`packs/<projet>/exec.yaml` ou `/data/packs/<projet>/exec.yaml`, voir le modèle générique `packs/default/exec.example.yaml`) :
 - **Transport SSH durci** (`trait ExecTransport`) : clé privée Ed25519 / certificat chargé **exclusivement via `<VAR>_FILE`** en fichier éphémère `0600` sous `/tmp/trimtab-work` (tmpfs), `StrictHostKeyChecking=yes` avec empreinte `known_host_fingerprint` épinglée (`SHA256:...` ou clé publique OpenSSH).
 - **Politique à 3 classes** :
@@ -240,3 +240,11 @@ docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --check && 
 ```powershell
 docker compose down
 ```
+
+---
+
+## Licence, sécurité & contributions
+
+- **Licence (Source-Available / double licence)** : gratuit pour tout usage privé, personnel ou non commercial sous [PolyForm Noncommercial License 1.0.0](LICENSE) ([NOTICE](NOTICE)). Toute utilisation commerciale, professionnelle ou en entreprise requiert une [licence commerciale](COMMERCIAL-LICENSE.md).
+- **Sécurité** : consultez [SECURITY.md](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
+- **Contributions** : consultez [CONTRIBUTING.md](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).

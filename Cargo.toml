@@ -3,7 +3,11 @@ name = "trimtab"
 version = "1.7.0"
 edition = "2021"
 description = "Moteur multi-projets de protocole, graphe de code et réplication multi-forges léger et dockerisé"
-license = "LicenseRef-Proprietary"
+license = "PolyForm-Noncommercial-1.0.0"
+repository = "https://github.com/ThibautChoppy/Trimtab"
+readme = "README.md"
+keywords = ["mcp", "ai-agents", "protocol", "code-graph", "sqlite"]
+categories = ["development-tools", "command-line-utilities"]
 publish = false
 
 [features]

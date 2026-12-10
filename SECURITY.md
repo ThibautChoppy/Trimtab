@@ -1,0 +1,30 @@
+# Politique de sécurité — Trimtab
+
+## Versions supportées
+
+Les correctifs de sécurité sont publiés sur la branche principale (`main`) et la dernière série mineure publiée :
+
+| Version | Support sécurité |
+|---|---|
+| `1.7.x` | Oui |
+| `< 1.7.0` | Non |
+
+## Signaler une vulnérabilité
+
+**Merci de ne jamais ouvrir d'issue publique** pour signaler une faille de sécurité (notamment sur l'authentification OIDC/JWKS, l'isolation multi-projets, le confinement disque Vault/Design, la réplication Git ou l'exécution distante Zero Trust `exec_run`).
+
+Pour un signalement confidentiel :
+1. Utilisez l'onglet **Security → Advisories → Report a vulnerability** du dépôt GitHub (`https://github.com/ThibautChoppy/Trimtab/security/advisories/new`).
+2. Fournissez si possible :
+   - la version de Trimtab (`trimtab --version` ou `/healthz`) et le mode d'authentification (local ou OIDC) ;
+   - les étapes minimales de reproduction ;
+   - l'impact estimé (contournement de rôle `human`/`agent`, fuite de secret, traversal disque, etc.).
+
+Un accusé de réception est envoyé dès que possible et les correctifs critiques sont priorisés avant toute divulgation publique coordonnée.
+
+## Bonnes pratiques de déploiement
+
+- **OIDC obligatoire hors poste local** : activez `TRIMTAB_OIDC_ISSUER` dès que Trimtab est accessible sur un réseau partagé ou distant afin d'appliquer la séparation cryptographique des rôles `human` / `agent` et de désactiver `--as-human` en CLI.
+- **Secrets par fichiers (`*_FILE`)** : préférez toujours les fichiers montés en lecture seule (`/run/secrets:ro`, OpenBao ou Docker secrets) plutôt que des secrets en clair dans `.env`.
+- **Exécution distante Zero Trust (`exec.yaml`)** : reste désactivée par défaut (*fail-closed*). Épinglez systématiquement `known_host_fingerprint`, chargez la clé SSH exclusivement via `<VAR>_FILE` et n'activez `allow_become: true` que sur les cibles strictement nécessaires.
+- **Studio Design (`design.yaml`)** : conservez `read_only: true` par défaut et limitez `workspace_roots` aux répertoires strictement nécessaires.

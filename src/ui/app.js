@@ -279,9 +279,9 @@ function initComboboxes() {
 
 /* ---------------- Profil, Thème & Champ secret anti-Bitwarden ---------------- */
 function syncProfileBadge() {
-  const actor = ($("actorInput")?.value || "thibaut").trim() || "thibaut";
+  const actor = ($("actorInput")?.value || "local-admin").trim() || "local-admin";
   const role = $("roleSelect")?.value || "human";
-  const initial = actor.slice(0, 1).toUpperCase() || "T";
+  const initial = actor.slice(0, 1).toUpperCase() || "L";
   if ($("profileAvatar")) $("profileAvatar").textContent = initial;
   if ($("profileAvatarPop")) $("profileAvatarPop").textContent = initial;
   if ($("profileLabel")) $("profileLabel").textContent = actor;
@@ -700,7 +700,7 @@ function authHeaders() {
   if (bearer) {
     h["Authorization"] = `Bearer ${bearer}`;
   } else if (!state.oidcEnabled) {
-    h["X-Trimtab-Actor"] = $("actorInput").value.trim() || "thibaut";
+    h["X-Trimtab-Actor"] = $("actorInput").value.trim() || "local-admin";
     h["X-Trimtab-Role"] = $("roleSelect").value || "human";
     h["X-Trimtab-Session"] = `ui-${h["X-Trimtab-Actor"]}`;
   }
@@ -1332,7 +1332,7 @@ function getCurrentViewer() {
     const greetingName = ident?.greetingName ?? formatGreetingName(displayName);
     return { actor, displayName, greetingName, role, sessionId: `ui-${actor}`, isHuman: role === "human" };
   }
-  const actor = ($("actorInput")?.value || "thibaut").trim() || "thibaut";
+  const actor = ($("actorInput")?.value || "local-admin").trim() || "local-admin";
   const role = $("roleSelect")?.value || state.overview?.viewer?.role || "human";
   return { actor, displayName: actor, greetingName: formatGreetingName(actor), role, sessionId: `ui-${actor}`, isHuman: role === "human" };
 }
