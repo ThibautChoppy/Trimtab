@@ -369,6 +369,82 @@
   .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(48, 209, 88, .26); }
   .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(255, 159, 10, .30); }
   .badge.danger { background: var(--danger-bg); color: var(--danger); border-color: rgba(255, 69, 58, .30); }
+  .badge.exec-become {
+    background: rgba(255, 59, 48, .18);
+    color: #ff453a;
+    border-color: rgba(255, 59, 48, .55);
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+
+  /* Cartes d'approbation et historique d'exécutions distantes Zero Trust */
+  .exec-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 13px 14px;
+    border-radius: var(--r);
+    border: 1px solid var(--line);
+    background: var(--bg2);
+  }
+  .exec-card.pending {
+    border-color: rgba(255, 159, 10, .42);
+    background: color-mix(in srgb, var(--warn-bg) 32%, var(--bg2));
+  }
+  .exec-card.privileged {
+    border-color: rgba(255, 69, 58, .52);
+    background: color-mix(in srgb, var(--danger-bg) 38%, var(--bg2));
+    box-shadow: inset 3px 0 0 #ff453a;
+  }
+  .exec-cmd-box {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    background: var(--bg);
+    border: 1px solid var(--line2);
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: all;
+  }
+  .exec-ttl {
+    font-variant-numeric: tabular-nums;
+    font-family: var(--mono);
+  }
+  .exec-output-details {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+  }
+  .exec-output-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--muted);
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .exec-output-details summary::-webkit-details-marker { display: none; }
+  .exec-output-details[open] summary { color: var(--text); margin-bottom: 8px; }
+  .exec-output-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .exec-output-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--soft);
+    margin-bottom: 4px;
+  }
+  .nav-pill.danger { background: var(--danger-bg); color: var(--danger); }
 
   /* Sidebar macOS */
   .sidebar {

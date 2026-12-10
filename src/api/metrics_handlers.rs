@@ -205,6 +205,68 @@ pub async fn prometheus_metrics(State(state): State<AppState>) -> Result<Respons
     let _ = writeln!(out, "# TYPE trimtab_sqlite_wal_bytes gauge");
     let _ = writeln!(out, "trimtab_sqlite_wal_bytes {}", snap.wal_size_bytes);
 
+    // 13. trimtab_exec_runs_total{project,target,classification,become,status}
+    let _ = writeln!(
+        out,
+        "# HELP trimtab_exec_runs_total Nombre cumulé d'exécutions distantes par projet, cible, classe, become et statut."
+    );
+    let _ = writeln!(out, "# TYPE trimtab_exec_runs_total counter");
+    for (project, target, classification, become_root, status, count) in &snap.exec_runs_by_labels {
+        let _ = writeln!(
+            out,
+            "trimtab_exec_runs_total{{project=\"{}\",target=\"{}\",classification=\"{}\",become=\"{}\",status=\"{}\"}} {}",
+            esc_label(project),
+            esc_label(target),
+            esc_label(classification),
+            if *become_root { "true" } else { "false" },
+            esc_label(status),
+            count
+        );
+    }
+
+    // 14. trimtab_exec_pending_approvals{project}
+    let _ = writeln!(
+        out,
+        "# HELP trimtab_exec_pending_approvals Nombre d'exécutions distantes en attente d'approbation humaine par projet."
+    );
+    let _ = writeln!(out, "# TYPE trimtab_exec_pending_approvals gauge");
+    for project in registry.projects.keys() {
+        let count = snap
+            .exec_pending_approvals_by_project
+            .get(project)
+            .copied()
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "trimtab_exec_pending_approvals{{project=\"{}\"}} {}",
+            esc_label(project),
+            count
+        );
+    }
+
+    // 15. trimtab_exec_duration_seconds
+    let _ = writeln!(
+        out,
+        "# HELP trimtab_exec_duration_seconds Durée cumulée et nombre d'exécutions distantes par projet et cible."
+    );
+    let _ = writeln!(out, "# TYPE trimtab_exec_duration_seconds summary");
+    for (project, target, count, sum_secs) in &snap.exec_duration_by_project_target {
+        let _ = writeln!(
+            out,
+            "trimtab_exec_duration_seconds_sum{{project=\"{}\",target=\"{}\"}} {:.6}",
+            esc_label(project),
+            esc_label(target),
+            sum_secs
+        );
+        let _ = writeln!(
+            out,
+            "trimtab_exec_duration_seconds_count{{project=\"{}\",target=\"{}\"}} {}",
+            esc_label(project),
+            esc_label(target),
+            count
+        );
+    }
+
     let mut resp = out.into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,

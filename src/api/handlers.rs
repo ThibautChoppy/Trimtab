@@ -603,25 +603,64 @@ pub async fn resolve_wait(
     Json(body): Json<ResolveWaitBody>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
+    let linked_exec = state
+        .exec
+        .find_pending_by_wait_id(&project_id, &wait_id)
+        .map_err(crate::api::exec_handlers::map_exec_error)?;
+
     let wait = state
         .engine
         .resolve_wait(
             &actor,
             ResolveWaitCmd {
                 project_id: project_id.clone(),
-                wait_id,
-                resolution_note: body.resolution_note,
+                wait_id: wait_id.clone(),
+                resolution_note: body.resolution_note.clone(),
                 satisfies_gate_id: body.satisfies_gate_id,
             },
         )
         .map_err(map_domain_error)?;
     state.emit_event(
-        project_id,
+        project_id.clone(),
         "wait",
         "wait_resolved",
         Some(&wait.id),
         &actor.actor,
     );
+
+    if let Some(pending) = linked_exec {
+        let executed = state
+            .exec
+            .approve_run(
+                &actor,
+                &project_id,
+                &pending.id,
+                Some(&body.resolution_note),
+                true,
+            )
+            .await
+            .map_err(crate::api::exec_handlers::map_exec_error)?;
+        state.emit_event(
+            project_id.clone(),
+            "exec",
+            "exec.approved",
+            Some(&executed.id),
+            &actor.actor,
+        );
+        state.emit_event(
+            project_id,
+            "exec",
+            "exec.finished",
+            Some(&executed.id),
+            &actor.actor,
+        );
+        let mut payload = json!(wait);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("exec_run".to_string(), json!(executed));
+        }
+        return Ok(Json(payload));
+    }
+
     Ok(Json(json!(wait)))
 }
 

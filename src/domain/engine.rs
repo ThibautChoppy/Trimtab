@@ -481,6 +481,91 @@ impl ProtocolEngine {
         })
     }
 
+    /// Annule une attente utilisateur (ex. refus ou expiration d'une approbation `exec`) et reprend
+    /// automatiquement la tâche liée si aucune autre attente bloquante ne demeure ouverte.
+    pub fn cancel_wait(
+        &self,
+        actor: &ActorContext,
+        project_id: &str,
+        wait_id: &str,
+        note: &str,
+    ) -> Result<UserWait, DomainError> {
+        let pack = self.require_pack(project_id)?;
+
+        self.db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StorageError::from)?;
+
+            let wait =
+                fetch_wait(&tx, project_id, wait_id)?.ok_or_else(|| DomainError::WaitNotFound {
+                    project_id: project_id.to_string(),
+                    wait_id: wait_id.to_string(),
+                })?;
+
+            if wait.status != WaitStatus::Open {
+                return Err(DomainError::WaitAlreadyClosed {
+                    wait_id: wait.id,
+                    status: wait.status,
+                });
+            }
+            if !actor.role.can_resolve_wait(wait.blocking) {
+                return Err(DomainError::ForbiddenRole {
+                    action: "cancel_blocking_wait",
+                    role: actor.role,
+                });
+            }
+
+            tx.execute(
+                "UPDATE user_waits
+                 SET status = 'cancelled',
+                     resolved_by_actor = ?1,
+                     resolved_by_role = ?2,
+                     resolution_note = ?3,
+                     resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE project_id = ?4 AND id = ?5",
+                params![actor.actor, actor.role.as_str(), note, project_id, wait_id,],
+            )
+            .map_err(StorageError::from)?;
+
+            let details = json!({
+                "task_id": wait.task_id,
+                "cancelled": true,
+            })
+            .to_string();
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id,
+                    entity_type: "wait",
+                    entity_id: wait_id,
+                    action: "wait_cancelled",
+                    actor,
+                    pack_sha256: Some(&pack.sha256),
+                    details_json: &details,
+                },
+            )?;
+
+            if let Some(task_id) = &wait.task_id {
+                let dummy = ResolveWaitCmd {
+                    project_id: project_id.to_string(),
+                    wait_id: wait_id.to_string(),
+                    resolution_note: note.to_string(),
+                    satisfies_gate_id: None,
+                };
+                self.after_wait_resolved_tx(&tx, actor, &pack, task_id, &dummy)?;
+            }
+
+            let refreshed =
+                fetch_wait(&tx, project_id, wait_id)?.ok_or_else(|| DomainError::WaitNotFound {
+                    project_id: project_id.to_string(),
+                    wait_id: wait_id.to_string(),
+                })?;
+            tx.commit().map_err(StorageError::from)?;
+            Ok(refreshed)
+        })
+    }
+
     fn after_wait_resolved_tx(
         &self,
         tx: &Transaction<'_>,

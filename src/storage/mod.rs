@@ -14,6 +14,7 @@ use crate::pack::{LoadedPack, PackRegistry};
 const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_radar.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_visualizer_v14.sql");
+const MIGRATION_0004: &str = include_str!("../../migrations/0004_exec_runs.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -76,6 +77,9 @@ pub struct PrometheusSnapshot {
     pub code_edges_by_project: BTreeMap<String, i64>,
     pub replication_jobs_by_project_status: Vec<(String, String, i64)>,
     pub repo_sync_states: Vec<(String, String, String)>,
+    pub exec_runs_by_labels: Vec<(String, String, String, bool, String, i64)>,
+    pub exec_pending_approvals_by_project: BTreeMap<String, i64>,
+    pub exec_duration_by_project_target: Vec<(String, String, i64, f64)>,
     pub db_size_bytes: u64,
     pub wal_size_bytes: u64,
 }
@@ -207,6 +211,7 @@ impl Database {
             "vector_manifold_cache",
             "graph_analytics_cache",
             "community_labels_cache",
+            "exec_runs",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -363,6 +368,56 @@ impl Database {
             }
         }
 
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, target_id, classification, become, status, COUNT(1)
+                 FROM exec_runs
+                 GROUP BY project_id, target_id, classification, become, status
+                 ORDER BY project_id, target_id, classification, become, status",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?;
+            for row in rows {
+                snap.exec_runs_by_labels.push(row?);
+            }
+        }
+
+        fill_project_counts(
+            &conn,
+            "SELECT project_id, COUNT(1) FROM exec_runs WHERE status = 'pending_approval' GROUP BY project_id",
+            &mut snap.exec_pending_approvals_by_project,
+        )?;
+
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT project_id, target_id, COUNT(1), COALESCE(SUM(duration_ms), 0)
+                 FROM exec_runs
+                 WHERE duration_ms IS NOT NULL
+                 GROUP BY project_id, target_id
+                 ORDER BY project_id, target_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let total_ms: i64 = r.get(3)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    (total_ms as f64) / 1000.0,
+                ))
+            })?;
+            for row in rows {
+                snap.exec_duration_by_project_target.push(row?);
+            }
+        }
+
         drop(conn);
         let (db_size_bytes, wal_size_bytes) = file_and_wal_sizes(db_path);
         snap.db_size_bytes = db_size_bytes;
@@ -492,6 +547,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0001_init", MIGRATION_0001),
         ("0002_radar", MIGRATION_0002),
         ("0003_visualizer_v14", MIGRATION_0003),
+        ("0004_exec_runs", MIGRATION_0004),
     ];
     for (version, sql) in migrations {
         let exists: i64 = conn.query_row(
@@ -539,6 +595,7 @@ mod tests {
             "code_files",
             "code_symbols",
             "community_labels_cache",
+            "exec_runs",
             "graph_analytics_cache",
             "inbox_items",
             "index_cursors",
@@ -597,6 +654,7 @@ mod tests {
                 "0001_init".to_string(),
                 "0002_radar".to_string(),
                 "0003_visualizer_v14".to_string(),
+                "0004_exec_runs".to_string(),
             ]
         );
     }

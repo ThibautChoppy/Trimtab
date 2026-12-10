@@ -1,4 +1,5 @@
 pub mod design;
+pub mod exec;
 pub mod inference;
 pub mod protocol;
 pub mod repos;
@@ -17,6 +18,10 @@ use thiserror::Error;
 pub use design::{
     resolve_safe_design_root, DesignProviderKind, DesignSpec, RawDesignConfig,
     DEFAULT_DESIGN_TIMEOUT_MS,
+};
+pub use exec::{
+    ExecSpec, ExecTargetDef, ExecTransportKind, RawExecConfig, RawExecTargetDef,
+    DEFAULT_APPROVAL_TTL_SECS, DEFAULT_EXEC_TIMEOUT_SECS, DEFAULT_MAX_OUTPUT_BYTES,
 };
 pub use inference::{InferenceSpec, ResolvedModelProfile};
 pub use protocol::{GateDef, GateKind, ProtocolSpec};
@@ -62,6 +67,8 @@ pub enum PackError {
     InvalidResources(String),
     #[error("configuration design.yaml invalide : {0}")]
     InvalidDesign(String),
+    #[error("configuration exec.yaml invalide : {0}")]
+    InvalidExec(String),
 }
 
 /// Déclaration d'un vault Obsidian dans `pack.yaml` (`vaults:`).
@@ -125,6 +132,8 @@ pub struct PackFiles {
     pub resources: Option<String>,
     #[serde(default)]
     pub design: Option<String>,
+    #[serde(default)]
+    pub exec: Option<String>,
 }
 
 /// Origine d'un pack déclaratif chargé (D011 : séparation `/config/packs:ro` vs `/data/packs`).
@@ -172,6 +181,8 @@ pub struct LoadedPack {
     pub resources: ResourcesSpec,
     #[serde(default)]
     pub design: DesignSpec,
+    #[serde(default)]
+    pub exec: ExecSpec,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
@@ -479,6 +490,17 @@ impl LoadedPack {
             (None, Some(inline)) => DesignSpec::from_raw(dir, inline, false)?,
             (None, None) => DesignSpec::default(),
         };
+        let exec = match &manifest.files.exec {
+            Some(rel) => ExecSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
+            None => {
+                let default_exec_path = dir.join("exec.yaml");
+                if default_exec_path.is_file() {
+                    ExecSpec::load_from_file(&default_exec_path)?
+                } else {
+                    ExecSpec::default()
+                }
+            }
+        };
 
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -526,6 +548,7 @@ impl LoadedPack {
             repos,
             resources,
             design,
+            exec,
         })
     }
 

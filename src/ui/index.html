@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Trimtab — Poste de pilotage</title>
-<link rel="stylesheet" href="/assets/tokens.css?v=1.5.2">
-<link rel="stylesheet" href="/assets/components.css?v=1.5.2">
+<link rel="stylesheet" href="/assets/tokens.css?v=1.7.0">
+<link rel="stylesheet" href="/assets/components.css?v=1.7.0">
 </head>
 <body>
 
@@ -43,6 +43,10 @@
     <button class="nav-item" data-view="waits">
       <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>Attentes &amp; Inbox</span>
       <span class="nav-pill warn" id="navWaitsCount">0</span>
+    </button>
+    <button class="nav-item" data-view="exec">
+      <span class="nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Exécutions</span>
+      <span class="nav-pill" id="navExecCount">0</span>
     </button>
 
     <div class="nav-section">Code &amp; Intelligence</div>
@@ -339,6 +343,55 @@
             <input id="inboxBodyInput" placeholder="Détails optionnels (contexte, lien)…">
           </div>
           <div id="inboxViewList" class="empty">Chargement…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3b. EXÉCUTIONS DISTANTES ZERO TRUST -->
+    <section class="view" id="view-exec">
+      <div class="view-header">
+        <div>
+          <h1>Exécutions distantes Zero Trust</h1>
+          <p class="view-sub">Toute mutation (<span class="mono">write</span>) ou élévation <span class="mono">become / sudo</span> exige une approbation humaine vérifiée par empreinte SHA-256 avant exécution.</p>
+        </div>
+        <div class="row">
+          <span class="badge" id="execEnabledBadge">Désactivé</span>
+          <select id="execStatusFilter" aria-label="Filtrer par statut">
+            <option value="">Tous les statuts</option>
+            <option value="pending_approval">En attente d'approbation</option>
+            <option value="succeeded">Réussies</option>
+            <option value="failed">Échouées</option>
+            <option value="rejected">Refusées</option>
+            <option value="expired">Expirées</option>
+            <option value="denied">Interdites</option>
+          </select>
+          <button class="sm" id="btnExecRefresh" title="Actualiser l'historique">↻ Actualiser</button>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-head">
+          <h2 class="panel-title">Approbations humaines requises <span class="badge danger" id="execPendingBadge">0</span></h2>
+          <span class="meta">Usage unique • Vérification SHA-256 • Rôle <span class="mono">human</span> requis</span>
+        </div>
+        <div id="execPendingList" class="empty">Aucune commande en attente d'approbation.</div>
+      </div>
+
+      <div class="grid-dash">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Historique audité <span class="badge" id="execHistoryBadge">0</span></h2>
+            <span class="meta">Sorties <span class="mono">stdout/stderr</span> redactées automatiquement</span>
+          </div>
+          <div id="execHistoryList" class="empty">Aucune exécution enregistrée sur ce projet.</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Cibles déclarées (<span class="mono">exec.yaml</span>)</h2>
+            <span class="badge" id="execTargetsBadge">0</span>
+          </div>
+          <div id="execTargetsList" class="empty">Ajoutez un fichier <span class="mono">exec.yaml</span> avec <span class="mono">enabled: true</span> dans le pack du projet pour déclarer vos cibles SSH durcies.</div>
         </div>
       </div>
     </section>
@@ -1149,6 +1202,6 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
-<script type="module" src="/assets/app.js?v=1.5.2"></script>
+<script type="module" src="/assets/app.js?v=1.7.0"></script>
 </body>
 </html>

@@ -24,6 +24,8 @@ pub struct BackupCounts {
     pub inbox_items: usize,
     pub audit_events: usize,
     pub radar_findings: usize,
+    #[serde(default)]
+    pub exec_runs: usize,
     pub data_pack_files: usize,
 }
 
@@ -143,6 +145,37 @@ pub struct RadarFindingRow {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExecRunRow {
+    pub id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub wait_id: Option<String>,
+    pub target_id: String,
+    pub cwd: Option<String>,
+    pub command: String,
+    pub command_sha256: String,
+    pub become_root: i64,
+    pub classification: String,
+    pub reason: String,
+    pub timeout_secs: i64,
+    pub status: String,
+    pub requested_by: String,
+    pub requested_by_role: String,
+    pub approved_by: Option<String>,
+    pub approved_by_role: Option<String>,
+    pub rejection_reason: Option<String>,
+    pub exit_code: Option<i64>,
+    pub stdout_redacted: String,
+    pub stderr_redacted: String,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+    pub approved_at: Option<String>,
+    pub consumed_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
 /// Instantané JSON portable et vérifiable de l'intégralité de l'état de pilotage Trimtab + `/data/packs`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupSnapshot {
@@ -159,6 +192,8 @@ pub struct BackupSnapshot {
     pub audit_events: Vec<AuditEventRow>,
     #[serde(default)]
     pub radar_findings: Vec<RadarFindingRow>,
+    #[serde(default)]
+    pub exec_runs: Vec<ExecRunRow>,
     #[serde(default)]
     pub data_packs: BTreeMap<String, String>,
     pub payload_sha256: String,
@@ -452,6 +487,49 @@ impl Database {
             collect_rows(rows)?
         };
 
+        let exec_runs = {
+            let mut stmt = conn.prepare(
+                "SELECT id, project_id, task_id, wait_id, target_id, cwd, command, command_sha256,
+                        become, classification, reason, timeout_secs, status, requested_by,
+                        requested_by_role, approved_by, approved_by_role, rejection_reason,
+                        exit_code, stdout_redacted, stderr_redacted, duration_ms, created_at,
+                        approved_at, consumed_at, finished_at, expires_at
+                 FROM exec_runs ORDER BY project_id, id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(ExecRunRow {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    task_id: r.get(2)?,
+                    wait_id: r.get(3)?,
+                    target_id: r.get(4)?,
+                    cwd: r.get(5)?,
+                    command: r.get(6)?,
+                    command_sha256: r.get(7)?,
+                    become_root: r.get(8)?,
+                    classification: r.get(9)?,
+                    reason: r.get(10)?,
+                    timeout_secs: r.get(11)?,
+                    status: r.get(12)?,
+                    requested_by: r.get(13)?,
+                    requested_by_role: r.get(14)?,
+                    approved_by: r.get(15)?,
+                    approved_by_role: r.get(16)?,
+                    rejection_reason: r.get(17)?,
+                    exit_code: r.get(18)?,
+                    stdout_redacted: r.get(19)?,
+                    stderr_redacted: r.get(20)?,
+                    duration_ms: r.get(21)?,
+                    created_at: r.get(22)?,
+                    approved_at: r.get(23)?,
+                    consumed_at: r.get(24)?,
+                    finished_at: r.get(25)?,
+                    expires_at: r.get(26)?,
+                })
+            })?;
+            collect_rows(rows)?
+        };
+
         drop(conn);
 
         let data_packs = match data_packs_dir {
@@ -467,6 +545,7 @@ impl Database {
             inbox_items: inbox_items.len(),
             audit_events: audit_events.len(),
             radar_findings: radar_findings.len(),
+            exec_runs: exec_runs.len(),
             data_pack_files: data_packs.len(),
         };
 
@@ -483,6 +562,7 @@ impl Database {
             inbox_items,
             audit_events,
             radar_findings,
+            exec_runs,
             data_packs,
             payload_sha256: String::new(),
         };
@@ -527,6 +607,7 @@ impl Database {
         let tx_res = (|| -> Result<(), StorageError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if replace {
+                tx.execute("DELETE FROM exec_runs", [])?;
                 tx.execute("DELETE FROM radar_findings", [])?;
                 tx.execute("DELETE FROM audit_events", [])?;
                 tx.execute("DELETE FROM inbox_items", [])?;
@@ -708,6 +789,47 @@ impl Database {
                 )?;
             }
 
+            for er in &snapshot.exec_runs {
+                tx.execute(
+                    "INSERT OR REPLACE INTO exec_runs
+                        (id, project_id, task_id, wait_id, target_id, cwd, command, command_sha256,
+                         become, classification, reason, timeout_secs, status, requested_by,
+                         requested_by_role, approved_by, approved_by_role, rejection_reason,
+                         exit_code, stdout_redacted, stderr_redacted, duration_ms, created_at,
+                         approved_at, consumed_at, finished_at, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                    params![
+                        er.id,
+                        er.project_id,
+                        er.task_id,
+                        er.wait_id,
+                        er.target_id,
+                        er.cwd,
+                        er.command,
+                        er.command_sha256,
+                        er.become_root,
+                        er.classification,
+                        er.reason,
+                        er.timeout_secs,
+                        er.status,
+                        er.requested_by,
+                        er.requested_by_role,
+                        er.approved_by,
+                        er.approved_by_role,
+                        er.rejection_reason,
+                        er.exit_code,
+                        er.stdout_redacted,
+                        er.stderr_redacted,
+                        er.duration_ms,
+                        er.created_at,
+                        er.approved_at,
+                        er.consumed_at,
+                        er.finished_at,
+                        er.expires_at,
+                    ],
+                )?;
+            }
+
             sync_autoincrement_sequence(&tx, "task_evidences")?;
             sync_autoincrement_sequence(&tx, "audit_events")?;
 
@@ -758,6 +880,7 @@ impl Database {
                 inbox_items: snapshot.inbox_items.len(),
                 audit_events: snapshot.audit_events.len(),
                 radar_findings: snapshot.radar_findings.len(),
+                exec_runs: snapshot.exec_runs.len(),
                 data_pack_files: data_packs_restored,
             },
             integrity_ok: true,
@@ -959,6 +1082,7 @@ fn compute_snapshot_checksum(snapshot: &BackupSnapshot) -> Result<String, Storag
         "inbox_items": snapshot.inbox_items,
         "audit_events": snapshot.audit_events,
         "radar_findings": snapshot.radar_findings,
+        "exec_runs": snapshot.exec_runs,
         "data_packs": snapshot.data_packs,
     });
     let bytes = serde_json::to_vec(&canonical)

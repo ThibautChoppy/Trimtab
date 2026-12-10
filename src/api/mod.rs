@@ -3,6 +3,7 @@ pub mod advisor_handlers;
 pub mod auth;
 pub mod design_handlers;
 pub mod events;
+pub mod exec_handlers;
 pub mod forge_handlers;
 pub mod graph_handlers;
 pub mod handlers;
@@ -27,6 +28,7 @@ use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
 use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
+use crate::exec::{ExecEngine, ExecHealthSummary};
 use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
 use crate::pack::{PackRegistry, PackStore};
@@ -52,6 +54,7 @@ pub struct AppState {
     pub advisor: AdvisorEngine,
     pub radar: RadarEngine,
     pub design: DesignEngine,
+    pub exec: ExecEngine,
     pub oidc: OidcVerifier,
     pub events: broadcast::Sender<LiveEvent>,
     pub started_at: Instant,
@@ -86,6 +89,12 @@ impl AppState {
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let design = DesignEngine::new(pack_store.clone(), engine.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+        let exec = ExecEngine::new(
+            db.clone(),
+            pack_store.clone(),
+            engine.clone(),
+            config.work_dir.clone(),
+        );
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let (events, _) = broadcast::channel(LIVE_BUS_CAPACITY);
@@ -100,10 +109,25 @@ impl AppState {
             advisor,
             radar,
             design,
+            exec,
             oidc,
             events,
             started_at: Instant::now(),
         })
+    }
+
+    /// Remplace le transport d'exécution distante (utile pour les tests ou un futur agent mTLS).
+    pub fn with_exec_transport(
+        mut self,
+        transport: Arc<dyn crate::exec::transport::ExecTransport>,
+    ) -> Self {
+        self.exec = ExecEngine::with_transport(
+            self.db.clone(),
+            self.packs.clone(),
+            self.engine.clone(),
+            transport,
+        );
+        self
     }
 
     /// Publie un événement temps réel sur le bus SSE sans jamais bloquer la mutation appelante.
@@ -140,6 +164,7 @@ pub struct HealthResponse {
     pub llm_mode: String,
     pub onnx_feature_enabled: bool,
     pub design: DesignHealthSummary,
+    pub exec: ExecHealthSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -412,6 +437,39 @@ pub fn router(state: AppState) -> Router {
             "/v1/projects/{project_id}/design/raw",
             post(design_handlers::design_call_raw),
         )
+        // Moteur d'exécution de commandes distantes Zero Trust (V1.7.0)
+        .route(
+            "/v1/projects/{project_id}/exec",
+            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}",
+            get(exec_handlers::get_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}/approve",
+            post(exec_handlers::approve_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}/reject",
+            post(exec_handlers::reject_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec",
+            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}",
+            get(exec_handlers::get_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}/approve",
+            post(exec_handlers::approve_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}/reject",
+            post(exec_handlers::reject_exec_run),
+        )
         .route("/v1/admin/overview", get(admin_handlers::admin_overview))
         .route(
             "/v1/admin/projects",
@@ -522,5 +580,6 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         llm_mode: state.config.llm_mode.clone(),
         onnx_feature_enabled: AppConfig::onnx_feature_enabled(),
         design: state.design.health_summary(),
+        exec: state.exec.health_summary(),
     }))
 }
