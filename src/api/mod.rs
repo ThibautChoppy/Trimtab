@@ -1,6 +1,7 @@
 pub mod admin_handlers;
 pub mod advisor_handlers;
 pub mod auth;
+pub mod design_handlers;
 pub mod events;
 pub mod forge_handlers;
 pub mod graph_handlers;
@@ -24,6 +25,7 @@ use crate::advisor::AdvisorEngine;
 use crate::api::events::{LiveEvent, LIVE_BUS_CAPACITY};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
+use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
 use crate::forge::ForgeEngine;
 use crate::mcp::handle_mcp_http;
@@ -49,6 +51,7 @@ pub struct AppState {
     pub forge: ForgeEngine,
     pub advisor: AdvisorEngine,
     pub radar: RadarEngine,
+    pub design: DesignEngine,
     pub oidc: OidcVerifier,
     pub events: broadcast::Sender<LiveEvent>,
     pub started_at: Instant,
@@ -81,6 +84,8 @@ impl AppState {
         let advisor = AdvisorEngine::new(pack_store.clone(), engine.clone(), memory.clone());
         let radar = RadarEngine::new(db.clone(), pack_store.clone(), engine.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+        let design = DesignEngine::new(pack_store.clone(), engine.clone())
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let (events, _) = broadcast::channel(LIVE_BUS_CAPACITY);
@@ -94,6 +99,7 @@ impl AppState {
             forge,
             advisor,
             radar,
+            design,
             oidc,
             events,
             started_at: Instant::now(),
@@ -133,6 +139,7 @@ pub struct HealthResponse {
     pub qdrant_url: String,
     pub llm_mode: String,
     pub onnx_feature_enabled: bool,
+    pub design: DesignHealthSummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -369,6 +376,42 @@ pub fn router(state: AppState) -> Router {
             "/v1/projects/{project_id}/radar/findings/{finding_id}/export-markdown",
             post(radar_handlers::export_finding_markdown),
         )
+        .route(
+            "/v1/projects/{project_id}/design/status",
+            get(design_handlers::design_status),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/files",
+            get(design_handlers::design_list_files),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/inspect",
+            post(design_handlers::design_inspect),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/screenshot",
+            post(design_handlers::design_screenshot),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/apply",
+            post(design_handlers::design_apply),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/lint",
+            post(design_handlers::design_lint),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/export-code",
+            post(design_handlers::design_export_code),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/import-figma",
+            post(design_handlers::design_import_figma),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/raw",
+            post(design_handlers::design_call_raw),
+        )
         .route("/v1/admin/overview", get(admin_handlers::admin_overview))
         .route(
             "/v1/admin/projects",
@@ -478,5 +521,6 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         qdrant_url: state.config.qdrant_url.clone(),
         llm_mode: state.config.llm_mode.clone(),
         onnx_feature_enabled: AppConfig::onnx_feature_enabled(),
+        design: state.design.health_summary(),
     }))
 }

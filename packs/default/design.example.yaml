@@ -1,0 +1,35 @@
+# Modèle déclaratif du studio de design local-first (ZSeven-W/openpencil v0.9.x, MIT, D016).
+# Copiez vers `design.yaml` et déclarez `files.design: design.yaml` dans `pack.yaml`.
+version: 1
+enabled: false
+provider: openpencil
+
+# Racines disque autorisées (confinement anti-path-traversal obligatoire).
+# - Chemin relatif : résolu strictement sous le dossier du pack.
+# - Chemin absolu  : confiné sous TRIMTAB_DESIGN_ROOT (défaut `/design`).
+workspace_roots:
+  - "design"
+
+# "auto" lit ~/.openpencil/.op-mcp-port (JSON {port, token}) en exécution locale.
+# Depuis Docker vers OpenPencil lancé sur l'hôte Windows/Linux :
+#   mcp_url: "http://host.docker.internal:3100/mcp"
+#   token_env: "OPENPENCIL_MCP_TOKEN"   # résout OPENPENCIL_MCP_TOKEN_FILE en priorité (D010)
+mcp_url: "auto"
+token_env: "OPENPENCIL_MCP_TOKEN"
+
+# Binaires utilisés pour le fallback headless (0 Mo RAM au repos) et l'import `.fig`.
+desktop_binary: "openpencil-desktop"
+cli_binary: "op"
+
+# Délai strict par appel MCP/headless (ms).
+timeout_ms: 15000
+
+# Sécurité par défaut : `true` bloque `design_apply`, `design_import_figma`, les écritures disque
+# et les appels `design_call_raw` mutatifs. Passez explicitement à `false` pour autoriser l'écriture.
+read_only: true
+
+# Garde-fous sur l'outil échappatoire `design_call_raw` :
+# raw_allowlist: ["get_guidelines", "snapshot_layout", "get_variables"]
+raw_denylist:
+  - "openpencil/shutdown"
+  - "spawn_agents"

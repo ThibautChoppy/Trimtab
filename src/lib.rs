@@ -3,6 +3,7 @@ pub mod api;
 pub mod cli;
 pub mod codegraph;
 pub mod config;
+pub mod design;
 pub mod domain;
 pub mod forge;
 pub mod inference;

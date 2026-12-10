@@ -34,8 +34,8 @@ WORKDIR /app
 COPY --from=builder /app/target/release/trimtab /usr/local/bin/trimtab
 COPY packs /config/packs
 
-RUN mkdir -p /data /data/packs /models /vault /run/secrets /tmp/trimtab-work \
-    && chown -R trimtab:trimtab /data /models /config /vault /tmp/trimtab-work
+RUN mkdir -p /data /data/packs /models /vault /design /run/secrets /tmp/trimtab-work \
+    && chown -R trimtab:trimtab /data /models /config /vault /design /tmp/trimtab-work
 
 USER trimtab
 EXPOSE 7420
@@ -48,7 +48,8 @@ ENV TRIMTAB_BIND="0.0.0.0:7420" \
     TRIMTAB_QDRANT_URL="http://qdrant:6333" \
     TRIMTAB_LLM_MODE="off" \
     TRIMTAB_REPLICATION_POLL_SECS="30" \
-    TRIMTAB_VAULT_ROOT="/vault"
+    TRIMTAB_VAULT_ROOT="/vault" \
+    TRIMTAB_DESIGN_ROOT="/design"
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -fsS http://127.0.0.1:7420/healthz >/dev/null || exit 1

@@ -526,6 +526,80 @@ pub fn openapi_document() -> Value {
         )],
     );
 
+    // Studio de Design local-first (OpenPencil — D016)
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/status",
+        &[(
+            "get",
+            "État du studio de design OpenPencil (disabled/live/headless/unreachable) et inventaire .op",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/files",
+        &[(
+            "get",
+            "Liste confinée des fichiers .op (et .fig) dans les workspace_roots du projet",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/inspect",
+        &[(
+            "post",
+            "Inspecte pages, arbre de nœuds et variables/tokens d'un .op ou du canvas live",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/screenshot",
+        &[(
+            "post",
+            "Rendu visuel PNG/JPEG/WebP/PDF avec enregistrement automatique optionnel record_evidence",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/apply",
+        &[(
+            "post",
+            "Applique un lot transactionnel batch_design (bloqué si read_only=true)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/lint",
+        &[(
+            "post",
+            "Exécute le linter design OpenPencil (lint_document)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/export-code",
+        &[(
+            "post",
+            "Export code déterministe multi-framework (codegen_export)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/import-figma",
+        &[(
+            "post",
+            "Importe un fichier .fig local confiné vers un .op Git-friendly (op import:figma)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/projects/{project_id}/design/raw",
+        &[(
+            "post",
+            "Appel contrôlé d'un outil op-mcp spécifique (gardé par allowlist/denylist et read_only)",
+        )],
+    );
+
     json!({
         "openapi": "3.1.0",
         "info": {

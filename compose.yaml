@@ -17,6 +17,7 @@ x-trimtab-common: &trimtab-common
     TRIMTAB_LLM_MODE: "${TRIMTAB_LLM_MODE:-off}"
     TRIMTAB_REPLICATION_POLL_SECS: "${TRIMTAB_REPLICATION_POLL_SECS:-30}"
     TRIMTAB_VAULT_ROOT: "${TRIMTAB_VAULT_ROOT:-/vault}"
+    TRIMTAB_DESIGN_ROOT: "${TRIMTAB_DESIGN_ROOT:-/design}"
     TRIMTAB_OIDC_ISSUER: "${TRIMTAB_OIDC_ISSUER:-}"
     TRIMTAB_OIDC_JWKS_URL: "${TRIMTAB_OIDC_JWKS_URL:-}"
     TRIMTAB_OIDC_CLIENT_ID: "${TRIMTAB_OIDC_CLIENT_ID:-}"
@@ -33,6 +34,7 @@ x-trimtab-common: &trimtab-common
     # Montages optionnels en lecture seule : renseignez TRIMTAB_SECRETS_DIR et/ou TRIMTAB_VAULT_DIR dans .env.
     - "${TRIMTAB_SECRETS_DIR:-trimtab_secrets}:/run/secrets:ro"
     - "${TRIMTAB_VAULT_DIR:-trimtab_vault}:/vault:ro"
+    - "${TRIMTAB_DESIGN_DIR:-trimtab_design}:/design"
   # D012 : espace éphémère en mémoire/temporaire pour fetch -> travail -> clean (zéro bind-mount dépôt).
   tmpfs:
     - /tmp/trimtab-work:uid=10001,gid=10001
@@ -88,6 +90,7 @@ volumes:
   trimtab_models:
   trimtab_secrets:
   trimtab_vault:
+  trimtab_design:
   qdrant_storage:
   cargo_registry:
   cargo_git:

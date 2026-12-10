@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 
 use crate::api::auth::{extract_actor, ApiErrorResponse};
 use crate::api::AppState;
+use crate::design::{
+    DesignApplyCmd, DesignExportCodeCmd, DesignImportFigmaCmd, DesignInspectCmd, DesignLintCmd,
+    DesignRawCallCmd, DesignScreenshotCmd,
+};
 use crate::domain::{
     ActorContext, AmendTaskCmd, CaptureInboxCmd, ClaimTaskCmd, CreateTaskCmd, EvidenceKind,
     EvidenceSource, EvidenceStatus, OpenWaitCmd, PushUrgentCmd, RecordEvidenceCmd, ReleaseTaskCmd,
@@ -535,6 +539,15 @@ async fn execute_tool(
             state.emit_event(project_id, "radar", "radar_scanned", None, &actor.actor);
             Ok(json!(report))
         }
+        "design_status"
+        | "design_list_files"
+        | "design_inspect"
+        | "design_screenshot"
+        | "design_apply"
+        | "design_lint"
+        | "design_export_code"
+        | "design_import_figma"
+        | "design_call_raw" => Box::pin(execute_design_tool(state, actor, name, args)).await,
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
 }
@@ -829,6 +842,224 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+async fn execute_design_tool(
+    state: &AppState,
+    actor: &ActorContext,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let eff = effective_actor(actor, args);
+    let project_id = req_str(args, "project_id")?;
+
+    match name {
+        "design_status" => {
+            let report = state
+                .design
+                .status(project_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "design_list_files" => {
+            let prefix = opt_str(args, "prefix");
+            let include_fig = args
+                .get("include_fig")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok());
+            let report = state
+                .design
+                .list_files(project_id, prefix, include_fig, limit)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "design_inspect" => {
+            let out = state
+                .design
+                .inspect(
+                    project_id,
+                    DesignInspectCmd {
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                        page_id: opt_str(args, "page_id").map(str::to_string),
+                        node_ids: opt_str_vec(args, "node_ids"),
+                        depth: args.get("depth").and_then(Value::as_i64),
+                        include_variables: args
+                            .get("include_variables")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(out))
+        }
+        "design_screenshot" => {
+            let task_id = opt_str(args, "task_id").map(str::to_string);
+            let scale = args
+                .get("scale")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(1.0);
+            let report = state
+                .design
+                .screenshot(
+                    &eff,
+                    project_id,
+                    DesignScreenshotCmd {
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                        node_id: opt_str(args, "node_id").unwrap_or("root").to_string(),
+                        format: opt_str(args, "format").unwrap_or("png").to_string(),
+                        scale,
+                        output_path: opt_str(args, "output_path").map(str::to_string),
+                        task_id: task_id.clone(),
+                        gate_id: opt_str(args, "gate_id").map(str::to_string),
+                        source: EvidenceSource::Mcp,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if report.evidence.is_some() {
+                state.emit_event(
+                    project_id,
+                    "evidence",
+                    "design_screenshot_recorded",
+                    task_id.as_deref(),
+                    &eff.actor,
+                );
+            }
+            Ok(json!(report))
+        }
+        "design_apply" => {
+            let task_id = opt_str(args, "task_id").map(str::to_string);
+            let report = state
+                .design
+                .apply(
+                    &eff,
+                    project_id,
+                    DesignApplyCmd {
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                        page_id: opt_str(args, "page_id").map(str::to_string),
+                        operations: opt_str(args, "operations").map(str::to_string),
+                        script: opt_str(args, "script").map(str::to_string),
+                        nodes_json: opt_str(args, "nodes_json").map(str::to_string),
+                        finalize: args
+                            .get("finalize")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        root_ids: opt_str_vec(args, "root_ids"),
+                        task_id: task_id.clone(),
+                        gate_id: opt_str(args, "gate_id").map(str::to_string),
+                        source: EvidenceSource::Mcp,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            state.emit_event(
+                project_id,
+                "design",
+                "design_applied",
+                task_id.as_deref(),
+                &eff.actor,
+            );
+            Ok(json!(report))
+        }
+        "design_lint" => {
+            let report = state
+                .design
+                .lint(
+                    project_id,
+                    DesignLintCmd {
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                        node_id: opt_str(args, "node_id").map(str::to_string),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "design_export_code" => {
+            let task_id = opt_str(args, "task_id").map(str::to_string);
+            let report = state
+                .design
+                .export_code(
+                    &eff,
+                    project_id,
+                    DesignExportCodeCmd {
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                        framework: opt_str(args, "framework")
+                            .unwrap_or("react-tailwind")
+                            .to_string(),
+                        node_ids: opt_str_vec(args, "node_ids"),
+                        page_id: opt_str(args, "page_id").map(str::to_string),
+                        output_dir: opt_str(args, "output_dir").map(str::to_string),
+                        task_id: task_id.clone(),
+                        gate_id: opt_str(args, "gate_id").map(str::to_string),
+                        source: EvidenceSource::Mcp,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if report.evidence.is_some() {
+                state.emit_event(
+                    project_id,
+                    "design",
+                    "design_code_exported",
+                    task_id.as_deref(),
+                    &eff.actor,
+                );
+            }
+            Ok(json!(report))
+        }
+        "design_import_figma" => {
+            let task_id = opt_str(args, "task_id").map(str::to_string);
+            let report = state
+                .design
+                .import_figma(
+                    &eff,
+                    project_id,
+                    DesignImportFigmaCmd {
+                        fig_path: req_str(args, "fig_path")?.to_string(),
+                        output_path: opt_str(args, "output_path").map(str::to_string),
+                        task_id: task_id.clone(),
+                        gate_id: opt_str(args, "gate_id").map(str::to_string),
+                        source: EvidenceSource::Mcp,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            state.emit_event(
+                project_id,
+                "design",
+                "design_figma_imported",
+                task_id.as_deref(),
+                &eff.actor,
+            );
+            Ok(json!(report))
+        }
+        "design_call_raw" => {
+            let tool = req_str(args, "tool")?.to_string();
+            let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let report = state
+                .design
+                .call_raw(
+                    project_id,
+                    DesignRawCallCmd {
+                        tool,
+                        arguments,
+                        file_path: opt_str(args, "file_path").map(str::to_string),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        other => Err(format!("outil design MCP inconnu : '{other}'")),
+    }
+}
+
 fn req_i64(args: &Value, key: &str) -> Result<i64, String> {
     args.get(key)
         .and_then(Value::as_i64)
@@ -856,7 +1087,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 }
 
 pub(crate) fn tools_catalog() -> Value {
-    json!([
+    let mut base = json!([
         {
             "name": "list_projects",
             "description": "Liste les projets configurés dans cette instance Trimtab.",
@@ -1257,6 +1488,159 @@ pub(crate) fn tools_catalog() -> Value {
                     "min_stars": { "type": "integer" },
                     "max_stars": { "type": "integer" },
                     "dry_run": { "type": "boolean" }
+                }
+            }
+        }
+    ]);
+    if let (Value::Array(base_arr), Value::Array(design_arr)) = (&mut base, design_tools_catalog())
+    {
+        base_arr.extend(design_arr);
+    }
+    base
+}
+
+fn design_tools_catalog() -> Value {
+    json!([
+        {
+            "name": "design_status",
+            "description": "État du studio de design local-first OpenPencil (disabled/unreachable/live/headless), version, endpoint/binaire et nombre de .op détectés.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_list_files",
+            "description": "Liste de façon bornée les fichiers .op (et optionnellement .fig) dans les workspace_roots confinées du projet.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "prefix": { "type": "string" },
+                    "include_fig": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "design_inspect",
+            "description": "Inspecte pages, arbre de nœuds et variables/tokens d'un fichier .op confiné ou du canvas OpenPencil live.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "file_path": { "type": "string" },
+                    "page_id": { "type": "string" },
+                    "node_ids": { "type": "array", "items": { "type": "string" } },
+                    "depth": { "type": "integer" },
+                    "include_variables": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "design_screenshot",
+            "description": "Génère un rendu visuel OpenPencil (PNG/JPEG/WebP/PDF) d'une page ou d'un nœud, avec enregistrement automatique optionnel via record_evidence si task_id est fourni.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "file_path": { "type": "string" },
+                    "node_id": { "type": "string", "description": "Identifiant de nœud ou 'root' (défaut)." },
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp", "pdf"] },
+                    "scale": { "type": "number" },
+                    "output_path": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "gate_id": { "type": "string" },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_apply",
+            "description": "Applique un lot transactionnel batch_design (operations DSL, script JS ou nodes_json) sur un .op ou le canvas live (bloqué si read_only=true).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "file_path": { "type": "string" },
+                    "page_id": { "type": "string" },
+                    "operations": { "type": "string" },
+                    "script": { "type": "string" },
+                    "nodes_json": { "type": "string" },
+                    "finalize": { "type": "boolean" },
+                    "root_ids": { "type": "array", "items": { "type": "string" } },
+                    "task_id": { "type": "string" },
+                    "gate_id": { "type": "string" },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_lint",
+            "description": "Exécute le linter design OpenPencil (lint_document) sur le document ou un nœud ciblé.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "file_path": { "type": "string" },
+                    "node_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_export_code",
+            "description": "Exporte un écran/composant vers la stack cible via codegen_export (react-tailwind, react, vue, svelte, html, flutter, swiftui, compose, react-native, css-variables).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "file_path": { "type": "string" },
+                    "framework": { "type": "string", "enum": ["react-tailwind", "react", "vue", "svelte", "html", "flutter", "swiftui", "compose", "react-native", "css-variables"] },
+                    "node_ids": { "type": "array", "items": { "type": "string" } },
+                    "page_id": { "type": "string" },
+                    "output_dir": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "gate_id": { "type": "string" },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_import_figma",
+            "description": "Convertit un fichier .fig local confiné vers un .op Git-friendly via `op import:figma` (bloqué si read_only=true).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "fig_path"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "fig_path": { "type": "string" },
+                    "output_path": { "type": "string" },
+                    "task_id": { "type": "string" },
+                    "gate_id": { "type": "string" },
+                    "session_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "design_call_raw",
+            "description": "Échappatoire contrôlée vers un outil op-mcp spécifique (gardée par allowlist/denylist et mode read_only).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id", "tool"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "tool": { "type": "string" },
+                    "arguments": { "type": "object" },
+                    "file_path": { "type": "string" }
                 }
             }
         }

@@ -1,3 +1,4 @@
+pub mod design;
 pub mod inference;
 pub mod protocol;
 pub mod repos;
@@ -13,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub use design::{
+    resolve_safe_design_root, DesignProviderKind, DesignSpec, RawDesignConfig,
+    DEFAULT_DESIGN_TIMEOUT_MS,
+};
 pub use inference::{InferenceSpec, ResolvedModelProfile};
 pub use protocol::{GateDef, GateKind, ProtocolSpec};
 pub use repos::{
@@ -55,6 +60,8 @@ pub enum PackError {
     InvalidRepos(String),
     #[error("catalogue resources.yaml invalide : {0}")]
     InvalidResources(String),
+    #[error("configuration design.yaml invalide : {0}")]
+    InvalidDesign(String),
 }
 
 /// Déclaration d'un vault Obsidian dans `pack.yaml` (`vaults:`).
@@ -99,6 +106,9 @@ pub struct PackManifest {
     pub vaults: Vec<VaultDef>,
     #[serde(default)]
     pub files: PackFiles,
+    /// Configuration inline optionnelle du studio de design (alternative à `files.design`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<RawDesignConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +123,8 @@ pub struct PackFiles {
     pub repos: Option<String>,
     #[serde(default)]
     pub resources: Option<String>,
+    #[serde(default)]
+    pub design: Option<String>,
 }
 
 /// Origine d'un pack déclaratif chargé (D011 : séparation `/config/packs:ro` vs `/data/packs`).
@@ -158,6 +170,8 @@ pub struct LoadedPack {
     pub repos: ReposSpec,
     #[serde(default)]
     pub resources: ResourcesSpec,
+    #[serde(default)]
+    pub design: DesignSpec,
 }
 
 /// Registre multi-projets de packs déclaratifs chargés au démarrage (D011).
@@ -457,6 +471,14 @@ impl LoadedPack {
             Some(rel) => ResourcesSpec::load_from_file(&resolve_safe_pack_file(dir, rel)?)?,
             None => ResourcesSpec::default(),
         };
+        let design = match (&manifest.files.design, manifest.design.clone()) {
+            (Some(rel), _) => {
+                let path = resolve_safe_pack_file(dir, rel)?;
+                DesignSpec::load_from_file(dir, &path)?
+            }
+            (None, Some(inline)) => DesignSpec::from_raw(dir, inline, false)?,
+            (None, None) => DesignSpec::default(),
+        };
 
         let mut yaml_entries: Vec<(String, Vec<u8>)> = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -503,6 +525,7 @@ impl LoadedPack {
             inference,
             repos,
             resources,
+            design,
         })
     }
 

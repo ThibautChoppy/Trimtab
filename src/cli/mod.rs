@@ -1,6 +1,7 @@
 pub mod advisor;
 pub mod backup;
 pub mod bootstrap;
+pub mod design;
 pub mod doctor;
 pub mod forge;
 pub mod graph;
@@ -22,6 +23,7 @@ use crate::advisor::AdvisorEngine;
 use crate::api::{router, AppState};
 use crate::cli::advisor::{handle_advisor_cmd, AdvisorSubcommand};
 use crate::cli::backup::{handle_backup_cmd, handle_restore_cmd, BackupArgs, RestoreArgs};
+use crate::cli::design::{handle_design_cmd, DesignSubcommand};
 use crate::cli::doctor::{handle_doctor_cmd, DoctorArgs};
 use crate::cli::forge::{handle_repo_cmd, RepoSubcommand};
 use crate::cli::graph::{handle_graph_cmd, GraphSubcommand};
@@ -36,6 +38,7 @@ use crate::cli::radar::{
 };
 use crate::codegraph::{CodeGraphEngine, MemoryEngine};
 use crate::config::AppConfig;
+use crate::design::DesignEngine;
 use crate::domain::{ActorContext, ProtocolEngine};
 use crate::forge::{spawn_replication_worker, ForgeEngine};
 use crate::pack::{PackRegistry, PackStore};
@@ -168,6 +171,11 @@ pub enum Command {
     Radar {
         #[command(subcommand)]
         sub: RadarSubcommand,
+    },
+    /// Pilote le studio de design vectoriel local-first OpenPencil (D016).
+    Design {
+        #[command(subcommand)]
+        sub: DesignSubcommand,
     },
     /// Génère les fichiers bootstrap minimalistes (`AGENTS.md`, `CLAUDE.md`).
     Bootstrap {
@@ -306,6 +314,10 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let e = init_engines(&config)?;
             handle_radar_cmd(&e.radar, &cli_actor, sub).await
         }
+        Command::Design { sub } => {
+            let e = init_engines(&config)?;
+            handle_design_cmd(&e.design, &cli_actor, sub).await
+        }
         Command::Serve => run_serve(config, cli.replication_poll_secs).await,
     }
 }
@@ -318,6 +330,7 @@ struct CliEngines {
     forge: ForgeEngine,
     advisor: AdvisorEngine,
     radar: RadarEngine,
+    design: DesignEngine,
 }
 
 fn init_engines(config: &AppConfig) -> Result<CliEngines, Box<dyn std::error::Error>> {
@@ -346,6 +359,7 @@ fn init_engines(config: &AppConfig) -> Result<CliEngines, Box<dyn std::error::Er
     )?;
     let advisor = AdvisorEngine::new(pack_store.clone(), protocol.clone(), memory.clone());
     let radar = RadarEngine::new(db, pack_store.clone(), protocol.clone())?;
+    let design = DesignEngine::new(pack_store.clone(), protocol.clone())?;
     Ok(CliEngines {
         packs: pack_store,
         protocol,
@@ -354,6 +368,7 @@ fn init_engines(config: &AppConfig) -> Result<CliEngines, Box<dyn std::error::Er
         forge,
         advisor,
         radar,
+        design,
     })
 }
 

@@ -9,6 +9,8 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::config::AppConfig;
+use crate::design::adapter::{DesignAdapter, DesignBackendState};
+use crate::design::openpencil::OpenPencilAdapter;
 use crate::forge::{apply_git_http_auth, sanitize_git_stderr, GitProviderKind};
 use crate::inference::lifecycle::model_matches;
 use crate::inference::{
@@ -175,6 +177,9 @@ pub async fn run_doctor(config: &AppConfig, args: &DoctorArgs) -> DoctorReport {
 
     // 7. Git & SSH (+ test distant optionnel)
     checks.push(check_git_tooling(loaded_packs.as_ref(), args));
+
+    // 8. Studio Design (OpenPencil — non bloquant si désactivé ou en repli headless)
+    checks.push(check_design(loaded_packs.as_ref()).await);
 
     let healthy = checks.iter().all(|c| c.status != CheckStatus::Fail);
     DoctorReport { healthy, checks }
@@ -570,6 +575,17 @@ fn check_secrets(packs: Option<&PackRegistry>) -> DoctorCheck {
                 vars.insert(v.to_string());
             }
         }
+        if let Some(v) = pack
+            .design
+            .token_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if pack.design.enabled {
+                vars.insert(v.to_string());
+            }
+        }
         for repo in &pack.repos.repositories {
             if let Some(v) = repo
                 .source
@@ -777,4 +793,56 @@ fn resolve_git_probe_target(
         }
     }
     None
+}
+
+async fn check_design(packs: Option<&PackRegistry>) -> DoctorCheck {
+    let Some(reg) = packs else {
+        return DoctorCheck {
+            name: "design".to_string(),
+            status: CheckStatus::Warn,
+            details: "packs non chargés".to_string(),
+        };
+    };
+
+    let enabled: Vec<_> = reg.projects.values().filter(|p| p.design.enabled).collect();
+    if enabled.is_empty() {
+        return DoctorCheck {
+            name: "design".to_string(),
+            status: CheckStatus::Ok,
+            details: "désactivé sur les packs actifs (mode off)".to_string(),
+        };
+    }
+
+    let Ok(adapter) = OpenPencilAdapter::new() else {
+        return DoctorCheck {
+            name: "design".to_string(),
+            status: CheckStatus::Warn,
+            details: "client HTTP OpenPencil indisponible".to_string(),
+        };
+    };
+
+    let mut summary = Vec::with_capacity(enabled.len());
+    let mut any_unreachable = false;
+    for pack in enabled {
+        let probe = adapter.probe(&pack.design).await;
+        if probe.state == DesignBackendState::Unreachable {
+            any_unreachable = true;
+        }
+        summary.push(format!(
+            "{}:{}({})",
+            pack.project_id,
+            probe.state.as_str(),
+            if pack.design.read_only { "ro" } else { "rw" }
+        ));
+    }
+
+    DoctorCheck {
+        name: "design".to_string(),
+        status: if any_unreachable {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Ok
+        },
+        details: summary.join(", "),
+    }
 }

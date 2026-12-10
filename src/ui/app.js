@@ -1025,6 +1025,7 @@ async function refreshAll(opts = {}) {
 
     updateOidcUiState();
     renderAll();
+    loadDesignSummary().catch(() => {});
     if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
       const sheetOpen = Boolean($("taskInspectorPanel")?.open);
       await inspectTask(state.selectedTaskId, false, sheetOpen);
@@ -1167,6 +1168,34 @@ function renderDashboard(m, activeTasks, openInbox) {
         </div>
       </div>`).join("")
     : '<div class="empty">Aucune activité récente.</div>';
+}
+
+async function loadDesignSummary() {
+  const badge = $("dashDesignBadge");
+  const body = $("dashDesignBody");
+  if (!badge || !body || !state.project) return;
+  const p = encodeURIComponent(state.project);
+  try {
+    const status = await api(`/v1/projects/${p}/design/status`);
+    const st = status.state || "disabled";
+    badge.textContent = st;
+    badge.className = st === "live" ? "badge ok" : st === "headless" ? "badge accent" : st === "unreachable" ? "badge warn" : "badge";
+    if (!status.enabled) {
+      body.innerHTML = '<div class="empty">OpenPencil désactivé (ajoutez <code>design.yaml</code> au pack pour l’activer).</div>';
+      return;
+    }
+    const filesRes = await api(`/v1/projects/${p}/design/files?limit=6`);
+    const files = filesRes.files || [];
+    const modeTag = status.read_only ? "lecture seule" : "écriture active";
+    const meta = `<div class="meta" style="margin-bottom:8px"><span class="badge">${esc(status.provider || "openpencil")}</span><span class="badge ${status.read_only ? "" : "accent"}">${esc(modeTag)}</span>${status.version ? `<span class="mono">v${esc(status.version)}</span>` : ""}<span>${esc(status.detail || "")}</span></div>`;
+    const list = files.length
+      ? files.map(f => `<div class="item-card"><div class="between"><span class="mono" style="font-size:12px">${esc(f.relative_path)}</span><span class="badge">${fmtBytes(f.size_bytes)}</span></div></div>`).join("")
+      : '<div class="empty">Aucun fichier <code>.op</code> détecté dans les racines autorisées.</div>';
+    body.innerHTML = meta + list;
+  } catch {
+    badge.textContent = "off";
+    badge.className = "badge";
+  }
 }
 
 /* ---------------- Kanban + Vue Liste triable (aria-sort) ---------------- */
@@ -2581,6 +2610,7 @@ $("taskProfileFilter").addEventListener("change", renderKanban);
 $("taskSearchInput").addEventListener("input", renderKanban);
 $("auditFilterInput").addEventListener("input", renderAudit);
 $("btnAuditRefresh").addEventListener("click", refreshAll);
+$("btnDashDesignRefresh")?.addEventListener("click", () => loadDesignSummary());
 
 async function submitQuickInbox(inputId, bodyId = null) {
   const title = $(inputId).value.trim();

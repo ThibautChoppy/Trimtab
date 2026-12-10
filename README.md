@@ -5,7 +5,8 @@
 2. **Maintient votre graphe de code AST (9 langages)** et la **mémoire vectorielle Qdrant** sans bind-mount de dépôts ;
 3. **Réplique vos dépôts multi-forges** (9 providers Git : Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git) avec garde-fou anti-force-push ;
 4. **Fournit un Conseiller Cognitif & un Agent de Veille Technologique (« Tech Radar »)** strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées et veille releases/dépôts émergents ;
-5. **Offre un vrai Step 0 Néophyte clé en main** : création/édition guidée de projets depuis l'UI Web (`/data/packs`), template open-source de Vault Projet Obsidian (`templates/project-vault/`), et copie 1 clic `AGENTS.md` / `CLAUDE.md` & snippet MCP.
+5. **Offre un vrai Step 0 Néophyte clé en main** : création/édition guidée de projets depuis l'UI Web (`/data/packs`), template open-source de Vault Projet Obsidian (`templates/project-vault/`), et copie 1 clic `AGENTS.md` / `CLAUDE.md` & snippet MCP ;
+6. **Connecte un Studio de Design vectoriel local-first 100 % Rust** (`ZSeven-W/openpencil` v0.9.x, MIT, `wgpu`, fichiers JSON `.op` Git-first) via une **façade MCP curatée de 9 outils `design_*`** (Live HTTP + fallback Headless 0 Mo RAM au repos + `record_evidence` auto, `read_only` par défaut).
 
 > Licence privée — Tous droits réservés (Thibaut CHOPPY). Voir [LICENSE](LICENSE).
 
@@ -139,6 +140,30 @@ Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur ins
 - **Temps réel sans F5 ni polling** : `GET /v1/projects/{project_id}/events` (SSE natif Axum, heartbeat 25 s, `X-Accel-Buffering: no`, compatible mode local et OIDC `?access_token=`). L'UI Web ouvre un unique `EventSource` avec debounce 250 ms, reconnexion automatique, gestion `visibilitychange` et pastille **« En direct »**.
 - **Sauvegarde à chaud & restauration 100 % sans perte** : sauvegarde atomique SQLite WAL via `VACUUM INTO` vérifiée par `PRAGMA integrity_check` + SHA-256, sauvegarde des packs `/data/packs` et instantané JSON portable (`projects`, `tasks`, `task_evidences`, `user_waits`, `inbox_items`, `audit_events`, `radar_findings`, `data_packs`), via CLI (`trimtab backup` / `trimtab restore`) ou API Admin protégée `human` (`/v1/admin/backup/export`, `/v1/admin/backup/snapshot`, `/v1/admin/backup/restore`).
 
+### H. Studio Design local-first OpenPencil (`ZSeven-W/openpencil` v0.9.x, MIT — V1.6.0)
+Trimtab pilote un « Figma local » 100 % Rust pur ([`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil), moteur `wgpu`/`jian-render`, zéro Electron/Node.js, fichiers JSON `.op` versionnables dans Git) derrière une **façade MCP compacte de 9 outils `design_*`** (sans exposer les 170+ outils bruts au contexte LLM) et **sans jamais contourner les portes du protocole**.
+
+#### 1. Installer OpenPencil (optionnel — Trimtab démarre normalement en mode `disabled`)
+- **Windows (Scoop ou installeur release GitHub)** :
+  ```powershell
+  # Via Scoop (binaire desktop + CLI `op`)
+  scoop bucket add openpencil https://github.com/ZSeven-W/scoop-bucket
+  scoop install openpencil
+  # Ou téléchargez l'exécutable Windows signé depuis :
+  # https://github.com/ZSeven-W/openpencil/releases/latest
+  ```
+- **Linux (archive release `.tar.gz` / `.deb` ou AppImage)** :
+  Téléchargez les binaires `openpencil-desktop` et `op` depuis [`ZSeven-W/openpencil/releases/latest`](https://github.com/ZSeven-W/openpencil/releases/latest) et placez-les dans votre `PATH` (ex. `~/.local/bin/`).
+
+#### 2. Activer dans un pack projet (`packs/<projet>/design.yaml`)
+Copiez `packs/default/design.example.yaml` vers `packs/<projet>/design.yaml` et déclarez `files.design: design.yaml` dans `pack.yaml` :
+- **Confinement disque anti-traversal** : chaque fichier `.op`, `.fig`, capture PNG ou export code est strictement confiné dans `workspace_roots` (relatif au pack ou sous `TRIMTAB_DESIGN_ROOT`, défaut `/design` via `TRIMTAB_DESIGN_DIR`).
+- **Sécurité par défaut** : `read_only: true` bloque `design_apply`, `design_import_figma`, les écritures disque et les outils `design_call_raw` mutatifs jusqu'à activation explicite (`read_only: false`).
+- **Double transport automatique** :
+  1. **Live HTTP** (`mcp_url: "auto"` lit `~/.openpencil/.op-mcp-port` et envoie `X-OpenPencil-Token` ; depuis Docker vers l'hôte, utilisez `mcp_url: "http://host.docker.internal:3100/mcp"` + `token_env: "OPENPENCIL_MCP_TOKEN"` avec support `*_FILE`).
+  2. **Repli Headless (0 Mo RAM au repos)** : si la GUI est fermée et qu'un `file_path` `.op` est fourni, Trimtab invoque ponctuellement `openpencil-desktop --mcp <path.op>` (stdio JSON-RPC) ou `op import:figma <file.fig> --out <output.op>`.
+- **Traçabilité** : passer `task_id` à `design_screenshot` / `design_apply` / `design_export_code` / `design_import_figma` enregistre automatiquement une preuve vérifiée (`record_evidence` avec SHA-256).
+
 ---
 
 ## Commandes CLI utiles (`trimtab.cmd` sous Windows / `docker compose exec -T trimtab trimtab` sous Linux)
@@ -176,6 +201,15 @@ Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur ins
 # Pilier 4 : Dépôts & Réplication événementielle (worker Tokio auto toutes les 30s)
 .\trimtab.cmd repo status --project default --json
 .\trimtab.cmd repo sync --project default --repo core --ref-name refs/heads/main --json
+
+# Studio Design local-first OpenPencil (V1.6.0, mode off par défaut)
+.\trimtab.cmd design status --project default --json
+.\trimtab.cmd design files --project default --json
+.\trimtab.cmd design inspect --project default --file ui/home.op --vars --json
+.\trimtab.cmd design screenshot --project default --file ui/home.op --node-id root --task-id default-T-0001 --json
+.\trimtab.cmd design lint --project default --file ui/home.op --json
+.\trimtab.cmd design export-code --project default --file ui/home.op --framework react-tailwind --json
+.\trimtab.cmd design import-figma --project default mockup.fig --out imported/mockup.op --json
 
 # Bootstrap agents (AGENTS.md / CLAUDE.md)
 .\trimtab.cmd bootstrap --project default --target agents
