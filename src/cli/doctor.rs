@@ -186,6 +186,19 @@ pub async fn run_doctor(config: &AppConfig, args: &DoctorArgs) -> DoctorReport {
 }
 
 fn check_sqlite(config: &AppConfig) -> DoctorCheck {
+    // Un diagnostic ne crée rien : base absente (ex. lancé hors du dossier de travail avec le
+    // défaut relatif `./data/trimtab.db`) => avertissement explicite, aucun fichier créé.
+    if !config.db_path.is_file() {
+        let shown = std::path::absolute(&config.db_path).unwrap_or_else(|_| config.db_path.clone());
+        return DoctorCheck {
+            name: "sqlite_wal".to_string(),
+            status: CheckStatus::Warn,
+            details: format!(
+                "base absente : {} (non créée par doctor) — lancez depuis le dossier de travail ou définissez TRIMTAB_DB_PATH / --db-path",
+                shown.display()
+            ),
+        };
+    }
     match Database::open(&config.db_path) {
         Ok(db) => {
             let mode = db.journal_mode().unwrap_or_else(|_| "unknown".to_string());
@@ -828,8 +841,13 @@ async fn check_design(packs: Option<&PackRegistry>) -> DoctorCheck {
         if probe.state == DesignBackendState::Unreachable {
             any_unreachable = true;
         }
+        let version = probe
+            .version
+            .as_deref()
+            .map(|v| format!(", openpencil {v}"))
+            .unwrap_or_default();
         summary.push(format!(
-            "{}:{}({})",
+            "{}:{}({}{version})",
             pack.project_id,
             probe.state.as_str(),
             if pack.design.read_only { "ro" } else { "rw" }

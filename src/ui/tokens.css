@@ -1,5 +1,5 @@
 /* ============================================================================
-   Trimtab V1.5.2 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
+   Trimtab V1.8.0 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
    Zéro CDN • @layer canonique • @supports oklch • Échelle --z-* unique
    ============================================================================ */
 @layer reset, tokens, base, components, views, utilities;
@@ -39,7 +39,7 @@
     /* Texte */
     --text: #f5f5f7;
     --muted: #9898a0;
-    --soft: #66666e;
+    --soft: #8a8a92;        /* WCAG AA : ≥ 4,5:1 sur --panel-solid (v1.8.0) */
 
     /* Couleurs sémantiques système (repli sRGB) */
     --accent: #0a84ff;
@@ -47,6 +47,10 @@
     --accent2: #5e5ce6;
     --accent-bg: rgba(10, 132, 255, .14);
     --focus-ring: rgba(10, 132, 255, .36);
+
+    /* Accent signature « or » (clin d’œil CloudToDoor) : sélection et marque discrète */
+    --gold: #e5c382;
+    --selection: rgba(229, 195, 130, .30);
 
     --ok: #30d158;
     --ok-bg: rgba(48, 209, 88, .13);
@@ -92,14 +96,17 @@
     --specular: inset 0 1px 0 rgba(255, 255, 255, .9);
 
     --text: #1d1d1f;
-    --muted: #6e6e73;
-    --soft: #8e8e93;
+    --muted: #5f5f64;
+    --soft: #6e6e73;        /* WCAG AA : ≥ 4,5:1 sur --panel2 (v1.8.0) */
 
     --accent: #0071e3;
     --accent-hover: #0077ed;
     --accent2: #5856d6;
     --accent-bg: rgba(0, 113, 227, .10);
     --focus-ring: rgba(0, 113, 227, .28);
+
+    --gold: #8a6a1f;
+    --selection: rgba(184, 140, 50, .24);
 
     --ok: #248a3d;
     --ok-bg: rgba(52, 199, 89, .13);

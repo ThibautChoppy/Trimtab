@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "children": [
+    {
+      "type": "frame",
+      "id": "card",
+      "name": "Carte d'essai",
+      "width": 320,
+      "height": 120,
+      "layout": "vertical",
+      "gap": 8,
+      "padding": [16, 16, 16, 16],
+      "fill": [{ "type": "solid", "color": "#FFFFFF" }],
+      "children": [
+        { "type": "text", "id": "title", "content": "Trimtab", "fontSize": 20, "fill": [{ "type": "solid", "color": "#111827" }] },
+        { "type": "rectangle", "id": "bar", "width": 288, "height": 8, "cornerRadius": 4, "fill": [{ "type": "solid", "color": "#2563EB" }] }
+      ]
+    }
+  ]
+}

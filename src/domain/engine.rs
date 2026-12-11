@@ -295,6 +295,7 @@ impl ProtocolEngine {
             .gate(&cmd.gate_id)
             .ok_or_else(|| DomainError::GateNotDefined {
                 gate_id: cmd.gate_id.clone(),
+                valid_gates: protocol.gate_ids_joined(),
             })?;
 
         if gate.kind == GateKind::UserWait && actor.role != ActorRole::Human {
@@ -582,6 +583,7 @@ impl ProtocolEngine {
             if protocol.gate(gate_id).is_none() {
                 return Err(DomainError::GateNotDefined {
                     gate_id: gate_id.clone(),
+                    valid_gates: protocol.gate_ids_joined(),
                 });
             }
             let ev_cmd = RecordEvidenceCmd {

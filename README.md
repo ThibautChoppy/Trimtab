@@ -164,6 +164,26 @@ Copiez `packs/default/design.example.yaml` vers `packs/<projet>/design.yaml` et 
   2. **Repli Headless (0 Mo RAM au repos)** : si la GUI est fermée et qu'un `file_path` `.op` est fourni, Trimtab invoque ponctuellement `openpencil-desktop --mcp <path.op>` (stdio JSON-RPC) ou `op import:figma <file.fig> --out <output.op>`.
 - **Traçabilité** : passer `task_id` à `design_screenshot` / `design_apply` / `design_export_code` / `design_import_figma` enregistre automatiquement une preuve vérifiée (`record_evidence` avec SHA-256).
 
+#### 3. Mode headless dans l'image Docker (V1.8.0)
+L'image embarque **OpenPencil v0.9.1** (`/usr/local/bin/openpencil-desktop` et `/usr/local/bin/op`) : aucun port ouvert, aucun jeton, aucun processus au repos. Chaque appel lance `openpencil-desktop --mcp <fichier.op>` (stdio) sous l'utilisateur `trimtab` (uid 10001).
+- **Activation** : bloc « headless en conteneur » de `packs/default/design.example.yaml` (`enabled: true`, `workspace_roots: ["/design/<projet>"]`, `mcp_url: "auto"`, `read_only: true`) et volume monté sur `/design`. En `auto`, l'absence de `~/.openpencil/.op-mcp-port` fait basculer directement en headless, sans essai réseau.
+- **Contrôle** : `design_status` renvoie `state: "headless"`, la version détectée et la raison ; `/healthz` (`design.projects[].state`, `version`) et `trimtab doctor` (`projet:headless(ro, openpencil 0.9.1)`) affichent le même mode.
+- **Rendu sans GPU ni écran** : `design_screenshot` passe par Mesa llvmpipe (EGL *surfaceless*). Paquets ajoutés au runtime : `libfontconfig1`, `fonts-dejavu-core`, `libegl1`, `libgl1-mesa-dri`.
+- **Runtime Debian 13 (trixie)** : les binaires OpenPencil exigent glibc ≥ 2.39.
+- **Image sans studio** : `docker build --build-arg WITH_OPENPENCIL=false .` (ni OpenPencil, ni bibliothèques GL).
+- **Empreintes vérifiées au build** (`sha256sum -c`, le build échoue en cas d'écart) :
+
+  | Archive (release `v0.9.1`) | SHA-256 |
+  |---|---|
+  | `openpencil-desktop-linux-x86_64.tar.gz` | `e5d04445a9fc3094083978fb8b5ce8c0f80a127b4ed32af590ca394af5d312a1` |
+  | `op-cli-linux-x86_64.tar.gz` | `a7a7b5f8b0a12a1e2a2112fb63b797dc54b0618a0cced88e3fbcff3f60519dff` |
+
+- **Monter de version OpenPencil** :
+  1. Télécharger les deux archives de la nouvelle release et calculer leurs empreintes (`sha256sum *.tar.gz`), en les comparant aux sommes publiées par le projet si disponibles.
+  2. Mettre à jour `OPENPENCIL_VERSION`, `OPENPENCIL_DESKTOP_SHA256` et `OPENPENCIL_CLI_SHA256` en tête du `Dockerfile` (et ce tableau).
+  3. Reconstruire puis vérifier : `docker build --target openpencil-check .` (essai réel `design_list_files`, `design_inspect`, `design_lint`, `design_screenshot` sous l'uid 10001), puis `docker run --rm --entrypoint op <image> --version`.
+- **Licence** : MIT, texte copié dans l'image sous `/usr/share/doc/openpencil/` (voir aussi `NOTICE`).
+
 ### I. Exécution de commandes distantes Zero Trust (`exec.yaml`, V1.7.0)
 L'exécution distante est **désactivée par défaut (`enabled: false`)** tant qu'un fichier `exec.yaml` valide n'est pas présent dans le pack du projet (`packs/<projet>/exec.yaml` ou `/data/packs/<projet>/exec.yaml`, voir le modèle générique `packs/default/exec.example.yaml`) :
 - **Transport SSH durci** (`trait ExecTransport`) : clé privée Ed25519 / certificat chargé **exclusivement via `<VAR>_FILE`** en fichier éphémère `0600` sous `/tmp/trimtab-work` (tmpfs), `StrictHostKeyChecking=yes` avec empreinte `known_host_fingerprint` épinglée (`SHA256:...` ou clé publique OpenSSH).

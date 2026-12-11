@@ -33,3 +33,17 @@ read_only: true
 raw_denylist:
   - "openpencil/shutdown"
   - "spawn_agents"
+
+# --- Variante « headless en conteneur » (image Docker Trimtab ≥ 1.8.0, OpenPencil embarqué) ---
+# Aucun port ouvert ni jeton : chaque appel lance `openpencil-desktop --mcp <fichier.op>` (stdio)
+# sous l'utilisateur trimtab. Sans ~/.openpencil/.op-mcp-port, `auto` bascule directement en headless.
+# Montez un volume sur /design (TRIMTAB_DESIGN_DIR) contenant vos fichiers .op.
+#
+# version: 1
+# enabled: true
+# provider: openpencil
+# workspace_roots:
+#   - "/design/<projet>"
+# mcp_url: "auto"
+# read_only: true
+# timeout_ms: 30000

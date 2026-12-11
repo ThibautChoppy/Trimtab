@@ -120,9 +120,10 @@ pub async fn handle_design_cmd(
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Design [{}] provider={} | state={} | transport={} | read_only={} | fichiers .op={} — {}",
+                    "Design [{}] provider={} {} | state={} | transport={} | read_only={} | fichiers .op={} — {}",
                     report.project_id,
                     report.provider.as_str(),
+                    report.version.as_deref().unwrap_or("(version inconnue)"),
                     report.state.as_str(),
                     report.transport.as_str(),
                     report.read_only,
