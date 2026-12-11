@@ -946,16 +946,27 @@ async fn cli_init_and_doctor_work_end_to_end() {
         llm_mode: "off".to_string(),
         oidc: OidcConfig::default(),
     };
-    let doc = run_doctor(
-        &cfg,
-        &DoctorArgs {
-            json: false,
-            check_git: None,
-            git_url: None,
-            git_token_env: None,
-        },
-    )
-    .await;
+    let doctor_args = DoctorArgs {
+        json: false,
+        check_git: None,
+        git_url: None,
+        git_token_env: None,
+    };
+
+    // v1.8.0 : base encore absente => avertissement explicite, et doctor ne crée aucun fichier.
+    let before = run_doctor(&cfg, &doctor_args).await;
+    assert!(
+        before.healthy,
+        "base absente = avertissement seulement : {before:?}"
+    );
+    assert!(before.checks.iter().any(|c| c.name == "sqlite_wal"
+        && c.status == CheckStatus::Warn
+        && c.details.contains("non créée par doctor")));
+    assert!(!cfg.db_path.exists(), "doctor ne doit pas créer la base");
+
+    // Base créée (comme par `trimtab serve`) => contrôle WAL complet.
+    drop(Database::open(&cfg.db_path).expect("création base"));
+    let doc = run_doctor(&cfg, &doctor_args).await;
     assert!(doc.healthy, "doctor doit être sain en mode local : {doc:?}");
     assert!(doc
         .checks
