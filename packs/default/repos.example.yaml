@@ -1,7 +1,7 @@
 version: 1
-# Catalogue déclaratif multi-providers Git (D005, D008, D012, D013, D014).
-# Accès 100 % éphémère : aucun bind-mount local (fetch -> travail -> clean, D012).
-# Secrets : chaque *_env accepte aussi <VAR>_FILE (Docker secrets / OpenBao, D010).
+# Catalogue déclaratif multi-providers Git (9 providers supportés).
+# Accès 100 % éphémère : aucun bind-mount local (fetch -> travail -> clean).
+# Secrets : chaque *_env accepte aussi <VAR>_FILE (Docker secrets / OpenBao).
 # Providers prioritaires V1 : forgejo, github, generic_git ;
 # extensions prévues : gitea, codeberg, gitlab, bitbucket, azure_devops, gogs.
 repositories: []
@@ -25,9 +25,9 @@ repositories: []
 #         branches: ["main"]
 #         tags: ["v*"]
 #         sync_releases: true
-#         on_diverged: block_with_user_wait   # D013 : aucun force-push automatique
+#         on_diverged: block_with_user_wait   # aucun force-push automatique
 #         retry_max_attempts: 5
 #     codegraph:
 #       enabled: true
-#       # Préfixé automatiquement par project_id dans Qdrant (ex. trimtab_default_code, D011)
+#       # Préfixé automatiquement par project_id dans Qdrant (ex. trimtab_default_code)
 #       exclude_globs: ["target/**", "node_modules/**", "dist/**"]

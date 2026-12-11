@@ -1,4 +1,6 @@
 .git
+.github
+docs
 target
 .env
 *.db

@@ -1,5 +1,5 @@
 version: 1
-# Catalogue déclaratif des dépôts Git du projet (accès 100 % éphémère, D012).
+# Catalogue déclaratif des dépôts Git du projet (accès 100 % éphémère).
 # Modifiable aussi depuis l'UI Web Trimtab (Administration -> Projets & Step 0).
 repositories: []
 # Exemple :

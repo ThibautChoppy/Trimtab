@@ -24,7 +24,7 @@
   <div class="project-switcher">
     <div class="project-switcher-label">Projet actif</div>
     <div class="project-switcher-row">
-      <select id="projectSelect" class="sr-only-select" data-combobox="Rechercher un projet…" title="Projet actif (multi-projets D011)" aria-label="Projet actif"></select>
+      <select id="projectSelect" class="sr-only-select" data-combobox="Rechercher un projet…" title="Projet actif (multi-projets)" aria-label="Projet actif"></select>
       <button class="icon-btn" id="btnTopNewProject" title="Nouveau projet (Step 0)" aria-label="Nouveau projet">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
       </button>
@@ -684,7 +684,7 @@
             </div>
             <div id="graphResultsList" style="max-height:200px;overflow-y:auto" class="empty">Cliquez sur un résultat pour le focaliser dans le graphe.</div>
             <div style="border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:8px">
-              <strong style="font-size:13px">Indexation Git éphémère (D012)</strong>
+              <strong style="font-size:13px">Indexation Git éphémère</strong>
               <div class="grid-2" style="gap:8px">
                 <input id="reindexRepoId" placeholder="Identifiant dépôt">
                 <input id="reindexBranch" placeholder="Branche (optionnel)">
@@ -926,7 +926,7 @@
           </div>
 
           <div id="wizStep-3" class="wiz-pane" style="display:none;flex-direction:column;gap:10px">
-            <div class="meta">Dépôts Git du projet (accès éphémère D012, aucun secret en dur) :</div>
+            <div class="meta">Dépôts Git du projet (accès éphémère, aucun secret en dur) :</div>
             <div id="wizReposList" style="display:flex;flex-direction:column;gap:8px"></div>
             <div class="grid-2" style="gap:8px">
               <input id="wizRepoId" placeholder="repo_id (ex. backend)">

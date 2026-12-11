@@ -1,5 +1,5 @@
 version: 1
-# Profils d'inférence découplés (D006). Laisser `off` pour 100 % déterministe sans LLM.
+# Profils d'inférence découplés. Laisser `off` pour 100 % déterministe sans LLM.
 # Modifiable en 1 clic dans l'UI Web Trimtab (presets LM Studio, Ollama, OpenAI, etc.).
 inference:
   code_embeddings:
