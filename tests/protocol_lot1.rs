@@ -508,3 +508,57 @@ fn isolates_tasks_waits_and_audit_strictly_by_project_id() {
         .expect("beta audit")
         .is_empty());
 }
+
+#[test]
+fn project_audit_journal_returns_the_most_recent_events_first() {
+    let (_dir, engine) = setup_default_engine().expect("setup");
+    let agent = ActorContext::agent("coder-1", "sess-a");
+
+    let mut ids = Vec::new();
+    for n in 1..=7 {
+        let task = engine
+            .create_task(
+                &agent,
+                CreateTaskCmd {
+                    project_id: "default".to_string(),
+                    title: format!("Tâche {n}"),
+                    description: String::new(),
+                    profile: RigourProfile::Leger,
+                    domains: Vec::new(),
+                    parent_task_id: None,
+                    git_branch: None,
+                    base_commit: None,
+                    next_action: None,
+                },
+            )
+            .expect("create task");
+        ids.push(task.id);
+    }
+
+    // Journal du projet borné à 3 : les trois dernières créations, la plus récente en tête.
+    let recent = engine
+        .list_audit_events("default", None, 3)
+        .expect("journal du projet");
+    let entities: Vec<&str> = recent.iter().map(|e| e.entity_id.as_str()).collect();
+    assert_eq!(entities, [&ids[6], &ids[5], &ids[4]]);
+    assert!(recent.windows(2).all(|w| w[0].id > w[1].id));
+
+    // Historique d'une entité : toujours chronologique.
+    let claimed = engine
+        .claim_task(
+            &agent,
+            ClaimTaskCmd {
+                project_id: "default".to_string(),
+                task_id: ids[0].clone(),
+                expected_version: 1,
+                session_id: "sess-a".to_string(),
+            },
+        )
+        .expect("claim");
+    assert_eq!(claimed.version, 2);
+    let history = engine
+        .list_audit_events("default", Some(&ids[0]), 10)
+        .expect("historique de la tâche");
+    let actions: Vec<&str> = history.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["task_created", "task_claimed"]);
+}

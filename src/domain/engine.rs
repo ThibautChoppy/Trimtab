@@ -868,6 +868,9 @@ impl ProtocolEngine {
         })
     }
 
+    /// Journal d'audit du projet. Avec `entity_id` : l'historique de l'entité, dans l'ordre
+    /// chronologique. Sans : les `limit` événements les plus récents, du plus récent au plus
+    /// ancien (un journal borné doit montrer la fin de l'histoire, pas son début).
     pub fn list_audit_events(
         &self,
         project_id: &str,
@@ -904,7 +907,7 @@ impl ProtocolEngine {
                                     actor_role, pack_sha256, details_json, created_at
                              FROM audit_events
                              WHERE project_id = ?1
-                             ORDER BY id ASC
+                             ORDER BY id DESC
                              LIMIT ?2",
                         )
                         .map_err(StorageError::from)?;

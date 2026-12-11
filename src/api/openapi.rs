@@ -154,7 +154,7 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/audit",
         &[(
             "get",
-            "Consulte le journal d'audit immuable (?entity_id=&limit=)",
+            "Consulte le journal d'audit immuable : événements les plus récents d'abord, ou historique chronologique d'une entité (?entity_id=&limit=)",
         )],
     );
 

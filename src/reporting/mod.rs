@@ -539,7 +539,7 @@ impl ReportingEngine {
                 id: "version",
                 passed: observed == current_version,
                 detail: format!(
-                    "la version observée doit être la version en service ({current_version})"
+                    "version observée identique à la version en service ({current_version})"
                 ),
             },
         ];
