@@ -8,6 +8,8 @@ import { VectorMapExplorer } from "/assets/vector-map.js";
 const $ = id => document.getElementById(id);
 
 const state = {
+  // Modules hors licence (clés de flag) : leurs routes ne sont pas appelées.
+  unlicensed: new Set(),
   project: "default",
   view: "dashboard",
   taskDisplayMode: "board",
@@ -92,7 +94,9 @@ function toast(msg, type = "info") {
   el.className = `toast ${type}`;
   el.innerHTML = `<span class="toast-dot"></span><span>${esc(msg)}</span>`;
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  // Un message long (erreur détaillée) reste affiché assez longtemps pour être lu.
+  const duration = Math.min(12000, 3800 + Math.max(0, String(msg).length - 60) * 50);
+  setTimeout(() => el.remove(), duration);
 }
 
 /* ---------------- Top Layer <dialog> helpers (focus trap & retour focus) ---------------- */
@@ -721,8 +725,37 @@ async function api(path, opts = {}) {
     clearOidcSession("Session OIDC expirée (HTTP 401). Veuillez vous reconnecter.");
     throw new OidcUnauthorizedError(data.message || "Authentification OIDC requise");
   }
-  if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // Le statut et le code d'erreur suivent l'exception : l'appelant peut distinguer, par
+    // exemple, un module hors licence (HTTP 402) d'une panne.
+    const err = new Error(data.message || data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data.error || "";
+    throw err;
+  }
   return data;
+}
+
+// Appel d'une route de module sous licence. Hors licence (HTTP 402), la route n'est plus
+// appelée et l'appelant reçoit `fallback` : un module absent ne bloque jamais l'interface.
+function moduleApi(flag, path, fallback) {
+  if (state.unlicensed.has(flag)) return Promise.resolve(fallback);
+  return api(path).catch(err => {
+    if (err.status !== 402) throw err;
+    state.unlicensed.add(flag);
+    return fallback;
+  });
+}
+
+async function loadLicensedModules() {
+  try {
+    const overview = await api("/v1/system/licence");
+    state.unlicensed = new Set(
+      (overview.flags || []).filter(f => f.category === "module" && !f.enabled).map(f => f.key)
+    );
+  } catch {
+    // Vue indisponible : chaque module est alors découvert à son premier appel.
+  }
 }
 
 /* ---------------- Modals, Sheet & Spotlight (Top Layer natif) ---------------- */
@@ -1015,11 +1048,12 @@ async function refreshAll(opts = {}) {
       api(`/v1/projects/${p}/tasks?limit=150`),
       api(`/v1/projects/${p}/waits?limit=80`),
       api(`/v1/projects/${p}/inbox?limit=80`),
-      api(`/v1/projects/${p}/repos/status?limit=40`),
+      moduleApi("module.forge", `/v1/projects/${p}/repos/status?limit=40`, { sync_states: [], jobs: [] }),
       api(`/v1/projects/${p}/audit?limit=80`),
       api("/v1/admin/overview"),
       api(`/v1/admin/projects/${p}/pack`),
-      api(`/v1/projects/${p}/exec?limit=80`).catch(() => ({ enabled: false, targets: [], runs: [] }))
+      moduleApi("module.exec", `/v1/projects/${p}/exec?limit=80`, { enabled: false, targets: [], runs: [] })
+        .catch(() => ({ enabled: false, targets: [], runs: [] }))
     ]);
     state.tasks = tasksRes.tasks || [];
     state.waits = waitsRes.waits || [];
@@ -1189,15 +1223,23 @@ function renderDashboard(m, activeTasks, openInbox) {
     : '<div class="empty">Aucune activité récente.</div>';
 }
 
+const DESIGN_STATE_LABEL = { live: "en direct", headless: "headless", unreachable: "injoignable", disabled: "désactivé" };
+
 async function loadDesignSummary() {
   const badge = $("dashDesignBadge");
   const body = $("dashDesignBody");
   if (!badge || !body || !state.project) return;
   const p = encodeURIComponent(state.project);
   try {
-    const status = await api(`/v1/projects/${p}/design/status`);
+    const status = await moduleApi("module.design", `/v1/projects/${p}/design/status`, null);
+    if (!status) {
+      badge.textContent = "hors licence";
+      badge.className = "badge warn";
+      body.innerHTML = '<div class="empty">Studio de design non inclus dans la licence de cette instance.</div>';
+      return;
+    }
     const st = status.state || "disabled";
-    badge.textContent = st;
+    badge.textContent = DESIGN_STATE_LABEL[st] || st;
     badge.className = st === "live" ? "badge ok" : st === "headless" ? "badge accent" : st === "unreachable" ? "badge warn" : "badge";
     if (!status.enabled) {
       body.innerHTML = '<div class="empty">OpenPencil désactivé (ajoutez <code>design.yaml</code> au pack pour l’activer).</div>';
@@ -1212,8 +1254,9 @@ async function loadDesignSummary() {
       : '<div class="empty">Aucun fichier <code>.op</code> détecté dans les racines autorisées.</div>';
     body.innerHTML = meta + list;
   } catch {
-    badge.textContent = "off";
+    badge.textContent = "indisponible";
     badge.className = "badge";
+    body.innerHTML = '<div class="empty">État du studio de design indisponible.</div>';
   }
 }
 
@@ -1872,8 +1915,9 @@ function execHistoryCardHtml(r) {
 function renderExecView() {
   const badge = $("execEnabledBadge");
   if (badge) {
-    badge.textContent = state.execMeta.enabled ? "Actif (Zero Trust)" : "Désactivé (fail-closed)";
-    badge.className = state.execMeta.enabled ? "badge ok" : "badge";
+    const unlicensed = state.unlicensed.has("module.exec");
+    badge.textContent = unlicensed ? "Hors licence" : state.execMeta.enabled ? "Actif (Zero Trust)" : "Désactivé (fail-closed)";
+    badge.className = unlicensed ? "badge warn" : state.execMeta.enabled ? "badge ok" : "badge";
   }
 
   const pending = state.execRuns.filter(r => r.status === "pending_approval");
@@ -2378,8 +2422,8 @@ async function loadRadarAndResources() {
   if ($("radarStatusFilter")?.value.trim()) fq.set("status", $("radarStatusFilter").value.trim());
 
   const [resData, radData] = await Promise.all([
-    api(`/v1/projects/${p}/resources?${rq.toString()}`),
-    api(`/v1/projects/${p}/radar/findings?${fq.toString()}`)
+    moduleApi("module.radar", `/v1/projects/${p}/resources?${rq.toString()}`, { resources: [], categories: [] }),
+    moduleApi("module.radar", `/v1/projects/${p}/radar/findings?${fq.toString()}`, { findings: [] })
   ]);
   state.resourcesData = resData;
   state.radarFindings = radData.findings || [];
@@ -3317,6 +3361,7 @@ async function init() {
 async function bootstrapAuthenticatedApp() {
   try {
     await loadProjects();
+    await loadLicensedModules();
     await refreshAll();
     updateOidcUiState();
     connectLiveEvents();

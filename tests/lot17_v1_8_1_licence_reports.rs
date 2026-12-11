@@ -7,6 +7,7 @@
 //! - Modules sous licence : 402 sur l'API et refus sur le MCP sans le droit correspondant.
 //! - OIDC : qui peut accepter les conditions, modifier un flag, lire une faille, la confirmer.
 //! - Sauvegarde JSON : l'état d'instance est exporté et restauré, pour les administrateurs.
+//! - Interface : en-têtes de défense en profondeur, focus et dégradés lisibles, zéro CDN.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -15,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -648,6 +649,128 @@ async fn a_looping_agent_is_rate_limited() {
     )
     .await;
     assert_eq!(list["reports"].as_array().map(Vec::len), Some(12));
+}
+
+/// Réponse brute d'une route (en-têtes et corps texte), sans identité particulière.
+async fn fetch_text(app: &Router, uri: &str) -> (StatusCode, HeaderMap, String) {
+    let req = Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("req");
+    let resp = app.clone().oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn the_interface_is_hardened_and_ships_the_v1_8_1_experience() {
+    let dir = tempdir().expect("tempdir");
+    let app = router(build_state(dir.path(), LicenseInfo::personal()));
+
+    // Page, ressource, API et route inconnue : chaque réponse interdit l'encadrement par un autre
+    // site (détournement de clic sur l'acceptation des conditions) et ne fuit pas en Referer.
+    for uri in [
+        "/",
+        "/assets/experience.js",
+        "/healthz",
+        "/v1/system/licence",
+        "/route-inconnue",
+    ] {
+        let (_, headers, _) = fetch_text(&app, uri).await;
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header("x-frame-options"), Some("DENY"), "{uri}");
+        assert_eq!(
+            header("content-security-policy"),
+            Some("frame-ancestors 'none'"),
+            "{uri}"
+        );
+        assert_eq!(header("x-content-type-options"), Some("nosniff"), "{uri}");
+        assert_eq!(header("referrer-policy"), Some("no-referrer"), "{uri}");
+    }
+
+    let (st, _, html) = fetch_text(&app, "/").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, tokens) = fetch_text(&app, "/assets/tokens.css").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, components) = fetch_text(&app, "/assets/components.css").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, experience_css) = fetch_text(&app, "/assets/experience.css").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, experience_js) = fetch_text(&app, "/assets/experience.js").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, app_js) = fetch_text(&app, "/assets/app.js").await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Accueil refermable et décrit, détail d'un rapport, vue Licence & confiance.
+    for marker in [
+        "/assets/experience.css?v=1.8.1",
+        "/assets/experience.js?v=1.8.1",
+        "id=\"onboardingDialog\" aria-labelledby=\"onbTitle\" aria-describedby=\"onbLead\"",
+        "id=\"onbClose\"",
+        "id=\"onbProgress\" aria-live=\"polite\"",
+        "id=\"reportDialog\" aria-labelledby=\"reportDialogTitle\"",
+        "id=\"view-licence\"",
+        // Icône embarquée : le navigateur ne réclame pas de /favicon.ico (404 en console).
+        "<link rel=\"icon\" href=\"data:image/svg+xml,",
+    ] {
+        assert!(html.contains(marker), "index.html : {marker}");
+    }
+
+    // Focus clavier : un anneau plein, jamais l'ancien halo translucide (contraste 1,7:1).
+    assert!(tokens.contains("--focus: var(--violet-200);"));
+    assert!(tokens.contains("--focus: var(--violet-700);"));
+    assert!(components.contains("outline: 2px solid var(--focus);"));
+    assert!(experience_css.contains("outline: 2px solid var(--focus);"));
+    for css in [&components, &experience_css] {
+        assert!(!css.contains("--focus-ring"));
+    }
+    // Texte en dégradé : un dégradé dédié par thème, jamais le dégradé décoratif (1,3:1 en clair).
+    assert_eq!(tokens.matches("--brand-gradient-text:").count(), 2);
+    assert!(!experience_css.contains("background: var(--brand-gradient); -webkit-background-clip"));
+
+    // Parcours de publication d'un rapport et liens externes sans Referer.
+    for marker in [
+        "/v1/system/reports/",
+        "/published",
+        "publication_mode",
+        "auth_mode",
+        "license_status",
+    ] {
+        assert!(experience_js.contains(marker), "experience.js : {marker}");
+    }
+    assert!(!experience_js.contains("rel=\"noopener\">"));
+
+    // Module hors licence : ses routes ne sont plus appelées (pas de 402 en rafale) et sa vue
+    // reste lisible sans être actionnable.
+    for marker in [
+        "async function loadLicensedModules()",
+        "moduleApi(\"module.forge\",",
+        "moduleApi(\"module.exec\",",
+        "moduleApi(\"module.design\",",
+        "moduleApi(\"module.radar\",",
+    ] {
+        assert!(app_js.contains(marker), "app.js : {marker}");
+    }
+    assert!(experience_js.contains("child.inert = unlicensed"));
+
+    // Interface autonome : aucune ressource tierce.
+    let surface =
+        format!("{html}\n{tokens}\n{components}\n{experience_css}\n{experience_js}\n{app_js}")
+            .to_ascii_lowercase();
+    for foreign in [
+        "cdn.jsdelivr.net",
+        "unpkg.com",
+        "fonts.googleapis.com",
+        "cdnjs.",
+    ] {
+        assert!(!surface.contains(foreign), "{foreign}");
+    }
 }
 
 /// Statut d'une route appelée par un humain local (les handlers gèrent ensuite leurs erreurs).

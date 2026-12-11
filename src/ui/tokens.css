@@ -33,6 +33,7 @@
     --gold-400: #e2bc63;
     --gold-500: #c9a043;
     --gold-700: #7d5f17;
+    --violet-200: #ddd6fe;
     --violet-300: #c4b5fd;
     --violet-400: #a78bfa;
     --violet-500: #8b5cf6;
@@ -68,7 +69,10 @@
     --on-accent: #ffffff;
     --accent2: var(--gold-400);
     --accent-bg: rgba(139, 92, 246, .16);
-    --focus-ring: rgba(139, 92, 246, .45);
+    /* Anneau de focus clavier : trait plein, ≥ 3:1 sur toutes les surfaces et sur l'aplat violet. */
+    --focus: var(--violet-200);
+    /* Halo décoratif (étape courante) : jamais le seul indicateur d'un état. */
+    --accent-halo: rgba(139, 92, 246, .45);
 
     /* Signature or */
     --gold: var(--gold-400);
@@ -78,6 +82,8 @@
 
     /* Dégradés de marque */
     --brand-gradient: linear-gradient(135deg, var(--gold-200) 0%, var(--gold-400) 34%, var(--violet-500) 100%);
+    /* Dégradé réservé au texte : chaque arrêt reste lisible (≥ 4,5:1) sur les panneaux du thème. */
+    --brand-gradient-text: linear-gradient(135deg, var(--gold-200) 0%, var(--gold-400) 38%, var(--violet-400) 100%);
     --brand-gradient-soft: linear-gradient(135deg, rgba(226, 188, 99, .16), rgba(139, 92, 246, .16));
     --hairline-gradient: linear-gradient(90deg, transparent, rgba(226, 188, 99, .55), rgba(139, 92, 246, .55), transparent);
 
@@ -145,12 +151,14 @@
     --accent-fill: #5b2fd6;
     --accent-fill-hover: #4a22bd;
     --accent-bg: rgba(91, 47, 214, .09);
-    --focus-ring: rgba(91, 47, 214, .30);
+    --focus: var(--violet-700);
+    --accent-halo: rgba(91, 47, 214, .30);
 
     --gold: var(--gold-700);
     --gold-bg: rgba(201, 160, 67, .13);
     --gold-line: rgba(160, 122, 30, .38);
     --selection: rgba(201, 160, 67, .26);
+    --brand-gradient-text: linear-gradient(135deg, var(--gold-700) 0%, var(--violet-700) 100%);
     --hairline-gradient: linear-gradient(90deg, transparent, rgba(160, 122, 30, .5), rgba(91, 47, 214, .45), transparent);
 
     --ok: #1f7a35;

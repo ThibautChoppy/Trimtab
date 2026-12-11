@@ -17,9 +17,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -474,7 +474,32 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/bootstrap",
             get(admin_handlers::admin_bootstrap_kit),
         )
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// En-têtes de défense en profondeur posés sur chaque réponse. L'interface ne peut pas être
+/// encadrée par un autre site (détournement de clic sur l'acceptation des conditions ou sur une
+/// option réservée à un humain), le type des contenus n'est pas deviné par le navigateur, et
+/// l'adresse de l'instance ne part pas en `Referer` vers les liens externes (formulaires GitHub
+/// des rapports).
+async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    response
 }
 
 /// Façon d'identifier l'appelant d'une route de module avant de lui révéler l'état de la licence.
