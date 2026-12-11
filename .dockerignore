@@ -1,6 +1,7 @@
 .git
 .github
 docs
+!docs/third-party
 target
 .env
 *.db
