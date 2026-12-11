@@ -2,6 +2,37 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.8.0] — 2026-12-11
+
+### Ajouté
+- **OpenPencil headless embarqué dans l'image Docker** (étape `openpencil` du `Dockerfile`) : `openpencil-desktop` et `op` **v0.9.1** (MIT) copiés dans `/usr/local/bin`, exécutés sous l'utilisateur `trimtab` (uid 10001), aucun port ouvert ni jeton.
+  - Version et empreintes en `ARG` (`OPENPENCIL_VERSION`, `OPENPENCIL_DESKTOP_SHA256`, `OPENPENCIL_CLI_SHA256`) vérifiées par `sha256sum -c` : le build échoue au moindre écart.
+    - `openpencil-desktop-linux-x86_64.tar.gz` : `e5d04445a9fc3094083978fb8b5ce8c0f80a127b4ed32af590ca394af5d312a1`
+    - `op-cli-linux-x86_64.tar.gz` : `a7a7b5f8b0a12a1e2a2112fb63b797dc54b0618a0cced88e3fbcff3f60519dff`
+  - Rendu GL logiciel pour `design_screenshot` sans GPU ni écran (Mesa llvmpipe, EGL *surfaceless*) : `libfontconfig1`, `fonts-dejavu-core`, `libegl1`, `libgl1-mesa-dri`, contrôlés par `ldd` au build.
+  - `--build-arg WITH_OPENPENCIL=false` construit l'image sans OpenPencil ni bibliothèques GL.
+  - Cible d'essai `openpencil-check` (jamais publiée) : exécute le lot 16 avec le vrai binaire dans le runtime.
+  - Licence MIT et notices de polices copiées sous `/usr/share/doc/openpencil/` ; `NOTICE` complété.
+  - Procédure de montée de version d'OpenPencil : README, recette H.3.
+- **Mode réel du studio partout** : `design_status` indique `headless` (binaire présent, GUI absente) avec la raison et la version détectée ; `/healthz` expose par projet `state` (`disabled` / `headless` / `live` / `unreachable`, sans sonde réseau), `binary` et `version` ; `trimtab doctor` affiche `projet:headless(ro, openpencil 0.9.1)`.
+- **Détection de version bornée** (5 s, mise en cache, préchauffée au démarrage de `serve`) : poignée de main `initialize` headless sur un `.op` minimal temporaire, repli `op --version`. `openpencil-desktop --version` ouvre une fenêtre et échoue sans écran : il n'est pas utilisé.
+- Exemple `docs/exemples/carte.op` et bloc commenté « headless en conteneur » dans `packs/default/design.example.yaml`.
+- Essais : lot `tests/lot16_v1_8_openpencil_headless.rs` (bascule auto vers headless avec stub, essai réel sauté proprement sans binaire, erreur de porte inconnue), essai unitaire de bascule dans `design::openpencil`, étapes CI de présence et de version des binaires dans l'image.
+
+### Modifié
+- **Runtime Debian 13 « trixie » épinglé par digest** (au lieu de `bookworm-slim` non épinglé) : OpenPencil exige glibc ≥ 2.39.
+- **`mcp_url: auto` sans fichier de découverte** (`~/.openpencil/.op-mcp-port` absent, cas du conteneur) : plus d'essai réseau vers `127.0.0.1:3100`, bascule directe en headless, sans erreur bloquante ni lecture du secret `token_env`.
+- **`record_evidence` sur une porte inconnue** : le message liste désormais les portes valides du protocole du projet.
+- **`trimtab doctor` ne crée plus de base** : lancé hors du dossier de travail (défaut relatif `./data/trimtab.db`), il signale « base absente … (non créée par doctor) » avec le chemin absolu au lieu de créer `./data/trimtab.db` dans le dossier courant.
+- `trimtab design status` affiche la version détectée.
+
+### UI (peaufinage, sans refonte)
+- Contrastes WCAG AA : `--soft` passe à 5,3:1 (sombre) et 4,5:1 (clair) sur les panneaux, `--muted` clair renforcé.
+- Focus clavier visible sur les liens, résumés et zones à `tabindex` ; contour transparent à la place de `outline: none` pour le mode Contraste élevé, et bloc `forced-colors` pour les états actifs.
+- États vides : un texte contenant du `code` ou un lien n'est plus découpé ligne par ligne (carte Studio Design).
+- Teintes d'accent unifiées (pastille de navigation active, badges et filtres suivent `--accent` en clair, sombre et OKLCH).
+- Accent « or » discret inspiré de [CloudToDoor](https://cloudtodoor.fr) (sélection de texte, lien de pied de barre latérale).
+
 ## [1.7.0] — 2026-12-10
 
 ### Ajouté
