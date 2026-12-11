@@ -27,11 +27,19 @@ x-trimtab-common: &trimtab-common
     TRIMTAB_OIDC_HUMAN_ROLE: "${TRIMTAB_OIDC_HUMAN_ROLE:-human}"
     TRIMTAB_OIDC_AGENT_ROLE: "${TRIMTAB_OIDC_AGENT_ROLE:-agent}"
     TRIMTAB_OIDC_GROUPS_CLAIM: "${TRIMTAB_OIDC_GROUPS_CLAIM:-groups}"
-    # V1.8.1 : édition (personal | commercial), licence déclarée et groupe administrateur
+    # V1.8.1 : édition (personal | commercial), licence déclarée et groupe administrateur.
+    # Une valeur inconnue arrête le démarrage : aucune édition n'est jamais devinée.
     TRIMTAB_EDITION: "${TRIMTAB_EDITION:-personal}"
     TRIMTAB_LICENSEE: "${TRIMTAB_LICENSEE:-}"
     TRIMTAB_LICENSE_ID: "${TRIMTAB_LICENSE_ID:-}"
+    # Droits de la licence commerciale (exec,design,forge,radar ; vide = tous, none = aucun)
+    # et échéance (AAAA-MM-JJ ; vide = sans échéance).
+    TRIMTAB_LICENSE_ENTITLEMENTS: "${TRIMTAB_LICENSE_ENTITLEMENTS:-}"
+    TRIMTAB_LICENSE_EXPIRES_AT: "${TRIMTAB_LICENSE_EXPIRES_AT:-}"
     TRIMTAB_ADMIN_GROUP: "${TRIMTAB_ADMIN_GROUP:-administrateur}"
+    # Optionnel : chemin (sous /run/secrets) de VOTRE jeton GitHub, pour que l'instance publie
+    # elle-même les rapports automatiques. Vide : c'est votre agent qui publie avec son identité.
+    TRIMTAB_GITHUB_TOKEN_FILE: "${TRIMTAB_GITHUB_TOKEN_FILE:-}"
     RUST_LOG: "${RUST_LOG:-trimtab=info}"
   volumes:
     - trimtab_data:/data

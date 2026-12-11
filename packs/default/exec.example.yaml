@@ -18,7 +18,7 @@ max_output_bytes: 65536
 targets:
   - id: management-node
     transport: ssh
-    host: "10.0.0.10"
+    host: "192.0.2.10"
     port: 22
     user: "trimtab-exec"
     # Accepte une empreinte `SHA256:<base64>` ou une clé publique OpenSSH épinglée (`ssh-ed25519 AAAA...`)
