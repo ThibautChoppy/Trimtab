@@ -7,11 +7,16 @@
 //! 2. **Repli Headless file-backed** (`openpencil-desktop --mcp <path.op>`, JSON-RPC NDJSON stdio)
 //!    garantissant 0 Mo de RAM au repos.
 //! 3. **CLI `op`** pour l'import Figma natif (`op import:figma <file.fig> --out <output.op>`).
+//!
+//! En `mcp_url: auto`, l'absence du fichier de découverte (`~/.openpencil/.op-mcp-port`, cas
+//! typique d'un conteneur sans GUI) fait basculer directement en headless, sans tentative réseau.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
 use serde::Deserialize;
@@ -28,9 +33,12 @@ use crate::security::resolve_secret;
 
 const OPENPENCIL_SERVER_NAME: &str = "openpencil-mcp";
 const OPENPENCIL_TOKEN_HEADER: &str = "X-OpenPencil-Token";
-const DEFAULT_OPENPENCIL_PORT: u16 = 3100;
 const MAX_SUBPROCESS_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SUBPROCESS_STDERR_BYTES: usize = 64 * 1024;
+/// Délai maximal de la détection de version (handshake headless `initialize` ou `op --version`).
+pub const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Document `.op` minimal utilisé pour la poignée de main headless de détection de version.
+const VERSION_PROBE_DOCUMENT: &str = r#"{"version":"1.0.0","children":[]}"#;
 
 #[derive(Debug, Clone)]
 struct ResolvedLiveEndpoint {
@@ -111,7 +119,12 @@ impl OpenPencilAdapter {
         tool: &str,
         arguments: &Value,
     ) -> Result<McpCallDecoded, DesignError> {
-        let ep = resolve_live_endpoint(spec)?;
+        let ep = resolve_live_endpoint(spec)?.ok_or_else(|| {
+            DesignError::Unreachable(format!(
+                "mode auto : fichier de découverte {} absent, Live HTTP ignoré",
+                discovery_file_label(spec)
+            ))
+        })?;
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -178,7 +191,9 @@ impl OpenPencilAdapter {
         &self,
         spec: &DesignSpec,
     ) -> Result<Option<(String, Option<String>, Option<String>)>, DesignError> {
-        let ep = resolve_live_endpoint(spec)?;
+        let Some(ep) = resolve_live_endpoint(spec)? else {
+            return Ok(None);
+        };
         let probe_timeout = Duration::from_millis(spec.timeout_ms.min(2_000));
         let ping_body = json!({
             "jsonrpc": "2.0",
@@ -361,16 +376,34 @@ impl DesignAdapter for OpenPencilAdapter {
                 };
             }
 
+            let live_endpoint = resolve_live_endpoint(spec).ok().flatten().map(|e| e.url);
+            let live_reason = match &live_endpoint {
+                Some(url) => format!("GUI OpenPencil injoignable sur {url}"),
+                None => format!(
+                    "mode auto sans fichier de découverte {} (GUI absente, cas conteneur)",
+                    discovery_file_label(spec)
+                ),
+            };
+
             if let Some(bin_path) = resolve_executable(&spec.desktop_binary) {
+                let cli_path = resolve_executable(&spec.cli_binary);
+                let probe_bin = bin_path.clone();
+                let version = tokio::task::spawn_blocking(move || {
+                    cached_openpencil_version(&probe_bin, cli_path.as_deref())
+                })
+                .await
+                .ok()
+                .flatten();
                 return DesignProbeResult {
                     state: DesignBackendState::Headless,
                     transport: DesignTransport::HeadlessStdio,
-                    version: None,
-                    endpoint: resolve_live_endpoint(spec).ok().map(|e| e.url),
+                    version,
+                    endpoint: live_endpoint,
                     binary: Some(bin_path.display().to_string()),
-                    detail:
-                        "GUI OpenPencil non ouverte — repli headless file-backed disponible (0 Mo RAM au repos)"
-                            .to_string(),
+                    detail: format!(
+                        "{live_reason} — repli headless stdio actif (`{} --mcp <fichier.op>`, aucun port ouvert, 0 Mo RAM au repos)",
+                        spec.desktop_binary
+                    ),
                 };
             }
 
@@ -378,10 +411,10 @@ impl DesignAdapter for OpenPencilAdapter {
                 state: DesignBackendState::Unreachable,
                 transport: DesignTransport::None,
                 version: None,
-                endpoint: resolve_live_endpoint(spec).ok().map(|e| e.url),
+                endpoint: live_endpoint,
                 binary: Some(spec.desktop_binary.clone()),
                 detail: format!(
-                    "OpenPencil live injoignable et binaire '{}' introuvable",
+                    "{live_reason} et binaire '{}' introuvable dans le PATH",
                     spec.desktop_binary
                 ),
             }
@@ -709,7 +742,23 @@ impl DesignAdapter for OpenPencilAdapter {
     }
 }
 
-fn resolve_live_endpoint(spec: &DesignSpec) -> Result<ResolvedLiveEndpoint, DesignError> {
+/// Résout le point d'accès Live HTTP.
+///
+/// `Ok(None)` : `mcp_url: auto` sans fichier de découverte lisible (GUI absente, cas conteneur),
+/// donc aucun essai réseau et bascule directe en headless.
+fn resolve_live_endpoint(spec: &DesignSpec) -> Result<Option<ResolvedLiveEndpoint>, DesignError> {
+    let auto_discovery = if spec.mcp_url.eq_ignore_ascii_case("auto") {
+        match discovery_file(spec)
+            .as_deref()
+            .and_then(read_port_discovery_file)
+        {
+            Some(found) => Some(found),
+            None => return Ok(None),
+        }
+    } else {
+        None
+    };
+
     let env_token = match spec.token_env.as_deref() {
         Some(var_name) => resolve_secret(var_name).map_err(|e| {
             DesignError::Configuration(format!("secret {var_name} illisible : {e}"))
@@ -717,17 +766,11 @@ fn resolve_live_endpoint(spec: &DesignSpec) -> Result<ResolvedLiveEndpoint, Desi
         None => None,
     };
 
-    if spec.mcp_url.eq_ignore_ascii_case("auto") {
-        let port_file = spec.port_file.clone().or_else(default_openpencil_port_file);
-        let (port, file_token) = port_file
-            .as_deref()
-            .and_then(read_port_discovery_file)
-            .unwrap_or((DEFAULT_OPENPENCIL_PORT, None));
-        let token = env_token.or(file_token);
-        return Ok(ResolvedLiveEndpoint {
+    if let Some((port, file_token)) = auto_discovery {
+        return Ok(Some(ResolvedLiveEndpoint {
             url: format!("http://127.0.0.1:{port}/mcp"),
-            token,
-        });
+            token: env_token.or(file_token),
+        }));
     }
 
     let normalized_url = normalize_mcp_url(&spec.mcp_url);
@@ -737,10 +780,183 @@ fn resolve_live_endpoint(spec: &DesignSpec) -> Result<ResolvedLiveEndpoint, Desi
         .and_then(read_port_discovery_file)
         .and_then(|(_, tok)| tok);
 
-    Ok(ResolvedLiveEndpoint {
+    Ok(Some(ResolvedLiveEndpoint {
         url: normalized_url,
         token: env_token.or(file_token),
+    }))
+}
+
+/// Fichier de découverte effectif : `port_file` du pack, sinon `~/.openpencil/.op-mcp-port`.
+fn discovery_file(spec: &DesignSpec) -> Option<PathBuf> {
+    spec.port_file.clone().or_else(default_openpencil_port_file)
+}
+
+fn discovery_file_label(spec: &DesignSpec) -> String {
+    discovery_file(spec)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "~/.openpencil/.op-mcp-port".to_string())
+}
+
+/// Vue locale sans réseau du backend design, utilisée par `/healthz` (aucun processus lancé).
+#[derive(Debug, Clone)]
+pub struct LocalDesignRuntime {
+    pub state: DesignBackendState,
+    pub binary: Option<String>,
+    /// Version déjà détectée (cache), jamais calculée ici.
+    pub version: Option<String>,
+}
+
+/// Mode attendu sans sonde réseau : `live` si un point d'accès est déclaré ou découvert,
+/// sinon `headless` si le binaire est présent, sinon `unreachable`.
+pub fn local_runtime(spec: &DesignSpec) -> LocalDesignRuntime {
+    if !spec.enabled {
+        return LocalDesignRuntime {
+            state: DesignBackendState::Disabled,
+            binary: None,
+            version: None,
+        };
+    }
+    let binary = resolve_executable(&spec.desktop_binary);
+    let version = binary.as_deref().and_then(cached_version_only);
+    let live_declared = !spec.mcp_url.eq_ignore_ascii_case("auto")
+        || discovery_file(spec)
+            .as_deref()
+            .and_then(read_port_discovery_file)
+            .is_some();
+    let state = if live_declared {
+        DesignBackendState::Live
+    } else if binary.is_some() {
+        DesignBackendState::Headless
+    } else {
+        DesignBackendState::Unreachable
+    };
+    LocalDesignRuntime {
+        state,
+        binary: binary.map(|b| b.display().to_string()),
+        version,
+    }
+}
+
+/// Détecte (une seule fois par binaire) puis met en cache la version d'OpenPencil.
+pub fn warm_up_version(spec: &DesignSpec) {
+    if !spec.enabled {
+        return;
+    }
+    if let Some(bin) = resolve_executable(&spec.desktop_binary) {
+        let cli = resolve_executable(&spec.cli_binary);
+        let _ = cached_openpencil_version(&bin, cli.as_deref());
+    }
+}
+
+fn version_cache() -> &'static Mutex<HashMap<PathBuf, Option<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_version_only(desktop: &Path) -> Option<String> {
+    version_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(desktop).cloned().flatten())
+}
+
+/// Version d'OpenPencil, détectée au premier appel puis mise en cache (appel bloquant borné).
+pub fn cached_openpencil_version(desktop: &Path, cli: Option<&Path>) -> Option<String> {
+    if let Ok(cache) = version_cache().lock() {
+        if let Some(hit) = cache.get(desktop) {
+            return hit.clone();
+        }
+    }
+    let detected = detect_openpencil_version(desktop, cli, VERSION_PROBE_TIMEOUT);
+    if let Ok(mut cache) = version_cache().lock() {
+        cache.insert(desktop.to_path_buf(), detected.clone());
+    }
+    detected
+}
+
+/// Détection bornée par `timeout`.
+///
+/// `openpencil-desktop --version` ouvre une fenêtre (échec sans `DISPLAY`) : on lit donc
+/// `serverInfo.version` de la poignée de main `initialize` en headless sur un `.op` minimal
+/// temporaire, puis, à défaut, la sortie JSON de `op --version`.
+pub fn detect_openpencil_version(
+    desktop: &Path,
+    cli: Option<&Path>,
+    timeout: Duration,
+) -> Option<String> {
+    headless_handshake_version(desktop, timeout).or_else(|| {
+        let cli = cli?;
+        let (stdout, _, ok) = run_subprocess_with_timeout(
+            &cli.display().to_string(),
+            &["--version".to_string()],
+            None,
+            timeout,
+        )
+        .ok()?;
+        if !ok {
+            return None;
+        }
+        parse_cli_version(&stdout)
     })
+}
+
+fn headless_handshake_version(desktop: &Path, timeout: Duration) -> Option<String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe_file = std::env::temp_dir().join(format!(
+        "trimtab-op-version-{}-{nonce}.op",
+        std::process::id()
+    ));
+    std::fs::write(&probe_file, VERSION_PROBE_DOCUMENT).ok()?;
+    let init_line = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "trimtab", "version": env!("CARGO_PKG_VERSION") }
+        }
+    })
+    .to_string();
+    let result = run_subprocess_with_timeout(
+        &desktop.display().to_string(),
+        &["--mcp".to_string(), probe_file.display().to_string()],
+        Some(format!("{init_line}\n").as_bytes()),
+        timeout,
+    );
+    let _ = std::fs::remove_file(&probe_file);
+    let (stdout, _, _) = result.ok()?;
+    stdout.lines().find_map(parse_handshake_version)
+}
+
+fn parse_handshake_version(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let info = value.get("result")?.get("serverInfo")?;
+    if info.get("name").and_then(Value::as_str) != Some(OPENPENCIL_SERVER_NAME) {
+        return None;
+    }
+    info.get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_cli_version(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return value
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+    trimmed
+        .split_whitespace()
+        .find(|tok| tok.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 fn normalize_mcp_url(raw: &str) -> String {
@@ -1087,5 +1303,76 @@ mod tests {
         assert_eq!(decoded.image_base64.as_deref(), Some("AAAA"));
         assert_eq!(decoded.image_mime_type.as_deref(), Some("image/png"));
         assert_eq!(decoded.data["nodeId"], "n1");
+    }
+
+    #[test]
+    fn auto_mode_without_discovery_file_switches_to_headless() {
+        use crate::design::adapter::DesignBackendState;
+        use crate::pack::DesignSpec;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_desktop = tmp.path().join("openpencil-desktop");
+        std::fs::write(&fake_desktop, b"stub").expect("stub");
+        let spec = DesignSpec {
+            enabled: true,
+            mcp_url: "auto".to_string(),
+            port_file: Some(tmp.path().join("absent").join(".op-mcp-port")),
+            desktop_binary: fake_desktop.display().to_string(),
+            ..DesignSpec::default()
+        };
+
+        // Aucun point d'accès Live HTTP : ni essai réseau, ni erreur bloquante.
+        assert!(super::resolve_live_endpoint(&spec)
+            .expect("pas d'erreur")
+            .is_none());
+        let runtime = super::local_runtime(&spec);
+        assert_eq!(runtime.state, DesignBackendState::Headless);
+        assert!(runtime.binary.is_some());
+
+        // Fichier de découverte présent : le mode Live redevient prioritaire.
+        let port_file = tmp.path().join(".op-mcp-port");
+        std::fs::write(&port_file, r#"{"port":3999}"#).expect("port file");
+        let live_spec = DesignSpec {
+            port_file: Some(port_file),
+            ..spec.clone()
+        };
+        let ep = super::resolve_live_endpoint(&live_spec)
+            .expect("ok")
+            .expect("endpoint");
+        assert_eq!(ep.url, "http://127.0.0.1:3999/mcp");
+        assert_eq!(
+            super::local_runtime(&live_spec).state,
+            DesignBackendState::Live
+        );
+
+        // Ni GUI ni binaire : `unreachable`, sans erreur.
+        let missing = DesignSpec {
+            desktop_binary: tmp.path().join("absent-bin").display().to_string(),
+            ..spec
+        };
+        assert_eq!(
+            super::local_runtime(&missing).state,
+            DesignBackendState::Unreachable
+        );
+    }
+
+    #[test]
+    fn parses_openpencil_versions_from_handshake_and_cli() {
+        let line = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"openpencil-mcp","version":"0.9.1"}}}"#;
+        assert_eq!(
+            super::parse_handshake_version(line).as_deref(),
+            Some("0.9.1")
+        );
+        let foreign =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"autre","version":"1.0"}}}"#;
+        assert!(super::parse_handshake_version(foreign).is_none());
+        assert_eq!(
+            super::parse_cli_version(r#"{"version":"0.9.1"}"#).as_deref(),
+            Some("0.9.1")
+        );
+        assert_eq!(
+            super::parse_cli_version("op 0.9.2\n").as_deref(),
+            Some("0.9.2")
+        );
     }
 }

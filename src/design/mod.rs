@@ -106,8 +106,14 @@ pub struct DesignProjectHealth {
     pub project_id: String,
     pub enabled: bool,
     pub provider: DesignProviderKind,
+    /// Mode réel sans sonde réseau : `disabled`, `headless`, `live` (point d'accès déclaré) ou `unreachable`.
     pub state: DesignBackendState,
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    /// Version d'OpenPencil détectée au démarrage (cache, jamais calculée par `/healthz`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Fichier `.op` ou `.fig` découvert dans les racines autorisées du projet.
@@ -292,7 +298,26 @@ impl DesignEngine {
         }
     }
 
-    /// Résumé synchrone léger pour `/healthz` (aucune I/O réseau).
+    /// Détecte en tâche de fond la version d'OpenPencil des projets actifs (cache lu par `/healthz`).
+    pub fn spawn_version_warm_up(&self) {
+        let reg = self.packs.snapshot();
+        let specs: Vec<DesignSpec> = reg
+            .projects
+            .values()
+            .filter(|p| p.design.enabled)
+            .map(|p| p.design.clone())
+            .collect();
+        if specs.is_empty() {
+            return;
+        }
+        tokio::task::spawn_blocking(move || {
+            for spec in &specs {
+                openpencil::warm_up_version(spec);
+            }
+        });
+    }
+
+    /// Résumé synchrone léger pour `/healthz` (aucune I/O réseau, aucun processus lancé).
     pub fn health_summary(&self) -> DesignHealthSummary {
         let reg = self.packs.snapshot();
         let mut projects = Vec::with_capacity(reg.projects.len());
@@ -301,17 +326,15 @@ impl DesignEngine {
             if pack.design.enabled {
                 enabled_projects += 1;
             }
-            let state = if pack.design.enabled {
-                DesignBackendState::Headless
-            } else {
-                DesignBackendState::Disabled
-            };
+            let runtime = openpencil::local_runtime(&pack.design);
             projects.push(DesignProjectHealth {
                 project_id: pack.project_id.clone(),
                 enabled: pack.design.enabled,
                 provider: pack.design.provider,
-                state,
+                state: runtime.state,
                 read_only: pack.design.read_only,
+                binary: runtime.binary,
+                version: runtime.version,
             });
         }
         DesignHealthSummary {

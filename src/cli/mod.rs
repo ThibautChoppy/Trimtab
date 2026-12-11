@@ -456,6 +456,8 @@ async fn run_serve(
     let oidc_enabled = config.oidc.enabled;
 
     let state = AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?;
+    // Version d'OpenPencil détectée une fois en tâche de fond, puis lue depuis le cache par `/healthz`.
+    state.design.spawn_version_warm_up();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker_handle = if replication_poll_secs > 0 {
         Some(spawn_replication_worker(
