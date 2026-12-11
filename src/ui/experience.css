@@ -311,8 +311,12 @@
   @container panel (max-width: 520px) { .pillars { grid-template-columns: 1fr; } }
 
   /* ------------------------------------------------------ Onboarding */
+  /* Feuille de taille fixe : sa hauteur loge l'étape la plus dense, le pied (progression,
+     boutons) reste donc à la même place d'une étape à l'autre. Une étape plus courte est centrée,
+     une étape plus haute que la feuille défile dans le corps. */
   .onb-dialog {
     width: min(720px, calc(100vw - 24px));
+    height: min(592px, calc(100dvh - 24px));
     max-height: min(760px, calc(100dvh - 24px));
     padding: 0; border: 1px solid var(--line2);
     border-radius: 26px;
@@ -334,15 +338,20 @@
     from { opacity: 0; transform: translateY(14px) scale(.975); }
     to { opacity: 1; transform: none; }
   }
-  .onb-shell { position: relative; display: flex; flex-direction: column; max-height: inherit; }
+  .onb-shell { position: relative; display: flex; flex-direction: column; height: 100%; }
   .onb-close { position: absolute; top: 18px; right: 16px; }
   .onb-top {
     position: relative; height: 6px;
     background: var(--brand-gradient);
   }
-  .onb-body { padding: clamp(22px, 4vw, 40px) clamp(20px, 4vw, 44px) 10px; overflow-y: auto; }
+  .onb-body {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    padding: clamp(22px, 4vw, 40px) clamp(20px, 4vw, 44px) 10px; overflow-y: auto;
+  }
   .onb-step { display: none; flex-direction: column; gap: 16px; }
-  .onb-step.active { display: flex; animation: tt-view-in var(--dur-slow) var(--ease) both; }
+  /* Marges automatiques plutôt que justify-content : une étape qui déborde reste lisible depuis
+     son début au lieu d'être coupée en haut. */
+  .onb-step.active { display: flex; margin-block: auto; animation: tt-view-in var(--dur-slow) var(--ease) both; }
   .onb-mark {
     width: 56px; height: 56px; border-radius: 16px;
     display: grid; place-items: center;
@@ -381,8 +390,10 @@
     .pillars { grid-template-columns: 1fr; }
     .lic-hero { grid-template-columns: 1fr; }
     .lic-actions { justify-content: flex-start; }
+    /* Téléphone : la feuille prend la hauteur disponible, les piliers passant sur une colonne. */
+    .onb-dialog { height: calc(100dvh - 24px); }
     .onb-foot { flex-wrap: wrap; }
-    /* Téléphone : les actions occupent toute la largeur, sous la progression. */
+    /* Les actions occupent toute la largeur, sous la progression. */
     .onb-actions { flex: 1 1 100%; }
     .onb-actions button { flex: 1 1 0; min-width: auto; padding-inline: 10px; white-space: nowrap; }
     .report-confirm { grid-template-columns: 1fr; }

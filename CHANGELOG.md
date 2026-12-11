@@ -55,6 +55,7 @@ Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 - Graphe sur téléphone et tablette : la scène retrouve sa hauteur (elle retombait à 180 px), la ligne d'état passe à la ligne au lieu de pousser les boutons hors de l'écran, le tiroir de réglages démarre fermé sur petit écran, « Tout voir » fait tenir tout le graphe dans une scène étroite.
 - Légendes sur téléphone : celles du graphe et de la carte vectorielle tiennent sur une ligne qui défile au doigt, au lieu de recouvrir la scène.
 - Journal d'audit sous 900 px : chaque événement devient une fiche, au lieu d'un tableau dont la colonne « Détails » s'écrasait sur plusieurs centaines de pixels.
+- Accueil : la feuille garde la même hauteur d'une étape à l'autre, la progression et les boutons ne bougent plus quand on avance.
 - Accueil sur téléphone : « Retour » et le bouton principal se partagent la ligne au lieu de déborder.
 - Accessibilité : anneau de focus plein (au moins 3:1 dans les deux thèmes), texte en dégradé lisible en thème clair, progression de l'accueil annoncée aux lecteurs d'écran, messages longs visibles en entier.
 
