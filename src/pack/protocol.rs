@@ -173,6 +173,15 @@ impl ProtocolSpec {
         self.gates.get(gate_id)
     }
 
+    /// Identifiants des portes déclarées, triés et joints (messages d'erreur `porte inconnue`).
+    pub fn gate_ids_joined(&self) -> String {
+        self.gates
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Matrice sérialisable `profil -> transition -> [gate_ids]` pour l'inspecteur Admin.
     pub fn profiles_matrix(&self) -> BTreeMap<String, BTreeMap<String, Vec<String>>> {
         let mut out: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();

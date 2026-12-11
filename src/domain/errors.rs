@@ -61,8 +61,13 @@ pub enum DomainError {
     #[error("attente '{wait_id}' déjà fermée (statut : {status:?})")]
     WaitAlreadyClosed { wait_id: String, status: WaitStatus },
 
-    #[error("porte inconnue dans le protocole du projet : '{gate_id}'")]
-    GateNotDefined { gate_id: String },
+    #[error(
+        "porte inconnue dans le protocole du projet : '{gate_id}' (portes valides : {valid_gates})"
+    )]
+    GateNotDefined {
+        gate_id: String,
+        valid_gates: String,
+    },
 
     #[error("donnée d'entrée invalide : {0}")]
     InvalidInput(String),
