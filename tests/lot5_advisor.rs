@@ -254,7 +254,43 @@ async fn advisor_works_in_off_and_connected_modes_and_never_bypasses_gates() {
         .expect("resume off");
     assert!(rep_off.advisory_only);
     assert!(!rep_off.enabled);
-    assert!(rep_off.summary.contains("feat/off"));
+    assert!(rep_off.summary.contains("Branche : feat/off"));
+    assert!(rep_off.summary.contains("commit de base : non renseigné"));
+    assert!(rep_off.summary.contains("Prochaine action : Continuer"));
+    // La synthèse est lue par des humains : aucun formatage Debug de Rust ne doit y fuir.
+    assert!(!rep_off.summary.contains("Some(") && !rep_off.summary.contains("None"));
+
+    let review_off = state_off
+        .advisor
+        .devils_advocate_review("advproj", &task_off.id)
+        .await
+        .expect("review off");
+    assert!(!review_off.enabled);
+    assert!(review_off.summary.contains("Clôture prête : non"));
+    assert!(!review_off.summary.contains("(s)"));
+
+    state_off
+        .engine
+        .capture_inbox(
+            &actor,
+            CaptureInboxCmd {
+                project_id: "advproj".to_string(),
+                title: "Idée à trier".to_string(),
+                body: String::new(),
+                source: "test".to_string(),
+            },
+        )
+        .expect("capture inbox");
+    let triage_off = state_off
+        .advisor
+        .triage_inbox("advproj")
+        .await
+        .expect("triage off");
+    assert!(!triage_off.enabled);
+    assert!(triage_off
+        .summary
+        .contains("1 élément Inbox ouvert à trier manuellement :"));
+    assert!(triage_off.summary.contains("] Idée à trier"));
 
     // 2. Mode connecté (`anthropic`) via HTTP, JIT `?include_advisor=true` et MCP
     let inf_on = format!(

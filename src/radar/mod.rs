@@ -8,6 +8,7 @@
 //! - Persiste les fiches dans SQLite (`radar_findings`) pour tri humain : promouvoir en ressource,
 //!   créer une tâche, exporter en Markdown vers `05-Radar-Veille/`, ou ignorer.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Component;
 use std::sync::Arc;
@@ -920,14 +921,14 @@ impl RadarEngine {
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 let body = doc.get("body").and_then(Value::as_str).unwrap_or("").trim();
-                let excerpt = truncate_chars(body, 280);
+                let excerpt = plain_excerpt(body, 280);
                 let summary = if excerpt.is_empty() {
                     format!(
-                        "Nouvelle release {tag} publiée pour {} ({owner}/{repo}).",
+                        "Nouvelle version {tag} publiée pour {} ({owner}/{repo}).",
                         res.name
                     )
                 } else {
-                    format!("Release {tag} : {excerpt}")
+                    format!("Version {tag} : {excerpt}")
                 };
                 return Ok(Some(CandidateFinding {
                     kind: RadarFindingKind::ReleaseUpdate,
@@ -970,7 +971,9 @@ impl RadarEngine {
         let stars = doc.get("stargazers_count").and_then(Value::as_i64);
         let desc = doc.get("description").and_then(Value::as_str).unwrap_or("");
         let day = pushed_at.get(..10).unwrap_or(&pushed_at).to_string();
-        let summary = format!("Dernier push le {day}. {}", truncate_chars(desc, 220));
+        let summary = format!("Dernier push le {day}. {}", one_line(desc, 220))
+            .trim_end()
+            .to_string();
         Ok(Some(CandidateFinding {
             kind: RadarFindingKind::ActivitySignal,
             source_provider: "github".to_string(),
@@ -1026,6 +1029,15 @@ impl RadarEngine {
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let excerpt = plain_excerpt(desc, 260);
+        let summary = if excerpt.is_empty() {
+            format!(
+                "Nouvelle version {tag} publiée pour {} ({project_path}).",
+                res.name
+            )
+        } else {
+            format!("Version {tag} : {excerpt}")
+        };
         Ok(Some(CandidateFinding {
             kind: RadarFindingKind::ReleaseUpdate,
             source_provider: "gitlab".to_string(),
@@ -1038,10 +1050,7 @@ impl RadarEngine {
             stars: None,
             latest_release: Some(tag.to_string()),
             published_at: released_at,
-            summary: format!(
-                "Release GitLab {tag} : {}",
-                truncate_chars(desc.trim(), 260)
-            ),
+            summary,
         }))
     }
 
@@ -1140,9 +1149,9 @@ impl RadarEngine {
                 latest_release: None,
                 published_at: pushed_at,
                 summary: format!(
-                    "Découverte émergente ({stars} étoiles, requête '{}') : {}",
+                    "Dépôt émergent ({stars} étoiles, requête « {} ») : {}",
                     p.query,
-                    truncate_chars(desc, 240)
+                    one_line(desc, 240)
                 ),
             });
         }
@@ -1210,9 +1219,9 @@ impl RadarEngine {
                 latest_release: None,
                 published_at: last_act,
                 summary: format!(
-                    "Découverte GitLab ({stars} étoiles, requête '{}') : {}",
+                    "Dépôt émergent ({stars} étoiles, requête « {} ») : {}",
                     p.query,
-                    truncate_chars(desc, 240)
+                    one_line(desc, 240)
                 ),
             });
         }
@@ -1225,15 +1234,7 @@ impl RadarEngine {
         advisor: Option<&ChatClient>,
         cand: &CandidateFinding,
     ) -> String {
-        let deterministic = format!(
-            "[Mode structuré sans LLM — advisory_only] {} ({}) | catégorie={} | étoiles={} | release={}. {}",
-            cand.title,
-            cand.kind.as_str(),
-            if cand.category.is_empty() { "général" } else { &cand.category },
-            cand.stars.map(|s| s.to_string()).unwrap_or_else(|| "n/a".to_string()),
-            cand.latest_release.as_deref().unwrap_or("n/a"),
-            cand.summary
-        );
+        let deterministic = deterministic_synthesis(cand);
 
         let Some(client) = advisor else {
             return deterministic;
@@ -1527,12 +1528,201 @@ url: "{url}"
     )
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
+/// Synthèse sans modèle (conseiller désactivé ou injoignable) : une phrase qui qualifie la
+/// découverte sans répéter son résumé. Elle est affichée sous le résumé, reprise comme
+/// justification d'une ressource promue et dans la tâche d'évaluation.
+fn deterministic_synthesis(cand: &CandidateFinding) -> String {
+    let category = if cand.category.is_empty() {
+        "général"
     } else {
-        s.chars().take(max_chars).collect()
+        cand.category.as_str()
+    };
+    let (fact, advice) = match cand.kind {
+        RadarFindingKind::ReleaseUpdate => (
+            match cand.latest_release.as_deref() {
+                Some(tag) => format!("Nouvelle version {tag} d'une brique du catalogue"),
+                None => "Nouvelle version d'une brique du catalogue".to_string(),
+            },
+            "lire les notes de version avant toute mise à jour",
+        ),
+        RadarFindingKind::EmergingRepo => (
+            "Dépôt émergent, absent du catalogue".to_string(),
+            "évaluer sa maturité et sa licence avant toute adoption",
+        ),
+        RadarFindingKind::ActivitySignal => (
+            "Activité récente sur une brique du catalogue, sans nouvelle version".to_string(),
+            "rien à faire avant la prochaine version",
+        ),
+    };
+    format!("{fact} (catégorie {category}) : {advice}. Synthèse déterministe, sans modèle.")
+}
+
+/// Ramène un texte brut (description de dépôt) sur une seule ligne, bornée à `max_chars`
+/// caractères.
+fn one_line(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max_chars {
+        return line;
     }
+    let mut short: String = line.chars().take(max_chars).collect();
+    short.push('…');
+    short
+}
+
+/// Extrait lisible de notes de version en Markdown : une seule ligne sans balisage (titres,
+/// puces, emphase, code, commentaires HTML ; un lien est réduit à son libellé), bornée à
+/// `max_chars` caractères. Le résumé est affiché tel quel dans l'interface, exporté dans le
+/// vault et renvoyé aux agents.
+fn plain_excerpt(markdown: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    // Séparateur à poser avant le prochain segment : rien au début, « : » après un titre,
+    // « · » entre deux blocs, une espace à l'intérieur d'un même paragraphe.
+    let mut separator = "";
+    for raw in strip_html_comments(markdown).lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            if separator == " " {
+                separator = " · ";
+            }
+            continue;
+        }
+        if is_link_reference_definition(line) {
+            continue;
+        }
+        let heading = line
+            .strip_prefix('#')
+            .map(|rest| rest.trim_start_matches('#'));
+        let item = if heading.is_some() {
+            None
+        } else {
+            ["- ", "* ", "+ ", "> "]
+                .iter()
+                .find_map(|marker| line.strip_prefix(marker))
+        };
+        let words = strip_inline_markup(heading.or(item).unwrap_or(line));
+        let mut body = words
+            .split_whitespace()
+            .map(|word| shorten_tracker_url(word).map_or(Cow::Borrowed(word), Cow::Owned))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if heading.is_some() {
+            body = body.trim_end_matches(':').trim_end().to_string();
+        } else if item.is_some() {
+            body = strip_leading_commit_hash(&body).to_string();
+        }
+        if body.is_empty() {
+            continue;
+        }
+        if (heading.is_some() || item.is_some()) && separator == " " {
+            separator = " · ";
+        }
+        out.push_str(separator);
+        out.push_str(&body);
+        separator = if heading.is_some() { " : " } else { " " };
+    }
+    one_line(&out, max_chars)
+}
+
+/// Vrai pour une définition de lien de référence Markdown (`[#42]: https://…`, titre entre
+/// guillemets facultatif) : elle ne porte aucun texte, seulement la cible d'un lien dont le
+/// libellé est déjà dans la phrase.
+fn is_link_reference_definition(line: &str) -> bool {
+    let Some((label, target)) = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("]:"))
+    else {
+        return false;
+    };
+    let mut parts = target.split_whitespace();
+    let url = parts.next().unwrap_or("").trim_start_matches('<');
+    let title_or_end = parts
+        .next()
+        .is_none_or(|next| next.starts_with(['"', '\'', '(']));
+    !label.is_empty()
+        && !label.contains(['[', ']'])
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && title_or_end
+}
+
+/// Retire l'empreinte de commit placée en tête d'une puce (journaux générés, par exemple
+/// `* 83d9cd6 corrige le rapport`) : elle n'apprend rien au lecteur et prend la place du résumé.
+/// Une empreinte fait 7 à 40 chiffres hexadécimaux en minuscules, avec au moins un chiffre et
+/// une lettre ; un mot ordinaire ou un nombre reste donc en place.
+fn strip_leading_commit_hash(item: &str) -> &str {
+    let Some((first, rest)) = item.split_once(' ') else {
+        return item;
+    };
+    let token = first.trim_end_matches(':');
+    let is_hash = (7..=40).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && token.bytes().any(|b| b.is_ascii_digit())
+        && token.bytes().any(|b| b.is_ascii_lowercase());
+    if is_hash {
+        rest
+    } else {
+        item
+    }
+}
+
+/// Réduit l'adresse d'une demande de fusion ou d'un ticket (`…/pull/42`, `…/issues/42`) à sa
+/// référence courte `#42`, ponctuation voisine conservée : dans un résumé d'une ligne, l'adresse
+/// complète prend la place du texte. Toute autre adresse reste telle quelle.
+fn shorten_tracker_url(word: &str) -> Option<String> {
+    let (open, rest) = word
+        .strip_prefix('(')
+        .map_or(("", word), |rest| ("(", rest));
+    let url = rest.trim_end_matches([',', '.', ';', ':', ')']);
+    let close = rest.get(url.len()..).unwrap_or("");
+    let path = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (parent, number) = path.rsplit_once('/')?;
+    let numbered = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    let tracker = parent.ends_with("/pull") || parent.ends_with("/issues");
+    (numbered && tracker).then(|| format!("{open}#{number}{close}"))
+}
+
+/// Retire les commentaires HTML, y compris sur plusieurs lignes (gabarits de notes de version).
+fn strip_html_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after_open)) = rest.split_once("<!--") {
+        out.push_str(before);
+        rest = after_open.split_once("-->").map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Retire le balisage en ligne : `[libellé](cible)` et `![alt](cible)` sont réduits à leur
+/// libellé, les marques d'emphase et de code disparaissent (les tirets bas des identifiants
+/// restent).
+fn strip_inline_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after_open)) = rest.split_once('[') {
+        let link = after_open
+            .split_once("](")
+            .filter(|(label, _)| !label.contains(['[', ']']))
+            .and_then(|(label, tail)| tail.split_once(')').map(|(_, after)| (label, after)));
+        match link {
+            Some((label, after)) => {
+                out.push_str(before.strip_suffix('!').unwrap_or(before));
+                out.push_str(label);
+                rest = after;
+            }
+            None => {
+                out.push_str(before);
+                out.push('[');
+                rest = after_open;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.retain(|c| c != '*' && c != '`');
+    out
 }
 
 fn now_iso_fallback() -> String {
@@ -1546,7 +1736,10 @@ fn now_iso_fallback() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_github_owner_repo, parse_gitlab_project_path, slugify};
+    use super::{
+        deterministic_synthesis, one_line, parse_github_owner_repo, parse_gitlab_project_path,
+        plain_excerpt, slugify, CandidateFinding, RadarFindingKind,
+    };
 
     #[test]
     fn parses_github_and_gitlab_urls_and_slugs() {
@@ -1559,5 +1752,76 @@ mod tests {
             Some("org/sub/repo".to_string())
         );
         assert_eq!(slugify("Mon Super Outil v1.2!"), "mon-super-outil-v1-2");
+    }
+
+    #[test]
+    fn plain_excerpt_turns_release_notes_into_one_readable_line() {
+        let notes = "<!-- gabarit\nsur deux lignes -->\n### Added\n\n- *(transport)* add `max_line_length` ([#1522](https://example.org/pull/1522))\n- second point\n\n### Fixed:\n\n* **Important** : voir ![schéma](https://example.org/s.png)\n\nUn paragraphe\nsur deux lignes.";
+        assert_eq!(
+            plain_excerpt(notes, 400),
+            "Added : (transport) add max_line_length (#1522) · second point · Fixed : Important : voir schéma · Un paragraphe sur deux lignes."
+        );
+        // Un crochet qui n'ouvre pas un lien est conservé tel quel.
+        assert_eq!(
+            plain_excerpt("tableau[0] et vec![1, 2]", 80),
+            "tableau[0] et vec![1, 2]"
+        );
+        assert_eq!(plain_excerpt("  \n\n", 80), "");
+        // Journal généré : l'empreinte de commit en tête de puce disparaît, nue ou en lien.
+        let generated = "## Changelog\n* 83d9cd684c87d95d656c1458ef04895a7f1cbd8e update goreleaser\n* [8d1f98c](https://example.org/c/8d1f98c): its the simple things (#2020)\n* 2026010 builds, decade of fixes, 83d9cd6";
+        assert_eq!(
+            plain_excerpt(generated, 400),
+            "Changelog : update goreleaser · its the simple things (#2020) · 2026010 builds, decade of fixes, 83d9cd6"
+        );
+        // Notes générées par la forge : l'adresse d'une demande de fusion devient sa référence courte.
+        let forge = "## What's Changed\n* Platforms 4.4.1 by @djc in https://github.com/rustsec/rustsec/pull/1234\n* voir (https://example.org/o/r/issues/7), puis https://example.org/doc/12";
+        assert_eq!(
+            plain_excerpt(forge, 400),
+            "What's Changed : Platforms 4.4.1 by @djc in #1234 · voir (#7), puis https://example.org/doc/12"
+        );
+        // Définitions de liens de référence : seule la phrase reste, le libellé garde ses crochets.
+        let references = "### Fixed\n\n- time: revert the timer change ([#8692])\n\n[#8692]: https://example.org/o/r/pull/8692\n[doc]: <https://example.org/doc> \"Guide\"\n[note]: voir plus bas";
+        assert_eq!(
+            plain_excerpt(references, 400),
+            "Fixed : time: revert the timer change ([#8692]) · [note]: voir plus bas"
+        );
+        // Une description de dépôt est du texte brut : rien n'en est retiré.
+        assert_eq!(
+            one_line("Algorithmes (BFS, A*, SCC)\n et `code`", 80),
+            "Algorithmes (BFS, A*, SCC) et `code`"
+        );
+        let short = plain_excerpt(&"é".repeat(50), 10);
+        assert_eq!(short.chars().count(), 11);
+        assert!(short.ends_with('…'));
+    }
+
+    #[test]
+    fn deterministic_synthesis_is_a_plain_sentence_that_does_not_repeat_the_summary() {
+        let mut cand = CandidateFinding {
+            kind: RadarFindingKind::ReleaseUpdate,
+            source_provider: "github".to_string(),
+            external_id: "gh:release:org/outil:v2.4.0".to_string(),
+            resource_id: Some("outil".to_string()),
+            title: "Outil v2.4.0".to_string(),
+            url: "https://example.org/outil".to_string(),
+            category: "vector-db".to_string(),
+            tags: Vec::new(),
+            stars: None,
+            latest_release: Some("v2.4.0".to_string()),
+            published_at: None,
+            summary: "Version v2.4.0 : résumé à ne pas répéter".to_string(),
+        };
+        let release = deterministic_synthesis(&cand);
+        assert_eq!(
+            release,
+            "Nouvelle version v2.4.0 d'une brique du catalogue (catégorie vector-db) : lire les notes de version avant toute mise à jour. Synthèse déterministe, sans modèle."
+        );
+        assert!(!release.contains("résumé à ne pas répéter"));
+
+        cand.kind = RadarFindingKind::EmergingRepo;
+        cand.category = String::new();
+        let emerging = deterministic_synthesis(&cand);
+        assert!(emerging.starts_with("Dépôt émergent, absent du catalogue (catégorie général) :"));
+        assert!(!emerging.contains('|') && !emerging.contains("n/a"));
     }
 }

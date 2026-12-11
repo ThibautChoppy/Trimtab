@@ -91,14 +91,22 @@ impl AdvisorEngine {
         }
 
         let Some(client) = self.build_client_if_enabled(&pack)? else {
+            let mut summary = format!(
+                "Conseiller désactivé (mode off). {} à trier manuellement :",
+                count_label(
+                    open_items.len(),
+                    "élément Inbox ouvert",
+                    "éléments Inbox ouverts"
+                )
+            );
+            for item in &open_items {
+                summary.push_str(&format!("\n- [{}] {}", item.id, item.title));
+            }
             return Ok(self.disabled_report(
                 project_id,
                 AdvisorRoleKind::TriageInbox,
                 None,
-                format!(
-                    "Conseiller désactivé (mode off). {} élément(s) Inbox ouverts à trier manuellement.",
-                    open_items.len()
-                ),
+                summary,
             ));
         };
 
@@ -136,15 +144,32 @@ impl AdvisorEngine {
         let hybrid = self.memory.hybrid_search(project_id, &query, 5).await.ok();
 
         let Some(client) = self.build_client_if_enabled(&pack)? else {
-            let vault_count = hybrid.as_ref().map_or(0, |h| h.vault_hits.len());
+            let hits = hybrid
+                .as_ref()
+                .map(|h| h.vault_hits.as_slice())
+                .unwrap_or_default();
+            let mut summary = format!(
+                "Conseiller désactivé (mode off). {} pour vérification manuelle{}",
+                count_label(
+                    hits.len(),
+                    "extrait du vault rapproché",
+                    "extraits du vault rapprochés"
+                ),
+                if hits.is_empty() { "." } else { " :" }
+            );
+            for hit in hits {
+                summary.push_str(&format!(
+                    "\n- {}#{} : {}",
+                    hit.path,
+                    hit.heading,
+                    one_line_excerpt(&hit.excerpt, 160)
+                ));
+            }
             return Ok(self.disabled_report(
                 project_id,
                 AdvisorRoleKind::Contradictions,
                 Some(task.id),
-                format!(
-                    "Conseiller désactivé (mode off). {} extrait(s) du vault rapprochés pour vérification manuelle.",
-                    vault_count
-                ),
+                summary,
             ));
         };
 
@@ -195,29 +220,50 @@ impl AdvisorEngine {
             .evaluate_transition(project_id, task_id, TaskState::Clos)?;
         let rules = self.protocol.matching_rules_for_task(&task)?;
 
+        let blocking_waits = if readiness.blocking_wait_ids.is_empty() {
+            "aucune".to_string()
+        } else {
+            readiness.blocking_wait_ids.join(", ")
+        };
+
         let Some(client) = self.build_client_if_enabled(&pack)? else {
+            let mut summary = format!(
+                "Conseiller désactivé (mode off). Clôture prête : {} • {} • {}.",
+                if readiness.ready { "oui" } else { "non" },
+                count_label(readiness.gates.len(), "porte évaluée", "portes évaluées"),
+                count_label(
+                    readiness.blocking_wait_ids.len(),
+                    "attente bloquante",
+                    "attentes bloquantes"
+                )
+            );
+            for gate in &readiness.gates {
+                summary.push_str(&format!(
+                    "\n- porte {} : {}",
+                    gate.gate_id,
+                    gate.status.as_str()
+                ));
+            }
+            if !readiness.blocking_wait_ids.is_empty() {
+                summary.push_str(&format!("\n- attentes bloquantes : {blocking_waits}"));
+            }
             return Ok(self.disabled_report(
                 project_id,
                 AdvisorRoleKind::DevilsAdvocate,
                 Some(task.id),
-                format!(
-                    "Conseiller désactivé (mode off). Clôture prête={} | {} porte(s) évaluée(s) | {} attente(s) bloquante(s).",
-                    readiness.ready,
-                    readiness.gates.len(),
-                    readiness.blocking_wait_ids.len()
-                ),
+                summary,
             ));
         };
 
         let mut prompt = format!(
-            "Tâche {} [{} | {}] : {}\nDescription : {}\nClôture prête (moteur déterministe) : {}\nAttentes bloquantes ouvertes : {:?}\nRègles actives :\n",
+            "Tâche {} [{} | {}] : {}\nDescription : {}\nClôture prête (moteur déterministe) : {}\nAttentes bloquantes ouvertes : {}\nRègles actives :\n",
             task.id,
             task.profile.as_str(),
             task.state.as_str(),
             task.title,
             task.description,
-            readiness.ready,
-            readiness.blocking_wait_ids
+            if readiness.ready { "oui" } else { "non" },
+            blocking_waits
         );
         for rule in rules {
             prompt.push_str(&format!("- [{}] {}\n", rule.id, rule.instruction));
@@ -253,13 +299,13 @@ impl AdvisorEngine {
             .list_open_waits(project_id, Some(task_id), 20)?;
 
         let deterministic_summary = format!(
-            "Reprise {} [état={}, précédent={:?}, branche={:?}, commit={:?}, prochaine_action={:?}, attentes_ouvertes={}]",
+            "Reprise {} — état : {} (précédent : {})\nBranche : {} • commit de base : {}\nProchaine action : {}\nAttentes ouvertes : {}",
             task.id,
             task.state.as_str(),
-            task.previous_state.map(TaskState::as_str),
-            task.git_branch,
-            task.base_commit,
-            task.next_action,
+            task.previous_state.map_or("aucun", TaskState::as_str),
+            task.git_branch.as_deref().unwrap_or("non renseignée"),
+            task.base_commit.as_deref().unwrap_or("non renseigné"),
+            task.next_action.as_deref().unwrap_or("non renseignée"),
             waits.len()
         );
 
@@ -330,10 +376,10 @@ impl AdvisorEngine {
             .unwrap_or_default();
 
         let deterministic_plan = format!(
-            "Plan JiT Catching Tests pour {} ({}, profil={}) :\n\
-             1. Frontières de sécurité & rôles (D010) : tenter l'opération avec rôle `agent` sans privilège `human` et sans jeton Bearer OIDC -> doit échouer (401/403).\n\
-             2. Isolation multi-projets (D011) : tenter d'accéder ou muter cette ressource via un autre `project_id` -> doit renvoyer 404 sans effet de bord.\n\
-             3. Concurrence & invariants (D013) : soumettre 2 mutations parallèles avec la même `expected_version` -> exactement 1 succès, 1 conflit 409.\n\
+            "Plan JiT Catching Tests pour {} ({}, profil {}) :\n\
+             1. Frontières de sécurité & rôles (D010) : tenter l'opération avec rôle `agent` sans privilège `human` et sans jeton Bearer OIDC → doit échouer (401/403).\n\
+             2. Isolation multi-projets (D011) : tenter d'accéder ou muter cette ressource via un autre `project_id` → doit renvoyer 404 sans effet de bord.\n\
+             3. Concurrence & invariants (D013) : soumettre 2 mutations parallèles avec la même `expected_version` → exactement 1 succès, 1 conflit 409.\n\
              4. Entrées adverses & fuzz : chaînes vides, caractères de contrôle, path traversal (`../`), wildcards glob multiples (`a*b*c`).\n\
              Règles actives ({}) : {}\n\
              Symboles impactés détectés ({}) :\n{}\n\
@@ -449,5 +495,47 @@ impl AdvisorEngine {
             summary,
             usage: None,
         }
+    }
+}
+
+/// Accord en nombre des synthèses déterministes : « 1 porte évaluée », « 2 portes évaluées »
+/// (en français, 0 et 1 restent au singulier).
+fn count_label(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count > 1 { many } else { one })
+}
+
+/// Ramène un extrait sur une seule ligne, bornée à `max_chars` caractères : la synthèse est
+/// affichée telle quelle dans l'interface et renvoyée aux agents.
+fn one_line_excerpt(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max_chars {
+        return line;
+    }
+    let mut short: String = line.chars().take(max_chars).collect();
+    short.push('…');
+    short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count_label, one_line_excerpt};
+
+    #[test]
+    fn count_label_agrees_in_number() {
+        assert_eq!(count_label(0, "porte", "portes"), "0 porte");
+        assert_eq!(count_label(1, "porte", "portes"), "1 porte");
+        assert_eq!(count_label(2, "porte", "portes"), "2 portes");
+    }
+
+    #[test]
+    fn one_line_excerpt_flattens_and_bounds_text() {
+        assert_eq!(
+            one_line_excerpt("  une\n ligne\t courte ", 40),
+            "une ligne courte"
+        );
+        let long = "é".repeat(50);
+        let short = one_line_excerpt(&long, 10);
+        assert_eq!(short.chars().count(), 11);
+        assert!(short.ends_with('…'));
     }
 }
