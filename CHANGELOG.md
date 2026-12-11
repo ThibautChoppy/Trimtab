@@ -7,22 +7,56 @@ Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 ### Ajouté
 - **Édition de licence et feature flags** (`src/licensing/`, migration `0005_licensing_reports.sql`) :
   - Éditions `personal` (défaut, gratuite) et `commercial` via `TRIMTAB_EDITION` ; licence déclarée (`TRIMTAB_LICENSEE`, `TRIMTAB_LICENSE_ID`, `TRIMTAB_LICENSE_EXPIRES_AT`, `TRIMTAB_LICENSE_ENTITLEMENTS`) derrière un trait `LicenseProvider` prêt pour une licence signée.
-  - Catalogue statique de flags (`self_report.bugs`, `self_report.security`, `module.exec`, `module.design`, `module.forge`, `module.radar`) évalué selon l'édition, les droits de licence et les surcharges du groupe administrateur (`feature_flag_overrides`). Les outils MCP `design_*` et `exec_*` respectent déjà leur flag de module.
+  - Licence validée au démarrage : une édition, un droit ou une échéance inconnus arrêtent le serveur au lieu de changer d'édition en silence ; l'échéance est appliquée.
+  - Catalogue statique de flags (`self_report.bugs`, `self_report.security`, `module.exec`, `module.design`, `module.forge`, `module.radar`) évalué selon l'édition, les droits de licence et les surcharges du groupe administrateur (`feature_flag_overrides`).
+  - Modules réellement verrouillés hors licence : `402 not_entitled` sur l'API, refus sur le MCP et la CLI, worker de réplication suspendu, entrée de menu verrouillée dans l'interface.
   - Groupe administrateur `TRIMTAB_ADMIN_GROUP` (défaut `administrateur`) lu dans `TRIMTAB_OIDC_GROUPS_CLAIM` (défaut `groups`) et dans les rôles OIDC ; sans OIDC, tout humain est administrateur.
   - Routes `GET /v1/system/licence`, `PUT /v1/system/flags/{flag_key}` (409 si verrouillé, 403 hors groupe), `licensing` dans `/healthz`.
-- **Rapport automatique sur Trimtab lui-même** (`src/reporting/`) : audité (filtre anti-fuite `exec::redact`, champs bornés), vérifié (reproduction, version en service, empreinte SHA-256 anti-doublon), documenté (corps Markdown prêt). Publication par l'agent avec sa propre identité GitHub : issue publique pour un bug, **GitHub Security Advisory privé** pour une faille (URL d'issue refusée).
-  - Obligatoire et verrouillé en édition personnelle ; coupé par défaut en édition commerciale, activable par le groupe administrateur.
+- **Rapport automatique sur Trimtab lui-même** (`src/reporting/`) :
+  - *Audité* : masquage des secrets (`exec::redact`), puis filtre de confidentialité (`reporting::privacy`) qui retire adresses IP et MAC, noms d'hôte, e-mails et noms de compte ; champs bornés ; corps Markdown inerte (chaque champ fourni par l'agent est cité dans un bloc de code).
+  - *Vérifié* : reproduction exigée, version en service, empreinte SHA-256 anti-doublon, quotas horaire et journalier (`429`).
+  - *Documenté* : issue publique pour un bug, **GitHub Security Advisory privé** pour une faille. Une URL d'issue est refusée pour un rapport de sécurité et une faille déclarée comme bug est requalifiée vers le canal privé ; le contenu d'un signalement de sécurité est réservé à son auteur et aux administrateurs.
+  - *Publié avec l'identité GitHub de l'utilisateur*, jamais avec un jeton du mainteneur : commande `gh` constante (corps dans un fichier JSON, aucune donnée du rapport n'atteint un shell), ou publication par l'instance si l'utilisateur lui confie son propre jeton (`TRIMTAB_GITHUB_TOKEN_FILE`, hôte figé, redirections refusées).
+  - Obligatoire et verrouillé en édition personnelle, sans dépendre de la base ; coupé par défaut en édition commerciale, activable par le groupe administrateur.
   - 3 outils MCP (`report_trimtab_issue`, `confirm_trimtab_report`, `list_trimtab_reports`, **44 outils** au total), routes `/v1/system/reports`, `instructions` au handshake MCP et règles JIT `trimtab.self_report.*` (`must`) dans chaque `get_task_context`.
-- **Onboarding du premier lancement** : 4 étapes (bienvenue, édition, rapport automatique, acceptation) ; acceptation par un humain uniquement, version des conditions `1.8.1` (`POST /v1/system/onboarding/accept`).
-- **Vue « Licence & confiance »** : édition, flags avec interrupteurs (verrouillés en or), modules, historique des rapports ; puce d'édition dans la barre latérale et bandeau « Rapport automatique actif » sur la vue d'ensemble.
-- Essais : lot `tests/lot17_v1_8_1_licence_reports.rs` et essais unitaires `licensing` / `reporting`.
+  - Formulaire d'issue dédié (`.github/ISSUE_TEMPLATE/rapport-automatique.yml`).
+- **Accueil du premier lancement** : 4 étapes (bienvenue, édition, rapport automatique, acceptation). Seul un humain peut accepter (`POST /v1/system/onboarding/accept`) ; l'accueil se referme avec un rappel persistant et se relit en lecture seule.
+- **Vue « Licence & confiance »** : édition, état de la licence, flags avec interrupteurs (verrouillés en or), modules, historique et détail des rapports (audit, corps, publication, confirmation de l'URL).
+- **Sauvegarde** : l'export JSON porte l'état d'instance (conditions acceptées, surcharges de flags, rapports) dans une section facultative `instance`, réservée au groupe administrateur à l'export comme à la restauration.
+- **CI** : audit des dépendances (`cargo audit`), lint de la variante `onnx-embed`, compilations `--locked`, actions épinglées par empreinte de commit.
+- Essais : lot `tests/lot17_v1_8_1_licence_reports.rs`, essais unitaires `licensing` et `reporting` (moteur, confidentialité, publication), droits OIDC réels (jetons signés) sur toutes les nouvelles routes, non-régression de l'interface.
 
 ### Modifié
 - **Refonte visuelle Noir, Blanc, Or, Violet** (`tokens.css` réécrit, nouvelle couche `@layer experience`) : violet pour l'action et le focus, or pour la signature et les états de confiance, dégradé de marque or → violet, fond noir absolu ou blanc papier, contrastes AA, transitions de vues respectant `prefers-reduced-motion`.
+- **Graphe de code** : disposition isotrope (la portée de répulsion correspond au voisinage réellement parcouru, les nœuds ne s'alignent plus en quadrillage), « Tout voir » cadre le graphe sans passer sous la légende, la fiche d'un symbole ne recouvre plus la légende, les pastilles de territoires restent entières dans la scène.
+- **Carte vectorielle** : légende en colonne dans la scène, cadrage calculé sur le nuage réellement affiché, scène ajustée à la hauteur restée libre (les résultats du télescope ne poussent plus la carte hors de l'écran), étiquette du phare sur une pastille lisible dans les deux thèmes, halo du télescope sans graduation trompeuse, libellés de couleur et de périmètre en clair.
+- **Vues 3D** (graphe et carte) : « Tout voir » cadre la silhouette vue sous l'angle courant au lieu d'une sphère englobante ; le nuage remplit la scène, légende comprise (`fitOrbitCamera`, calcul exact par recherche convexe).
+- **Graphe et carte au doigt** : les deux scènes suivent les événements pointeur (souris, stylet, doigt). Un doigt déplace ou fait tourner la vue, deux doigts zooment et déplacent, toucher un nœud ouvre sa fiche (`PinchTracker`).
+- **Conseiller et veille** : synthèses déterministes rédigées (accords en nombre, listes lisibles, libellés de rôle), résumés de veille sur une ligne, sans balisage ni empreinte de commit en tête de puce, adresses de demandes de fusion et de tickets réduites à leur référence (`#42`), définitions de liens de référence écartées.
+- **Mémoire** : les extraits de vault sont coupés au mot entier et suivis de points de suspension.
+- **Journal d'audit** : sans filtre, les événements les plus récents arrivent en premier ; l'historique d'une entité reste chronologique. Le journal et le fil d'activité affichent l'heure du navigateur, l'horodatage UTC exact reste en infobulle.
+- Nombres et pluriels au format français dans toute l'interface (`3 000 nœuds`, `0,70`).
 - `ActorContext` porte les groupes OIDC vérifiés.
+- Dépendances : `jsonwebtoken` 9 → 12 (backend `rust_crypto`, sans chaîne de compilation C), `rusqlite` 0.33 → 0.44, `tract-onnx` 0.21 → 0.23 ; sept avis OSV/RustSec levés. Exception documentée dans `.cargo/audit.toml` (`unsafe-libyaml`, non maintenu, sans vulnérabilité connue).
+- `compose.yaml` transmet `TRIMTAB_LICENSE_ENTITLEMENTS`, `TRIMTAB_LICENSE_EXPIRES_AT` et `TRIMTAB_GITHUB_TOKEN_FILE`.
+- Documentation : README illustré par de nouvelles captures, schéma d'architecture aux couleurs de la refonte, adresses d'exemple prises dans la plage de documentation `192.0.2.0/24` (RFC 5737).
 
-### Non inclus
-- Les tables `instance_settings`, `feature_flag_overrides` et `trimtab_reports` sont sauvegardées par le snapshot SQLite mais pas encore par l'export JSON portable.
+### Sécurité
+- **Masquage des secrets étendu** (`exec::redact`) : en-têtes `Cookie`, `Set-Cookie`, `Authorization` et `Proxy-Authorization` masqués jusqu'en fin de ligne, clés à tiret (`X-Api-Key`, `api-key`), identifiants embarqués dans une URL (`scheme://user:pass@hôte`), jetons Slack, Google, Stripe, npm, Hugging Face, Docker, PyPI, DigitalOcean et SendGrid.
+- **En-têtes de réponse** : `X-Frame-Options`, `frame-ancestors`, `X-Content-Type-Options: nosniff` et `Referrer-Policy` sur toutes les réponses ; liens externes sans `Referer`.
+- URL de confirmation d'un rapport strictes et canoniques, première confirmation conservée (`409`).
+- L'acceptation des conditions n'est jamais réécrite ; l'identifiant de licence n'est montré qu'aux administrateurs.
+- `Cargo.lock` obligatoire et compilations `--locked` dans le `Dockerfile`.
+
+### Corrigé
+- OpenPencil sous Windows : un port fermé était classé « délai dépassé » et le mode `auto` ne basculait pas vers le headless (lot 15).
+- Packs : un chemin enraciné sans lettre de lecteur (`/vault`, `/design`) est traité comme un chemin de conteneur et confiné sous la racine autorisée, comme sous Linux.
+- Sauvegarde : l'empreinte accepte de nouveau les exports antérieurs à la v1.7.0, calculés sans `exec_runs`.
+- Graphe sur téléphone et tablette : la scène retrouve sa hauteur (elle retombait à 180 px), la ligne d'état passe à la ligne au lieu de pousser les boutons hors de l'écran, le tiroir de réglages démarre fermé sur petit écran, « Tout voir » fait tenir tout le graphe dans une scène étroite.
+- Légendes sur téléphone : celles du graphe et de la carte vectorielle tiennent sur une ligne qui défile au doigt, au lieu de recouvrir la scène.
+- Journal d'audit sous 900 px : chaque événement devient une fiche, au lieu d'un tableau dont la colonne « Détails » s'écrasait sur plusieurs centaines de pixels.
+- Accueil sur téléphone : « Retour » et le bouton principal se partagent la ligne au lieu de déborder.
+- Accessibilité : anneau de focus plein (au moins 3:1 dans les deux thèmes), texte en dégradé lisible en thème clair, progression de l'accueil annoncée aux lecteurs d'écran, messages longs visibles en entier.
 
 ## [1.8.0] — 2026-12-11
 
@@ -35,7 +69,7 @@ Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
   - `--build-arg WITH_OPENPENCIL=false` construit l'image sans OpenPencil ni bibliothèques GL.
   - Cible d'essai `openpencil-check` (jamais publiée) : exécute le lot 16 avec le vrai binaire dans le runtime.
   - Licence MIT et notices de polices copiées sous `/usr/share/doc/openpencil/` ; `NOTICE` complété.
-  - Procédure de montée de version d'OpenPencil : README, recette H.3.
+  - Procédure de montée de version d'OpenPencil : README, recette F.
 - **Mode réel du studio partout** : `design_status` indique `headless` (binaire présent, GUI absente) avec la raison et la version détectée ; `/healthz` expose par projet `state` (`disabled` / `headless` / `live` / `unreachable`, sans sonde réseau), `binary` et `version` ; `trimtab doctor` affiche `projet:headless(ro, openpencil 0.9.1)`.
 - **Détection de version bornée** (5 s, mise en cache, préchauffée au démarrage de `serve`) : poignée de main `initialize` headless sur un `.op` minimal temporaire, repli `op --version`. `openpencil-desktop --version` ouvre une fenêtre et échoue sans écran : il n'est pas utilisé.
 - Exemple `docs/exemples/carte.op` et bloc commenté « headless en conteneur » dans `packs/default/design.example.yaml`.
