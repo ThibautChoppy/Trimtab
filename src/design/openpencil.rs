@@ -147,13 +147,16 @@ impl OpenPencilAdapter {
         }
 
         let resp = req.send().await.map_err(|e| {
-            if e.is_timeout() {
+            // L'échec de connexion se teste AVANT le délai : selon l'OS, un port fermé est
+            // refusé tout de suite (Linux) ou n'aboutit qu'au délai de connexion (Windows).
+            // Dans les deux cas le serveur est absent, et le mode auto doit basculer en headless.
+            if e.is_connect() {
+                DesignError::Unreachable(format!("serveur OpenPencil absent sur {}", ep.url))
+            } else if e.is_timeout() {
                 DesignError::Timeout(format!(
                     "délai dépassé ({} ms) lors de l'appel OpenPencil '{tool}' sur {}",
                     spec.timeout_ms, ep.url
                 ))
-            } else if e.is_connect() {
-                DesignError::Unreachable(format!("serveur OpenPencil absent sur {}", ep.url))
             } else {
                 DesignError::Transport(format!("erreur HTTP OpenPencil sur {} : {e}", ep.url))
             }

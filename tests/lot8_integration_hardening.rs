@@ -28,6 +28,13 @@ use trimtab::pack::PackRegistry;
 use trimtab::security::OidcConfig;
 use trimtab::storage::Database;
 
+/// URL `file://` portable : sous Windows, `C:\…` devient `file:///C:/…`. Les barres inverses
+/// seraient lues comme des échappements dans un scalaire YAML entre guillemets.
+fn file_url(path: &Path) -> String {
+    let unix_like = path.display().to_string().replace('\\', "/");
+    format!("file:///{}", unix_like.trim_start_matches('/'))
+}
+
 fn setup_default_pack(root: &Path) -> Arc<PackRegistry> {
     let packs_dir = root.join("packs");
     let proj_dir = packs_dir.join("default");
@@ -597,9 +604,9 @@ async fn replication_worker_processes_due_retries_and_shuts_down_cleanly() {
     std::fs::write(
         proj_dir.join("repos.yaml"),
         format!(
-            "version: 1\nrepositories:\n  - id: app\n    source:\n      provider: generic_git\n      clone_url: \"file://{}\"\n      repo: \"org/app\"\n    mirrors:\n      - id: m1\n        provider: generic_git\n        clone_url: \"file://{}\"\n        repo: \"backup/app\"\n        triggers: [push]\n        branches: [\"main\"]\n        retry_max_attempts: 3\n",
-            src_bare.display(),
-            mir_bare.display()
+            "version: 1\nrepositories:\n  - id: app\n    source:\n      provider: generic_git\n      clone_url: \"{}\"\n      repo: \"org/app\"\n    mirrors:\n      - id: m1\n        provider: generic_git\n        clone_url: \"{}\"\n        repo: \"backup/app\"\n        triggers: [push]\n        branches: [\"main\"]\n        retry_max_attempts: 3\n",
+            file_url(&src_bare),
+            file_url(&mir_bare)
         ),
     )
     .expect("repos");
@@ -758,7 +765,7 @@ repositories:
   - id: repo-one
     source:
       provider: generic_git
-      clone_url: "file://{}"
+      clone_url: "{}"
       repo: "org/repo-one"
     codegraph:
       enabled: true
@@ -766,21 +773,21 @@ repositories:
   - id: repo-two
     source:
       provider: generic_git
-      clone_url: "file://{}"
+      clone_url: "{}"
       repo: "org/repo-two"
     codegraph:
       enabled: true
   - id: repo-disabled
     source:
       provider: generic_git
-      clone_url: "file://{}"
+      clone_url: "{}"
       repo: "org/repo-disabled"
     codegraph:
       enabled: false
 "#,
-            r1.display(),
-            r2.display(),
-            r3.display()
+            file_url(&r1),
+            file_url(&r2),
+            file_url(&r3)
         ),
     )
     .expect("repos");

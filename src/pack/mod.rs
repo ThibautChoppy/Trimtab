@@ -283,6 +283,15 @@ fn resolve_safe_pack_file(dir: &Path, rel: &str) -> Result<PathBuf, PackError> {
     Ok(dir.join(rel_path))
 }
 
+/// Vrai pour un chemin absolu ou seulement enraciné (`/vault`).
+///
+/// Les packs décrivent des chemins de conteneur. Sous Windows, `/vault` est enraciné sans être
+/// absolu (aucune lettre de lecteur) : le classer « relatif » le ferait refuser à tort, alors que
+/// le confinement sous la racine autorisée s'applique de la même façon sur tous les systèmes.
+pub(crate) fn is_rooted_path(path: &Path) -> bool {
+    path.is_absolute() || path.has_root()
+}
+
 /// Valide un champ `vault_dir` de `pack.yaml` contre tout path-traversal (`..`, nul, chemins absolus hors racine autorisée).
 /// - Chemin relatif (ex. `vault`, `docs/vault`) : résolu strictement sous le dossier du pack.
 /// - Chemin absolu (ex. `/vault`, `/vault/mon-projet`) : autorisé uniquement sous `TRIMTAB_VAULT_ROOT` (défaut `/vault`).
@@ -302,7 +311,7 @@ pub fn resolve_safe_vault_dir(pack_dir: &Path, raw: &str) -> Result<PathBuf, Pac
         }
     }
 
-    if candidate.is_absolute() {
+    if is_rooted_path(candidate) {
         let allowed_root_str = std::env::var("TRIMTAB_VAULT_ROOT")
             .ok()
             .map(|s| s.trim().to_string())

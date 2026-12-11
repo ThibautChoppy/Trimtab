@@ -21,6 +21,13 @@ use trimtab::pack::PackRegistry;
 use trimtab::security::OidcConfig;
 use trimtab::storage::Database;
 
+/// URL `file://` portable : sous Windows, `C:\…` devient `file:///C:/…`. Les barres inverses
+/// seraient lues comme des échappements dans un scalaire YAML entre guillemets.
+fn file_url(path: &Path) -> String {
+    let unix_like = path.display().to_string().replace('\\', "/");
+    format!("file:///{}", unix_like.trim_start_matches('/'))
+}
+
 fn run_git(repo: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     let out = Command::new("git")
         .arg("-C")
@@ -130,13 +137,13 @@ repositories:
   - id: app-core
     source:
       provider: forgejo
-      clone_url: "file://{}"
+      clone_url: "{}"
       repo: "org/app-core"
       webhook_secret_env: "{env_name}"
     mirrors:
       - id: backup-mirror
         provider: generic_git
-        clone_url: "file://{}"
+        clone_url: "{}"
         repo: "backup/app-core"
         triggers: [ci_green]
         branches: ["main"]
@@ -144,8 +151,8 @@ repositories:
     codegraph:
       enabled: true
 "#,
-        source_bare.display(),
-        mirror_bare.display()
+        file_url(&source_bare),
+        file_url(&mirror_bare)
     );
 
     let state = build_pack_and_state(tmp.path(), &repos_yaml).expect("state");
@@ -357,20 +364,20 @@ repositories:
   - id: div-repo
     source:
       provider: generic_git
-      clone_url: "file://{}"
+      clone_url: "{}"
       repo: "org/div-repo"
     mirrors:
       - id: distant-mirror
         provider: generic_git
-        clone_url: "file://{}"
+        clone_url: "{}"
         repo: "remote/div-repo"
         triggers: [push]
         branches: ["main"]
     codegraph:
       enabled: true
 "#,
-        source_bare.display(),
-        mirror_bare.display()
+        file_url(&source_bare),
+        file_url(&mirror_bare)
     );
 
     let state = build_pack_and_state(tmp.path(), &repos_yaml).expect("state");

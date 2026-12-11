@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::pack::PackError;
+use crate::pack::{is_rooted_path, PackError};
 
 pub const DEFAULT_DESIGN_TIMEOUT_MS: u64 = 15_000;
 const MIN_DESIGN_TIMEOUT_MS: u64 = 200;
@@ -134,7 +134,7 @@ pub fn resolve_safe_design_root(pack_dir: &Path, raw: &str) -> Result<PathBuf, P
         }
     }
 
-    if candidate.is_absolute() {
+    if is_rooted_path(candidate) {
         let allowed_root_str = std::env::var("TRIMTAB_DESIGN_ROOT")
             .ok()
             .map(|s| s.trim().to_string())
@@ -178,7 +178,7 @@ fn resolve_safe_port_file(pack_dir: &Path, raw: &str) -> Result<PathBuf, PackErr
             )));
         }
     }
-    if candidate.is_absolute() {
+    if is_rooted_path(candidate) {
         Ok(candidate.to_path_buf())
     } else {
         Ok(pack_dir.join(candidate))
