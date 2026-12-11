@@ -1,24 +1,216 @@
-# Trimtab
+<p align="center">
+  <img src="docs/assets/hero-banner.jpg" alt="Trimtab — Deterministic AI Agent Governance & Code Graph Engine" width="100%">
+</p>
 
-**Trimtab** est un moteur multi-projets léger et 100 % dockerisé (Rust + SQLite WAL + Qdrant) qui :
-1. **Cadre vos agents IA** (machine à états à portes vérifiées, boîte d'attentes humaine non contournable, Inbox, urgences Push/Pop) ;
-2. **Maintient votre graphe de code AST (9 langages)** et la **mémoire vectorielle Qdrant** sans bind-mount de dépôts ;
-3. **Réplique vos dépôts multi-forges** (9 providers Git : Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git) avec garde-fou anti-force-push ;
-4. **Fournit un Conseiller Cognitif & un Agent de Veille Technologique (« Tech Radar »)** strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées et veille releases/dépôts émergents ;
-5. **Offre un vrai Step 0 Néophyte clé en main** : création/édition guidée de projets depuis l'UI Web (`/data/packs`), template open-source de Vault Projet Obsidian (`templates/project-vault/`), et copie 1 clic `AGENTS.md` / `CLAUDE.md` & snippet MCP ;
-6. **Connecte un Studio de Design vectoriel local-first 100 % Rust** (`ZSeven-W/openpencil` v0.9.x, MIT, `wgpu`, fichiers JSON `.op` Git-first) via une **façade MCP curatée de 9 outils `design_*`** (Live HTTP + fallback Headless 0 Mo RAM au repos + `record_evidence` auto, `read_only` par défaut).
+<h1 align="center">Trimtab</h1>
 
-> **Source-Available (double licence)** : gratuit pour un usage privé, personnel, académique ou non commercial sous [**PolyForm Noncommercial License 1.0.0**](LICENSE) (voir [NOTICE](NOTICE)). Toute utilisation commerciale ou en entreprise requiert une [**licence commerciale**](COMMERCIAL-LICENSE.md).
+<p align="center">
+  <strong>Trimtab garde vos agents IA (Claude, Cursor, Codex, Antigravity…) dans un flux déterministe : tâches, portes de preuve et validations humaines non contournables.</strong><br>
+  Il leur sert le juste contexte au bon moment — graphe de code AST, mémoire vectorielle et vaults Obsidian — dans un binaire Rust léger, sans CDN, en local comme sur serveur souverain.
+</p>
+
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.0-0EA5E9?style=flat-square" alt="Version v1.8.0"></a>
+  <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
+  <img src="https://img.shields.io/badge/Rust-unsafe%20forbid-F97316?style=flat-square&logo=rust&logoColor=white" alt="Rust unsafe forbid">
+  <img src="https://img.shields.io/badge/MCP-41%20outils-6366F1?style=flat-square" alt="MCP 41 outils">
+  <img src="https://img.shields.io/badge/Docker-100%25%20reproductible-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-10B981?style=flat-square" alt="PolyForm Noncommercial 1.0.0"></a>
+  <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-Licence%20dédiée-8B5CF6?style=flat-square" alt="Licence commerciale"></a>
+  <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/by-CloudToDoor.fr-0B0E14?style=flat-square&logo=cloudflare&logoColor=22D3EE" alt="CloudToDoor"></a>
+</p>
+
+<p align="center">
+  <a href="#galerie">Galerie</a> ·
+  <a href="#demarrage-rapide">Démarrage rapide</a> ·
+  <a href="#apercu-de-linterface">Aperçu UI</a> ·
+  <a href="#architecture--fonctionnement">Architecture</a> ·
+  <a href="#guide-5-minutes">Guide 5 minutes</a> ·
+  <a href="#recettes-pretes-a-copier">Recettes</a> ·
+  <a href="#ecosysteme-cloudtodoor">CloudToDoor</a> ·
+  <a href="#licence-securite--contributions">Licence</a>
+</p>
+
+<a id="galerie"></a>
+<p align="center">
+  <img src="docs/captures/graphe-code-2d.png" alt="Trimtab — Graphe de code 2D multi-dépôts : 30 660 nœuds rendus en WebGL2, lentille Dépôts et halos par dépôt" width="100%">
+  <br>
+  <sub><em>Graphe de code vivant : 30 660 nœuds multi-dépôts rendus en WebGL2, sans CDN — lentille « Dépôts » et halos par dépôt.</em></sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/captures/carte-vectorielle-3d.png" alt="Nuage vectoriel du code projeté en UMAP 3D" width="100%">
+      <br><sub><strong>Nuage 3D</strong> — embeddings 4096D du code en UMAP 3D, communautés Louvain nommées.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/captures/carte-vectorielle-bi-espace.png" alt="Carte vectorielle Bi-Espace : code et vaults Obsidian dans le même espace UMAP 2D" width="100%">
+      <br><sub><strong>Bi-Espace</strong> — code et vaults Obsidian dans un même nuage : dérive code ↔ doc visible d'un coup d'œil.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/captures/carte-vectorielle-vaults.png" alt="Carte vectorielle de l'espace Vaults : notes Obsidian regroupées par communautés" width="100%">
+      <br><sub><strong>Vaults</strong> — la mémoire documentaire, regroupée en communautés thématiques.</sub>
+    </td>
+  </tr>
+</table>
+
+<a id="demarrage-rapide"></a>
+## Démarrage rapide
+
+Seul prérequis : Docker (Desktop ou Engine + Compose).
+
+```bash
+git clone https://github.com/ThibautChoppy/Trimtab.git && cd Trimtab
+cp .env.example .env
+docker compose up -d --build
+```
+
+Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `http://127.0.0.1:7420/mcp`. Pas à pas détaillé, Windows compris : [Guide 5 minutes](#guide-5-minutes).
 
 ---
 
+> **Pourquoi « Trimtab » ?** Sur un navire ou un avion, le *trim tab* (compensateur) est une minuscule surface placée à l'arrière du gouvernail : un effort minime suffit à orienter toute la masse sans dérive. **Trimtab** joue ce rôle auprès de vos agents IA (Claude, Antigravity, Cursor, Codex, etc.) : un noyau procédural 100 % déterministe, léger et non contournable qui cadre le flux, prémâche le contexte juste-à-temps et garde l'humain aux commandes.
+>
+> **Conçu par [Thibaut CHOPPY](https://github.com/ThibautChoppy) dans le cadre de [CloudToDoor](https://cloudtodoor.fr)** — *Source-Available (double licence)* : **gratuit** pour tout usage privé, personnel, académique ou non commercial ([`PolyForm Noncommercial 1.0.0`](LICENSE)), **licence commerciale** requise pour tout usage professionnel ou en entreprise ([`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md)).
+
+---
+
+## En un coup d'œil
+
+| Capacité | Détails clés |
+|---|---|
+| **1. Noyau Protocole Déterministe** | Machine à états (`triage → plan → execution → verification → clos`), portes vérifiées (`record_evidence`), boîte d'attentes humaine non contournable (`human` vs `agent`), Inbox, interruptions Push/Pop, contexte JSON *Just-In-Time* (JIT). |
+| **2. Graphe AST & Mémoire Sémantique** | Indexation incrémentale **Tree-sitter 9 langages** (Rust, TS, JS, Python, Go, C, C++, Java, C#) sans bind-mount de dépôt, **Qdrant** scopé par projet, pont **multi-vaults Obsidian**, visualiseur **WebGPU / WebGL2** 2D/3D (UMAP/PCA, communautés Louvain, blast radius, dérive Code ↔ Doc). |
+| **3. Conseiller Cognitif & Tech Radar** | Strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées, veille technologique et gestion VRAM **LM Studio / Ollama**. |
+| **4. Réplication Multi-Forges (9 providers)** | Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git — webhooks HMAC, clones éphémères `tmpfs`, garde-fou anti-force-push sur divergence. |
+| **5. Studio Design Local-First (V1.6.0)** | Façade MCP compacte de **9 outils `design_*`** vers [`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil) (100 % Rust, `wgpu`, fichiers `.op` Git-first), double transport Live HTTP + Headless 0 Mo RAM, `read_only` par défaut. |
+| **6. Exécution Distante Zero Trust (V1.7.0)** | Transport SSH Ed25519 durci (`*_FILE` uniquement, empreinte `known_host_fingerprint` épinglée), 3 classes (`read_only` / `write` / `privileged` `BECOME`), approbation humaine obligatoire avec `command_sha256`, TTL anti-rejeu et redaction anti-fuite de secrets. |
+
+---
+
+<a id="apercu-de-linterface"></a>
+## Aperçu de l'interface embarquée (0 CDN · Temps réel SSE)
+
+### Poste de pilotage, Kanban & Boîte d'attentes Zero Trust
+*Interface inspirée Apple HIG (thèmes **Obsidian Pro** & **Porcelain**), palette Spotlight `⌘K`, suivi SSE temps réel (« En direct »), KPI instantanés et validation humaine 1-clic.*
+
+<p align="center">
+  <img src="docs/assets/screenshot-cockpit.png" alt="Trimtab — Poste de pilotage, tâches et boîte d'attentes bloquantes" width="100%">
+</p>
+
+### Graphe de code vectoriel — 2D, 3D & recherche instantanée
+*Rendu instancié WebGPU / WebGL2 jusqu'à 35 000+ nœuds à 60 fps, sans CDN externe : communautés Louvain, enveloppes convexes, nommage TF-IDF hors-ligne, lentilles d'architecture et onde d'impact.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/graphe-code-reglages.png" alt="Graphe de code avec le panneau Réglages : recherche instantanée, recherche sémantique, filtres par dépôt et par type de symbole" width="100%">
+      <br><sub><strong>Réglages &amp; filtres</strong> — recherche instantanée ou sémantique, filtres par dépôt et par type de symbole.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/graphe-code-3d.png" alt="Vue orbitale 3D du graphe de code" width="100%">
+      <br><sub><strong>Vue orbitale 3D</strong> — le même graphe en volume, navigable à la souris.</sub>
+    </td>
+  </tr>
+</table>
+
+### Carte vectorielle & Télescope sémantique
+*Embeddings 4096D projetés en UMAP 2D/3D, communautés Louvain nommées, voisinage k-NN : le Télescope projette une requête en langage naturel et révèle ses plus proches voisins, code **et** documentation (nuages 3D, Bi-Espace et Vaults : voir [la galerie en tête](#galerie)).*
+
+<p align="center">
+  <img src="docs/captures/carte-vectorielle-telescope.png" alt="Carte vectorielle UMAP 2D : le Télescope sémantique projette « authentification OIDC » et affiche ses plus proches voisins code et doc" width="100%">
+  <br>
+  <sub><em>Requête « authentification OIDC » : le code et la documentation qui en parlent s'allument ensemble.</em></sub>
+</p>
+
+### Conseiller IA & Veille Tech Radar
+*Deux piliers strictement en lecture seule (`advisory_only: true`) : l'IA suggère, l'humain décide.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/conseiller-ia.png" alt="Bandeau Conseiller IA : JiT Catching Tests, Avocat du diable, Contradictions Vault, Brief de reprise, Triage Inbox" width="100%">
+      <br><sub><strong>Conseiller IA</strong> — JiT Catching Tests, avocat du diable, contradictions du vault, brief de reprise et triage de l'Inbox.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/veille-tech-radar.png" alt="Veille et Outils : catalogue de ressources approuvées et découvertes Tech Radar à trier" width="100%">
+      <br><sub><strong>Veille &amp; Tech Radar</strong> — catalogue approuvé et découvertes à trier en un clic : ressource, tâche ou ignorer.</sub>
+    </td>
+  </tr>
+</table>
+
+### Studio Design OpenPencil headless
+*OpenPencil v0.9.1 embarqué dans l'image Docker : mode headless, lecture seule par défaut, aucun port ouvert (voir la recette F dans [Recettes prêtes à copier](#recettes-pretes-a-copier)).*
+
+<p align="center">
+  <img src="docs/captures/studio-design-headless.png" alt="Carte Studio Design en mode headless : OpenPencil v0.9.1, lecture seule, aucun port ouvert" width="80%">
+</p>
+
+---
+
+<a id="architecture--fonctionnement"></a>
+## Architecture & fonctionnement
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Architecture globale Trimtab — Moteur Rust déterministe, 4 piliers, MCP et Zero Trust" width="100%">
+</p>
+
+### Cycle de vie déterministe & portes humaines non contournables
+
+```mermaid
+flowchart LR
+    T["triage"] --> P["plan"]
+    P -->|"portes: plan_valide + user_wait"| E["execution"]
+    E -->|"portes: fmt, clippy, tests"| V["verification"]
+    V -->|"portes: push, docs, validation"| C["clos"]
+
+    E -. "interruption urgente" .-> S["suspendue (Push/Pop)"]
+    S -. "reprise" .-> E
+
+    E -. "write / BECOME / décision" .-> W["en_attente_utilisateur"]
+    W -->|"approbation rôle human uniquement (OIDC/JWKS)"| E
+
+    style W fill:#451A03,stroke:#F59E0B,color:#FEF3C7
+    style C fill:#052E16,stroke:#10B981,color:#D1FAE5
+```
+
+### Séquence Agent IA ↔ Trimtab MCP ↔ Opérateur Humain
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Agent as Agent IA (Claude / Cursor / Antigravity)
+    participant MCP as Trimtab MCP (POST /mcp)
+    participant DB as SQLite WAL + Qdrant
+    participant Human as Opérateur Humain (UI / OIDC)
+
+    Agent->>MCP: claim_task + get_task_context (JIT)
+    MCP->>DB: Charge règles, portes suivantes, AST & mémoire scopés
+    DB-->>MCP: Paquet JSON compact
+    MCP-->>Agent: Contexte exact de l'étape courante
+
+    Agent->>MCP: exec_run (write / become: true) ou open_wait
+    MCP->>DB: Crée user_wait bloquante + empreinte command_sha256
+    MCP-->>Human: Événement temps réel SSE (badge BECOME / attente)
+
+    Note over Agent,MCP: Un acteur de rôle "agent" reçoit HTTP 403 s'il tente d'auto-approuver.
+
+    Human->>MCP: Approbation cryptographique (rôle human)
+    MCP->>DB: Vérifie SHA-256 + TTL + usage unique atomique
+    MCP-->>Agent: Résultat vérifié et redacté (zéro fuite de secret)
+```
+
+---
+
+<a id="guide-5-minutes"></a>
 ## Guide 5 minutes (sans connaître Docker, OpenBao ni Zitadel)
 
 ### Étape 1 — Prérequis (1 seule installation)
 Installez **Docker Desktop** (Windows/macOS) ou **Docker Engine + Compose** (Linux). Aucune installation de Rust n'est nécessaire.
 
 ### Étape 2 — Démarrer Trimtab en 1 commande
-Dans un terminal, à la racine du dépôt :
+À la racine du dépôt :
 
 ```powershell
 # 1. Copier la configuration par défaut (mode solo local)
@@ -28,23 +220,23 @@ Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
-*(Sous Linux/macOS, utilisez `cp .env.example .env` puis `docker compose up -d --build`.)*
+*(Sous Linux/macOS : `cp .env.example .env && docker compose up -d --build`.)*
 
 ### Étape 3 — Vérifier que tout est vert
 ```powershell
-# Auto-diagnostic complet en 1 commande
+# Auto-diagnostic complet en 1 commande (Linux/macOS : docker compose exec -T trimtab trimtab doctor)
 .\trimtab.cmd doctor
 ```
 
-Vous pouvez maintenant ouvrir :
+Points d'accès immédiats :
 - **Interface Web (Poste de pilotage & Admin)** : `http://127.0.0.1:7420/`
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (agents IA)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (41 outils agents IA)** : `http://127.0.0.1:7420/mcp`
 
 ### Étape 4 — Créer votre premier projet en 10 secondes (UI Web ou CLI + Vault Obsidian)
-- **Depuis l'UI Web (sans éditer de YAML)** : ouvrez `http://127.0.0.1:7420/`, cliquez sur **+ Projet** (onglet **Projets & Step 0**), suivez le parcours guidé en 6 étapes (gouvernance, règles sécurité, dépôts Git, vaults Obsidian, catalogue de ressources, inférence LM Studio/Ollama/OpenAI) avec validation live et rechargement à chaud, puis copiez en 1 clic `AGENTS.md` / `CLAUDE.md` et le snippet MCP. Les packs créés en UI sont persistés dans `/data/packs` et fusionnés sans écrasement silencieux avec `/config/packs:ro` (mutations réservées au rôle `human` sous OIDC).
+- **Depuis l'UI Web (sans éditer de YAML)** : ouvrez `http://127.0.0.1:7420/`, cliquez sur **+ Projet** (**Projets & Setup**), suivez le parcours guidé en 6 étapes (gouvernance, règles sécurité, dépôts Git, vaults Obsidian, catalogue de ressources, inférence LM Studio/Ollama/OpenAI) avec validation live et rechargement à chaud, puis copiez en 1 clic `AGENTS.md` / `CLAUDE.md` et le snippet MCP.
 - **Depuis la CLI avec Vault Projet Obsidian prêt à ouvrir** :
 ```powershell
 # Instancie .env, packs/mon-projet/ ET un Vault Obsidian complet (templates/project-vault/)
@@ -54,10 +246,11 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
 
 ---
 
+<a id="recettes-pretes-a-copier"></a>
 ## Recettes prêtes à copier
 
 ### A. Activer l'authentification OIDC / Zitadel (Web PKCE + rôles `human`/`agent`)
-1. Dans **Zitadel**, créez un projet avec les rôles `human` et `agent`, et une application **User Agent (PKCE)** :
+1. Dans **Zitadel** (ou Keycloak / tout IdP OIDC standard), créez un projet avec les rôles `human` et `agent`, et une application **User Agent (PKCE)** :
    - **Redirect URI** : `https://<votre-trimtab>/auth/callback` (ou `http://127.0.0.1:7420/auth/callback` en local)
    - Activez **Access Token JWT** et l'inclusion des rôles (`urn:zitadel:iam:org:project:roles`).
 2. Dans `.env` :
@@ -69,102 +262,54 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
    TRIMTAB_OIDC_AGENT_ROLE=agent
    ```
 3. Redémarrez (`docker compose up -d`) et vérifiez avec `.\trimtab.cmd doctor`.
-   - L'UI affiche automatiquement le bouton **« Se connecter (OIDC PKCE) »** (aucun toast `401` avant connexion ; le jeton Bearer manuel reste disponible dans « Mode avancé »).
-   - Par sécurité (D010), l'option CLI `--as-human` en écriture SQLite directe est automatiquement bloquée dès que `TRIMTAB_OIDC_ISSUER` est actif.
+   - L'UI bascule automatiquement sur **« Se connecter (OIDC PKCE) »** et l'option CLI `--as-human` en écriture SQLite directe est verrouillée automatiquement.
 
-### B. Secrets OpenBao / Docker secrets (`*_FILE`), Vault monté et Qdrant externe
-- **Secrets `*_FILE`** : montez votre dossier de secrets en lecture seule via `TRIMTAB_SECRETS_DIR=/chemin/secrets` (monté sur `/run/secrets:ro`). Pour toute variable `MON_SECRET` déclarée dans `repos.yaml` ou `inference.yaml`, Trimtab lit automatiquement `MON_SECRET_FILE` en priorité.
-- **Multi-vaults Obsidian & lecture MCP sécurisée** : montez vos vaults sous `TRIMTAB_VAULT_DIR=/chemin/vaults` (`/vault:ro`, confiné sous `TRIMTAB_VAULT_ROOT`), déclarez `vaults:` (`[{ id, name, path, role }]`, rétrocompatible avec `vault_dir:`) dans `pack.yaml`, puis :
+### B. Secrets OpenBao / Docker secrets (`*_FILE`), Multi-Vaults & Qdrant externe
+- **Secrets `*_FILE`** : montez votre répertoire de secrets en lecture seule via `TRIMTAB_SECRETS_DIR=/chemin/secrets` (`/run/secrets:ro`). Pour toute variable `MON_SECRET`, Trimtab lit `MON_SECRET_FILE` en priorité.
+- **Multi-vaults Obsidian & lecture MCP sécurisée** : montez vos vaults via `TRIMTAB_VAULT_DIR=/chemin/vaults` (`/vault:ro`), déclarez `vaults:` (`[{ id, name, path, role }]`) dans `pack.yaml`, puis :
   ```bash
-  # Indexer tous les vaults déclarés (ou un vault ciblé avec {"vault_id": "principal"})
   curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/memory/index-vault -H "Content-Type: application/json" -d '{"all": true}'
-  # Lister / lire les notes en toute sécurité (anti-path-traversal, aussi en MCP : vault_list / vault_read)
   curl "http://127.0.0.1:7420/v1/projects/<projet>/vault/list?vault_id=principal&prefix=01-Plan"
   curl "http://127.0.0.1:7420/v1/projects/<projet>/vault/read?vault_id=principal&path=00-Accueil.md"
   ```
-- **Qdrant externe déjà déployé** (évite de lancer un second conteneur Qdrant) :
+- **Qdrant externe** :
   ```bash
   TRIMTAB_QDRANT_URL=http://qdrant-externe:6333 \
     docker compose --profile external-qdrant up -d trimtab-external-qdrant
   ```
-- **Instances isolées sur la même machine** : aucun `container_name` n'est codé en dur ; isolez plusieurs instances avec `docker compose -p trimtab-test -e TRIMTAB_PORT=7421 up -d`.
+- **Instances isolées sur la même machine** : aucun `container_name` figé ; utilisez `docker compose -p trimtab-test -e TRIMTAB_PORT=7421 up -d`.
 
-### C. Ré-indexer les dépôts (AST + vecteurs Qdrant) & recherche sémantique filtrée
-Lorsque `code_embeddings` est actif dans `inference.yaml`, `graph/reindex` synchronise automatiquement les vecteurs des symboles dans Qdrant (en plus des tables SQLite AST) :
+### C. Graphe AST + Qdrant, Catalogue de Ressources & Tech Radar
 ```bash
-# Un dépôt déclaré dans repos.yaml (lit clone_url, branch et token_env automatiquement)
-curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex \
-  -H "Content-Type: application/json" -d '{"repo_id": "core"}'
+# Ré-indexer tous les dépôts ayant codegraph.enabled: true
+curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex -H "Content-Type: application/json" -d '{"all": true}'
 
-# Tous les dépôts ayant `codegraph.enabled: true` dans repos.yaml
-curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/graph/reindex \
-  -H "Content-Type: application/json" -d '{"all": true}'
-
-# Recherche AST ou sémantique filtrée par repo_id / language / path_prefix (aussi en MCP : graph_search / graph_semantic_search)
+# Recherche AST ou sémantique filtrée (aussi en MCP : graph_search / graph_semantic_search)
 curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/search?q=token&language=rust&path_prefix=src/security/"
-curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/semantic-search?q=v%C3%A9rification%20jwt&language=rust&path_prefix=src/"
-```
+curl "http://127.0.0.1:7420/v1/projects/<projet>/graph/semantic-search?q=verification%20jwt&language=rust"
 
-### C bis. Catalogue de Ressources & Agent de Veille Technologique (« Tech Radar »)
-Déclarez vos briques approuvées et `watch_queries` dans `resources.yaml` (ou depuis l'UI **Projets & Step 0**). Les agents consultent l'état de l'art via MCP (`resources_list`, `resources_search`, `radar_list`). L'humain lance la veille en lecture seule (`advisory_only: true`) et trie les fiches (`radar_findings`) dans l'onglet **Ressources & Radar** :
-```bash
-# Lancer un scan Tech Radar (releases suivies + découverte de dépôts émergents, rôle human requis sous OIDC)
+# Scan Tech Radar en lecture seule (advisory_only: true)
 curl -X POST http://127.0.0.1:7420/v1/projects/<projet>/radar/scan -H "Content-Type: application/json" -d '{}'
-# Consulter le catalogue ou les fiches
-curl "http://127.0.0.1:7420/v1/projects/<projet>/resources/search?q=vector"
-curl "http://127.0.0.1:7420/v1/projects/<projet>/radar/findings?status=new"
 ```
 
-### D. Monitoring Prometheus / VictoriaMetrics
-Scrapez directement `GET /metrics` (`text/plain; version=0.0.4`) : `trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_inbox_open`, `trimtab_code_files`, `trimtab_code_symbols`, `trimtab_code_edges`, `trimtab_replication_jobs`, `trimtab_repo_sync_status`, `trimtab_qdrant_reachable`, `trimtab_sqlite_db_bytes`, `trimtab_sqlite_wal_bytes`.
-
-### E. Brancher LM Studio ou Ollama + gestion native du cycle de vie VRAM (opt-in)
-Trimtab fonctionne intégralement sans LLM (`off`). Pour activer les embeddings Qdrant ou le Conseiller Cognitif / Tech Radar avec un serveur local sur votre machine hôte, renseignez `http://host.docker.internal:1234/v1` (LM Studio) ou `http://host.docker.internal:11434` (Ollama) dans `packs/<projet>/inference.yaml` — ou utilisez le bouton **« Découvrir les modèles »** dans l'UI Web (**Projets & Step 0 → Inférence**) qui liste automatiquement les modèles installés avec leur état `Chargé` / `Disponible`.
-
-Pour éviter les erreurs 400, OOM VRAM ou débordements CPU silencieux lorsqu'un autre modèle occupe la carte graphique, activez explicitement les options opt-in dans `inference.yaml` :
+### D. Inférence locale LM Studio / Ollama & gestion automatique VRAM (opt-in)
+Trimtab fonctionne 100 % sans LLM (`off`). Pour activer embeddings ou Conseiller avec un serveur local (`http://host.docker.internal:1234/v1` ou `:11434`), activez en option la gestion VRAM anti-OOM dans `packs/<projet>/inference.yaml` :
 ```yaml
 auto_manage_models: true   # défaut false (préserve les serveurs partagés)
-exclusive_vram: true       # décharge les autres instances actives avant chargement
-context_length: 8192       # optionnel (LM Studio context_length / Ollama num_ctx)
-flash_attention: true      # optionnel (LM Studio v1)
+exclusive_vram: true       # décharge les autres instances avant chargement
+context_length: 8192       # LM Studio context_length / Ollama num_ctx
+flash_attention: true      # LM Studio v1
 ```
-Trimtab pilote alors automatiquement **LM Studio REST API v1** (`/api/v1/models`, `/api/v1/models/unload`, `/api/v1/models/load`) ou **Ollama** (`/api/tags`, `/api/ps`, `keep_alive: 0`) sous verrou async anti-concurrence. Vous pouvez également inspecter et pré-charger un modèle depuis l'API Admin (`GET /v1/admin/projects/{id}/inference/models`, `POST /v1/admin/projects/{id}/inference/sync` rôle `human`) et vérifier la présence de chaque modèle déclaré via `trimtab doctor`.
 
-### F. Visualiseur Graphe AST & Carte Vectorielle V1.4 (UMAP 2D/3D, Bi-Espace, 0 CDN)
-Ouvrez **Graphe & Mémoire** dans l'interface Web (aucun CDN externe, moteur instancié **WebGPU / WebGL2** avec repli **Canvas2D** fluide sur 10 000–35 000+ nœuds) :
-- **Projection UMAP ↔ PCA (2D & 3D)** en Rust pur avec cache mémoire + SQLite (`vector_manifold_cache`, en-tête `X-Trimtab-Cache: HIT|MISS`) et **morphing animé** entre géométrie globale (PCA) et voisinages cosinus locaux (UMAP k-NN) ;
-- **Communautés & Territoires** : détection multi-niveaux **Louvain** (graphe AST et graphe k-NN vectoriel), nommage déterministe **TF-IDF** hors-ligne + enrichissement optionnel par le Conseiller LLM (`POST /v1/projects/{id}/graph/communities/enrich`), enveloppes convexes douces et isolignes de densité KDE ;
-- **6 lentilles d'architecture & zoom sémantique** (*Dépôts*, *Communautés*, *Couplage*, *Ponts inter-dépôts*, *Couverture Docs/Tests*, *Îlots isolés*) avec regroupement des liens (*Edge Bundling*), onde d'impact animée (`GET /v1/projects/{id}/graph/blast-radius`), Radar Code ↔ Doc (`GET /v1/projects/{id}/graph/semantic-drift`) et **Télescope Sémantique en direct** (`POST /v1/projects/{id}/vectors/beacon`).
+### E. Temps réel SSE, Sauvegarde atomique & Monitoring Prometheus
+- **SSE temps réel** : `GET /v1/projects/{project_id}/events` (heartbeat 25 s, reconnexion auto, compatible OIDC).
+- **Sauvegarde à chaud** : `VACUUM INTO` + `PRAGMA integrity_check` + SHA-256 + instantané JSON portable (`trimtab backup` / `trimtab restore` ou `/v1/admin/backup/*`).
+- **Prometheus / VictoriaMetrics** : scrapez `GET /metrics` (`trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_code_symbols`, `trimtab_exec_runs_total`, `trimtab_sqlite_db_bytes`, etc.).
 
-### G. Temps réel natif SSE & Sauvegarde / Restauration atomique (V1.4.1)
-- **Temps réel sans F5 ni polling** : `GET /v1/projects/{project_id}/events` (SSE natif Axum, heartbeat 25 s, `X-Accel-Buffering: no`, compatible mode local et OIDC `?access_token=`). L'UI Web ouvre un unique `EventSource` avec debounce 250 ms, reconnexion automatique, gestion `visibilitychange` et pastille **« En direct »**.
-- **Sauvegarde à chaud & restauration 100 % sans perte** : sauvegarde atomique SQLite WAL via `VACUUM INTO` vérifiée par `PRAGMA integrity_check` + SHA-256, sauvegarde des packs `/data/packs` et instantané JSON portable (`projects`, `tasks`, `task_evidences`, `user_waits`, `inbox_items`, `audit_events`, `radar_findings`, `data_packs`), via CLI (`trimtab backup` / `trimtab restore`) ou API Admin protégée `human` (`/v1/admin/backup/export`, `/v1/admin/backup/snapshot`, `/v1/admin/backup/restore`).
+### F. Studio Design local-first OpenPencil (`ZSeven-W/openpencil` v0.9.x, MIT — V1.6.0)
+Activez `packs/<projet>/design.yaml` (modèle : `packs/default/design.example.yaml`) pour piloter vos fichiers `.op` / `.fig` via **9 outils MCP `design_*`** (`read_only: true` par défaut, confinement disque anti-traversal, double transport Live HTTP + Headless 0 Mo RAM, `record_evidence` SHA-256 automatique).
 
-### H. Studio Design local-first OpenPencil (`ZSeven-W/openpencil` v0.9.x, MIT — V1.6.0)
-Trimtab pilote un « Figma local » 100 % Rust pur ([`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil), moteur `wgpu`/`jian-render`, zéro Electron/Node.js, fichiers JSON `.op` versionnables dans Git) derrière une **façade MCP compacte de 9 outils `design_*`** (sans exposer les 170+ outils bruts au contexte LLM) et **sans jamais contourner les portes du protocole**.
-
-#### 1. Installer OpenPencil (optionnel — Trimtab démarre normalement en mode `disabled`)
-- **Windows (Scoop ou installeur release GitHub)** :
-  ```powershell
-  # Via Scoop (binaire desktop + CLI `op`)
-  scoop bucket add openpencil https://github.com/ZSeven-W/scoop-bucket
-  scoop install openpencil
-  # Ou téléchargez l'exécutable Windows signé depuis :
-  # https://github.com/ZSeven-W/openpencil/releases/latest
-  ```
-- **Linux (archive release `.tar.gz` / `.deb` ou AppImage)** :
-  Téléchargez les binaires `openpencil-desktop` et `op` depuis [`ZSeven-W/openpencil/releases/latest`](https://github.com/ZSeven-W/openpencil/releases/latest) et placez-les dans votre `PATH` (ex. `~/.local/bin/`).
-
-#### 2. Activer dans un pack projet (`packs/<projet>/design.yaml`)
-Copiez `packs/default/design.example.yaml` vers `packs/<projet>/design.yaml` et déclarez `files.design: design.yaml` dans `pack.yaml` :
-- **Confinement disque anti-traversal** : chaque fichier `.op`, `.fig`, capture PNG ou export code est strictement confiné dans `workspace_roots` (relatif au pack ou sous `TRIMTAB_DESIGN_ROOT`, défaut `/design` via `TRIMTAB_DESIGN_DIR`).
-- **Sécurité par défaut** : `read_only: true` bloque `design_apply`, `design_import_figma`, les écritures disque et les outils `design_call_raw` mutatifs jusqu'à activation explicite (`read_only: false`).
-- **Double transport automatique** :
-  1. **Live HTTP** (`mcp_url: "auto"` lit `~/.openpencil/.op-mcp-port` et envoie `X-OpenPencil-Token` ; depuis Docker vers l'hôte, utilisez `mcp_url: "http://host.docker.internal:3100/mcp"` + `token_env: "OPENPENCIL_MCP_TOKEN"` avec support `*_FILE`).
-  2. **Repli Headless (0 Mo RAM au repos)** : si la GUI est fermée et qu'un `file_path` `.op` est fourni, Trimtab invoque ponctuellement `openpencil-desktop --mcp <path.op>` (stdio JSON-RPC) ou `op import:figma <file.fig> --out <output.op>`.
-- **Traçabilité** : passer `task_id` à `design_screenshot` / `design_apply` / `design_export_code` / `design_import_figma` enregistre automatiquement une preuve vérifiée (`record_evidence` avec SHA-256).
-
-#### 3. Mode headless dans l'image Docker (V1.8.0)
+#### Mode headless dans l'image Docker (V1.8.0)
 L'image embarque **OpenPencil v0.9.1** (`/usr/local/bin/openpencil-desktop` et `/usr/local/bin/op`) : aucun port ouvert, aucun jeton, aucun processus au repos. Chaque appel lance `openpencil-desktop --mcp <fichier.op>` (stdio) sous l'utilisateur `trimtab` (uid 10001).
 - **Activation** : bloc « headless en conteneur » de `packs/default/design.example.yaml` (`enabled: true`, `workspace_roots: ["/design/<projet>"]`, `mcp_url: "auto"`, `read_only: true`) et volume monté sur `/design`. En `auto`, l'absence de `~/.openpencil/.op-mcp-port` fait basculer directement en headless, sans essai réseau.
 - **Contrôle** : `design_status` renvoie `state: "headless"`, la version détectée et la raison ; `/healthz` (`design.projects[].state`, `version`) et `trimtab doctor` (`projet:headless(ro, openpencil 0.9.1)`) affichent le même mode.
@@ -184,17 +329,13 @@ L'image embarque **OpenPencil v0.9.1** (`/usr/local/bin/openpencil-desktop` et `
   3. Reconstruire puis vérifier : `docker build --target openpencil-check .` (essai réel `design_list_files`, `design_inspect`, `design_lint`, `design_screenshot` sous l'uid 10001), puis `docker run --rm --entrypoint op <image> --version`.
 - **Licence** : MIT, texte copié dans l'image sous `/usr/share/doc/openpencil/` (voir aussi `NOTICE`).
 
-### I. Exécution de commandes distantes Zero Trust (`exec.yaml`, V1.7.0)
-L'exécution distante est **désactivée par défaut (`enabled: false`)** tant qu'un fichier `exec.yaml` valide n'est pas présent dans le pack du projet (`packs/<projet>/exec.yaml` ou `/data/packs/<projet>/exec.yaml`, voir le modèle générique `packs/default/exec.example.yaml`) :
-- **Transport SSH durci** (`trait ExecTransport`) : clé privée Ed25519 / certificat chargé **exclusivement via `<VAR>_FILE`** en fichier éphémère `0600` sous `/tmp/trimtab-work` (tmpfs), `StrictHostKeyChecking=yes` avec empreinte `known_host_fingerprint` épinglée (`SHA256:...` ou clé publique OpenSSH).
-- **Politique à 3 classes** :
-  - `read_only` : allowlist déclarative sans métacaractères shell, exécutable directement par un agent sur une `task_id` active détenue par sa session ;
-  - `write` (`become: false` hors allowlist) et `privileged` (`become: true` / `sudo -n`, exige `allow_become: true` sur la cible) : ouvrent automatiquement une `user_wait` bloquante avec empreinte `command_sha256` et TTL, et **n'exécutent jamais avant approbation explicite d'un acteur de rôle `human`** (`POST /api/projects/{id}/exec/{run_id}/approve` ou validation dans la Boîte d'attentes / panneau **Exécutions**).
-- **Anti-fuite de secrets** : masquage automatique des tokens, clés PEM et variables sensibles sur `stdout`/`stderr` avant persistance SQLite (`64 KiB` max par défaut) et retour MCP (`exec_run`, `exec_status`, `exec_list`).
+### G. Exécution de commandes distantes Zero Trust (`exec.yaml` — V1.7.0)
+Désactivée par défaut (*fail-closed*, modèle : `packs/default/exec.example.yaml`) :
+- Clé SSH Ed25519 chargée exclusivement via `<VAR>_FILE` en fichier éphémère `0600` (`tmpfs`), `StrictHostKeyChecking=yes` + empreinte `known_host_fingerprint` épinglée ;
+- Politique à 3 classes (`read_only`, `write`, `privileged` `BECOME / sudo -n`) avec approbation humaine obligatoire, `command_sha256`, TTL anti-rejeu et redaction automatique des secrets sur `stdout`/`stderr`.
 
----
-
-## Commandes CLI utiles (`trimtab.cmd` sous Windows / `docker compose exec -T trimtab trimtab` sous Linux)
+<details>
+<summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>
 
 ```powershell
 # Diagnostic, état et validation des packs
@@ -202,69 +343,68 @@ L'exécution distante est **désactivée par défaut (`enabled: false`)** tant q
 .\trimtab.cmd status --json
 .\trimtab.cmd validate-pack --json
 
-# Pilier 1 : Tâches, Paquet JSON Just-In-Time, Attentes et Inbox
+# Pilier 1 : Tâches, Paquet JIT, Attentes et Inbox
 .\trimtab.cmd task create --project default --title "Exemple" --profile standard --json
 .\trimtab.cmd task context --project default default-T-0001 --json
 .\trimtab.cmd wait resolve --project default default-W-0001 --as-human --note "OK" --json
 .\trimtab.cmd inbox add --project default --title "Idée annexe" --json
 
-# Pilier 2 : Graphe AST + Sémantique Qdrant & Multi-vaults Obsidian
+# Pilier 2 : Graphe AST + Qdrant & Multi-vaults Obsidian
 .\trimtab.cmd graph reindex --project default --all --json
 .\trimtab.cmd graph search --project default token --language rust --path-prefix src/ --json
-.\trimtab.cmd graph semantic-search --project default "authentification oidc" --language rust --json
 .\trimtab.cmd graph impact --project default calculate_score --depth 2 --json
 .\trimtab.cmd memory index-vault --project default --all --json
-.\trimtab.cmd memory vault-list --project default --json
-.\trimtab.cmd memory vault-read --project default 00-Accueil.md
 .\trimtab.cmd memory search --project default "décision architecture" --json
 
-# Pilier 3 : Conseiller cognitif, Catalogue de Ressources & Veille Tech Radar (advisory_only: true)
+# Pilier 3 : Conseiller, Ressources & Tech Radar
 .\trimtab.cmd advisor triage-inbox --project default --json
 .\trimtab.cmd advisor review --project default default-T-0001 --json
 .\trimtab.cmd resources list --project default --status adopte --json
-.\trimtab.cmd resources search --project default vector --json
-.\trimtab.cmd radar list --project default --status new --json
 .\trimtab.cmd radar scan --project default --json
 
-# Pilier 4 : Dépôts & Réplication événementielle (worker Tokio auto toutes les 30s)
+# Pilier 4, Design, Bootstrap & Sauvegarde atomique
 .\trimtab.cmd repo status --project default --json
-.\trimtab.cmd repo sync --project default --repo core --ref-name refs/heads/main --json
-
-# Studio Design local-first OpenPencil (V1.6.0, mode off par défaut)
 .\trimtab.cmd design status --project default --json
-.\trimtab.cmd design files --project default --json
-.\trimtab.cmd design inspect --project default --file ui/home.op --vars --json
-.\trimtab.cmd design screenshot --project default --file ui/home.op --node-id root --task-id default-T-0001 --json
-.\trimtab.cmd design lint --project default --file ui/home.op --json
-.\trimtab.cmd design export-code --project default --file ui/home.op --framework react-tailwind --json
-.\trimtab.cmd design import-figma --project default mockup.fig --out imported/mockup.op --json
-
-# Bootstrap agents (AGENTS.md / CLAUDE.md)
 .\trimtab.cmd bootstrap --project default --target agents
-
-# Sauvegarde atomique à chaud (bundle VACUUM INTO + JSON + /data/packs) et restauration
 .\trimtab.cmd backup --output /data/backups/latest --format bundle --json
 .\trimtab.cmd restore --input /data/backups/latest --json
 ```
 
+</details>
+
 ---
 
-## Développement, qualité et tests (100 % Docker)
+## Développement, qualité & tests (100 % Docker)
 
 ```powershell
-docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
-```
+# Vérification complète sans Rust local
+docker compose --profile dev run --rm trimtab-dev bash -c \
+  "cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test"
 
-## Arrêt propre
-
-```powershell
+# Arrêt propre
 docker compose down
 ```
 
 ---
 
+<a id="ecosysteme-cloudtodoor"></a>
+## Écosystème CloudToDoor
+
+Trimtab est développé et maintenu par **Thibaut CHOPPY**, fondateur de **[CloudToDoor](https://cloudtodoor.fr)** — une plateforme d'IA souveraine & Cloud Zero-Trust conçue en Rust à Paris :
+- **Sobriété & ingénierie Rust (EROM)** : empreinte mémoire minimale, zéro dépendance superflue, du poste local au cluster Kubernetes européen ;
+- **Zero-Trust natif** : identités fédérées OIDC/Zitadel, secrets isolés OpenBao (`*_FILE`), contrôle humain non contournable ;
+- **IA ouverte & maîtrisée** : compatible avec vos modèles locaux (LM Studio, Ollama, vLLM, ONNX) comme avec les fournisseurs cloud, sans verrouillage propriétaire.
+
+Découvrir la démarche et les offres souveraines & professionnelles : **[https://cloudtodoor.fr](https://cloudtodoor.fr)**
+
+---
+
+<a id="licence-securite--contributions"></a>
 ## Licence, sécurité & contributions
 
-- **Licence (Source-Available / double licence)** : gratuit pour tout usage privé, personnel ou non commercial sous [PolyForm Noncommercial License 1.0.0](LICENSE) ([NOTICE](NOTICE)). Toute utilisation commerciale, professionnelle ou en entreprise requiert une [licence commerciale](COMMERCIAL-LICENSE.md).
-- **Sécurité** : consultez [SECURITY.md](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
-- **Contributions** : consultez [CONTRIBUTING.md](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
+- **Licence (Source-Available — Double licence)** :
+  - **Gratuit** pour tout usage privé, personnel, éducatif, académique ou non commercial sous [**PolyForm Noncommercial License 1.0.0**](LICENSE) (voir [`NOTICE`](NOTICE)).
+  - **Payant** pour toute utilisation commerciale, professionnelle, freelance facturée, interne en entreprise ou SaaS : voir [**COMMERCIAL-LICENSE.md**](COMMERCIAL-LICENSE.md) ou contactez-nous via **[cloudtodoor.fr](https://cloudtodoor.fr)**.
+- **Sécurité** : consultez [`SECURITY.md`](SECURITY.md) pour le signalement confidentiel d'une vulnérabilité (ne pas ouvrir d'issue publique).
+- **Contributions** : consultez [`CONTRIBUTING.md`](CONTRIBUTING.md) (normes Docker/Rust strictes et accord de contribution CLA).
+- **Code de conduite** : la communauté suit le [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1) ; bugs et idées passent par les [modèles d'issues](https://github.com/ThibautChoppy/Trimtab/issues/new/choose).

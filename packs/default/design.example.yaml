@@ -1,4 +1,4 @@
-# Modèle déclaratif du studio de design local-first (ZSeven-W/openpencil v0.9.x, MIT, D016).
+# Modèle déclaratif du studio de design local-first (ZSeven-W/openpencil v0.9.x, MIT).
 # Copiez vers `design.yaml` et déclarez `files.design: design.yaml` dans `pack.yaml`.
 version: 1
 enabled: false
@@ -13,7 +13,7 @@ workspace_roots:
 # "auto" lit ~/.openpencil/.op-mcp-port (JSON {port, token}) en exécution locale.
 # Depuis Docker vers OpenPencil lancé sur l'hôte Windows/Linux :
 #   mcp_url: "http://host.docker.internal:3100/mcp"
-#   token_env: "OPENPENCIL_MCP_TOKEN"   # résout OPENPENCIL_MCP_TOKEN_FILE en priorité (D010)
+#   token_env: "OPENPENCIL_MCP_TOKEN"   # résout OPENPENCIL_MCP_TOKEN_FILE en priorité
 mcp_url: "auto"
 token_env: "OPENPENCIL_MCP_TOKEN"
 

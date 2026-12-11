@@ -1,5 +1,5 @@
 version: 1
-# Profils d'inférence découplés et modifiables (D006).
+# Profils d'inférence découplés et modifiables.
 # Protocoles supportés :
 #   openai_compat, openai_responses, ollama, anthropic, gemini,
 #   azure_openai, cohere, huggingface, onnx_embedded, off

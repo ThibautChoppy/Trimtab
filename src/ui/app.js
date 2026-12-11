@@ -1482,7 +1482,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       if (def?.kind === "user_wait") {
         blockers.push(viewer.isHuman
           ? `Porte humaine « ${g.gate_id} » à valider ci-dessous.`
-          : `Porte humaine « ${g.gate_id} » : rôle Humain requis (D010).`);
+          : `Porte humaine « ${g.gate_id} » : rôle Humain requis.`);
       } else {
         blockers.push(`Porte technique « ${g.gate_id} » (${g.status}) : enregistrez une preuve vérifiée.`);
       }

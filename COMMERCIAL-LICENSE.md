@@ -24,9 +24,10 @@ Une licence commerciale payante est obligatoire dès que Trimtab est utilisé da
 ## Obtenir une licence commerciale
 
 Pour demander un devis, une licence commerciale par siège / entreprise ou un contrat de support :
-- **Titulaire des droits** : Thibaut CHOPPY
+- **Titulaire des droits** : Thibaut CHOPPY — [**CloudToDoor**](https://cloudtodoor.fr)
+- **Site officiel** : <https://cloudtodoor.fr>
 - **Dépôt officiel** : <https://github.com/ThibautChoppy/Trimtab>
-- **Contact** : ouvrez une demande commerciale via le profil GitHub [`@ThibautChoppy`](https://github.com/ThibautChoppy) (ou utilisez l'adresse de contact indiquée sur le profil GitHub).
+- **Contact** : via [**cloudtodoor.fr**](https://cloudtodoor.fr) ou le profil GitHub [`@ThibautChoppy`](https://github.com/ThibautChoppy).
 
 ---
 
@@ -36,4 +37,4 @@ Pour demander un devis, une licence commerciale par siège / entreprise ou un co
 - **Free for personal, educational, research, and noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 - **Commercial license required** for any commercial, business, freelance, internal company, or SaaS use.
 
-To obtain a commercial license, please contact **Thibaut CHOPPY** via <https://github.com/ThibautChoppy>.
+To obtain a commercial license, please contact **Thibaut CHOPPY** via [**cloudtodoor.fr**](https://cloudtodoor.fr) or <https://github.com/ThibautChoppy>.

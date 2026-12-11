@@ -1,0 +1,62 @@
+name: Signaler un bug
+description: Un comportement inattendu, une erreur ou une régression.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci ! Ne collez **aucun secret, jeton, IP privée ni donnée personnelle**. Pour une faille de sécurité, utilisez le [signalement privé](https://github.com/ThibautChoppy/Trimtab/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Version de Trimtab
+      description: Sortie de `trimtab --version` ou de `/healthz`.
+      placeholder: v1.8.0
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Zone concernée
+      options:
+        - Noyau tâches / portes / attentes
+        - MCP (outils agents)
+        - Graphe de code / carte vectorielle / Qdrant
+        - Conseiller IA / Tech Radar
+        - Studio Design OpenPencil
+        - Exécution distante (exec)
+        - Interface web
+        - CLI / Docker / installation
+        - Autre
+    validations:
+      required: true
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Mode d'authentification
+      options:
+        - Local (solo)
+        - OIDC (Zitadel ou autre)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Étapes de reproduction
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportement attendu vs observé
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Journaux ou sortie de `trimtab doctor`
+      description: Expurgés de tout secret.
+      render: shell

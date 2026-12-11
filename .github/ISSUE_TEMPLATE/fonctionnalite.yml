@@ -1,0 +1,30 @@
+name: Proposer une fonctionnalité
+description: Une idée d'amélioration ou un nouveau besoin.
+title: "[idée] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problème ou besoin
+      description: Quel cas d'usage n'est pas couvert aujourd'hui ?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solution proposée
+      description: Comportement souhaité, outil MCP, vue UI ou option de pack.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives envisagées
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Principes Trimtab
+      options:
+        - label: La proposition reste déterministe et ne contourne pas les validations humaines (`human` vs `agent`).
+        - label: Elle reste sobre (pas de dépendance lourde sans justification, pas de CDN externe).
