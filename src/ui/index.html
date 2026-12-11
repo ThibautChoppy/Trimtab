@@ -215,7 +215,7 @@
 
       <div class="trust-banner" id="dashTrustBanner" hidden></div>
 
-      <div class="kpi-grid" id="dashKpis"></div>
+      <div class="kpi-grid kpi-five" id="dashKpis"></div>
 
       <div class="grid-dash">
         <div style="display:flex;flex-direction:column;gap:16px">
@@ -295,7 +295,7 @@
           </div>
           <select id="taskProfileFilter" class="sr-only-select" aria-hidden="true">
             <option value="">Tous les profils</option>
-            <option value="leger">leger</option>
+            <option value="leger">léger</option>
             <option value="standard">standard</option>
             <option value="critique">critique</option>
           </select>
@@ -392,7 +392,7 @@
         <div class="panel">
           <div class="panel-head">
             <h2 class="panel-title">Historique audité <span class="badge" id="execHistoryBadge">0</span></h2>
-            <span class="meta">Sorties <span class="mono">stdout/stderr</span> redactées automatiquement</span>
+            <span class="meta">Secrets masqués automatiquement dans <span class="mono">stdout/stderr</span></span>
           </div>
           <div id="execHistoryList" class="empty">Aucune exécution enregistrée sur ce projet.</div>
         </div>
@@ -491,7 +491,7 @@
               </div>
 
               <div class="gx-overlay-foot">
-                <span class="gx-mode-hint" id="gxModeHint">2D : glisser = déplacer • molette = zoom • glisser un nœud = fixer</span>
+                <span class="gx-mode-hint" id="gxModeHint">2D : glisser le fond = déplacer • molette = zoom • glisser un nœud = fixer • double-clic = libérer</span>
                 <div class="gx-legend-bar" id="gxLegendBar"></div>
               </div>
             </div>
@@ -607,12 +607,12 @@
                 <option value="kind">Type</option>
                 <option value="twins">Jumeaux Code ↔ Doc</option>
               </select>
-              <label class="switch-inline"><input type="checkbox" role="switch" id="vmShowKnn" checked><span>k-NN</span></label>
-              <label class="switch-inline"><input type="checkbox" role="switch" id="vmShowContours" checked><span>Contours</span></label>
             </div>
             <div class="row">
               <span class="badge accent" id="vmStatusBadge">Prêt</span>
               <span class="badge" id="vmPerfBadge">WebGL2</span>
+              <label class="switch-inline"><input type="checkbox" role="switch" id="vmShowKnn" checked><span>k-NN</span></label>
+              <label class="switch-inline"><input type="checkbox" role="switch" id="vmShowContours" checked><span>Contours</span></label>
               <button class="sm" id="vmBtnEnrichLlm">Nommer IA</button>
               <button class="sm" id="vmBtnFit">Tout voir</button>
               <button class="sm" id="vmBtnReload" title="Recalculer">↻</button>
@@ -626,16 +626,16 @@
               <button class="sm ghost" id="vmBtnQueryClear">Effacer</button>
             </div>
             <div class="row" id="vmSemanticHits"></div>
-            <div class="between">
-              <div class="row" id="vmProvenanceBar"></div>
-              <div class="gx-chips" id="vmLegend"></div>
-            </div>
+            <div class="row" id="vmProvenanceBar"></div>
           </div>
 
           <div class="vm-stage">
             <canvas id="vmCanvas" aria-label="Carte vectorielle interactive UMAP et PCA Qdrant"></canvas>
             <canvas id="vmOverlayCanvas" class="gx-overlay-canvas" aria-hidden="true"></canvas>
             <div class="gx-tooltip" id="vmTooltip"></div>
+            <div class="vm-legend-wrap">
+              <div class="gx-chips vm-legend" id="vmLegend"></div>
+            </div>
           </div>
 
           <div id="vmDetailBox" class="empty">Cliquez sur un point du nuage pour inspecter le symbole ou lire la note Obsidian.</div>
@@ -762,7 +762,7 @@
           <p class="view-sub">Analyses et tests préventifs en lecture seule — aucune modification automatique d'état.</p>
         </div>
         <div class="row">
-          <span class="badge accent" id="advisorModeBadge">mode: off</span>
+          <span class="badge accent" id="advisorModeBadge">sans modèle (déterministe)</span>
           <select id="advisorTaskSelect" class="sr-only-select" data-combobox="Rechercher une tâche cible…" data-combo-width="290px" aria-label="Tâche cible du conseiller"></select>
         </div>
       </div>
@@ -1089,7 +1089,7 @@
 
       <div class="panel" style="padding:10px 16px">
         <div style="overflow-x:auto">
-          <table>
+          <table class="audit-table">
             <thead><tr><th>Date</th><th>Action</th><th>Entité</th><th>Acteur</th><th>Rôle</th><th>Détails</th></tr></thead>
             <tbody id="auditTableBody"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody>
           </table>
@@ -1119,7 +1119,7 @@
         </div>
       </div>
 
-      <div class="kpi-grid" id="adminKpis"></div>
+      <div class="kpi-grid kpi-five" id="adminKpis"></div>
 
       <div class="grid-2" style="margin-bottom:16px">
         <div class="panel">

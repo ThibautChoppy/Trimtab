@@ -1,8 +1,9 @@
 /* ============================================================================
    Trimtab V1.8.1 — Onboarding du premier lancement, Licence & confiance,
-   rapports automatiques. Module ES autonome branché sur window.trimtab
-   (exposé par app.js) et sur les événements trimtab:ready / trimtab:view.
+   rapports automatiques. Module ES branché sur window.trimtab (exposé par
+   app.js) et sur les événements trimtab:ready / trimtab:view.
    ============================================================================ */
+import { plural } from "/assets/math-viz.js";
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -33,12 +34,11 @@ const STATUS_BADGE = {
   rejected: ["warn", "Refusé"]
 };
 
-const CHECK_LABEL = {
-  title: "Titre explicite",
-  reproduction: "Étapes de reproduction",
-  observed_behaviour: "Comportement observé",
-  version: "Version en service"
-};
+/** Met une majuscule à la première lettre d'un critère renvoyé par le serveur. */
+function sentence(text) {
+  const s = String(text ?? "");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 const SEVERITY_LABEL = { low: "Faible", medium: "Moyenne", high: "Élevée", critical: "Critique" };
 
@@ -51,10 +51,6 @@ const xp = { overview: null, reports: [], publicationMode: "agent", onbStep: 0, 
 
 function app() {
   return window.trimtab;
-}
-
-function plural(n, one, many) {
-  return `${n} ${n > 1 ? many : one}`;
 }
 
 function fmtDate(iso) {
@@ -499,7 +495,7 @@ function auditHtml(audit) {
   ].join(" • ");
   const checks = (audit.checks || []).map(c => `
     <li class="${c.passed ? "ok" : "ko"}">${c.passed ? ICON.check : ICON.cross}
-      <span><strong>${esc(CHECK_LABEL[c.id] || c.id)}</strong> — ${esc(c.detail)}</span></li>`).join("");
+      <span>${esc(sentence(c.detail || c.id))}</span></li>`).join("");
   const truncated = (audit.truncated_fields || []).length
     ? `<div class="xp-note">Champs raccourcis : ${esc(audit.truncated_fields.join(", "))}</div>` : "";
   const rerouted = audit.rerouted_by
@@ -663,9 +659,9 @@ function renderTrustBanner() {
     action = `<button type="button" class="sm gold" data-xp-onboarding>Lire l'accueil</button>`;
   } else if (isReportingOn(ov)) {
     text = pending
-      ? `<strong>${plural(pending, "rapport attend", "rapports attendent")} sa publication.</strong> Chaque rapport est déjà audité et vérifié : il reste à l'envoyer sur GitHub avec votre identité.`
+      ? `<strong>${plural(pending, "rapport attend sa publication", "rapports attendent leur publication")}.</strong> Chaque rapport est déjà audité et vérifié : il reste à l'envoyer sur GitHub avec votre identité.`
       : "<strong>Rapport automatique actif.</strong> Les bugs de Trimtab détectés par vos agents sont audités, vérifiés et documentés sur GitHub ; les failles partent en privé.";
-    action = `<button type="button" class="sm ghost" data-xp-goto="licence">${pending ? "Publier" : "Détails"}</button>`;
+    action = `<button type="button" class="sm ${pending ? "gold" : "ghost"}" data-xp-goto="licence">${pending ? "Publier" : "Détails"}</button>`;
   } else {
     host.hidden = true;
     return;

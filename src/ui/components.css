@@ -825,6 +825,10 @@
   .view-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
   .view-header h1, .view-header h2 { margin: 0; font-family: var(--display); font-size: clamp(20px, 1.8vw, 24px); font-weight: 700; letter-spacing: -.025em; line-height: 1.18; }
   .view-sub { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); max-width: 72ch; }
+  .view-header > :first-child { flex: 1 1 280px; min-width: 0; }
+  .view-header > .row { flex: 0 1 auto; }
+  /* Largeur définie : un pourcentage fausserait la largeur naturelle de la barre et la ferait passer sur deux lignes. */
+  .view-header > .row .search-pill-input { width: 260px; max-width: 100%; }
 
   .hero-card {
     background: var(--panel); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
@@ -837,6 +841,18 @@
   .hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
+  /* Rangée de cinq tuiles (cockpit, système) : 5, puis 3 + 2, puis 2 + 2 + 1 — jamais de tuile orpheline. */
+  .kpi-grid.kpi-five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  @media (max-width: 1260px) {
+    .kpi-grid.kpi-five { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .kpi-grid.kpi-five > * { grid-column: span 2; }
+    .kpi-grid.kpi-five > :nth-child(n+4) { grid-column: span 3; }
+  }
+  @media (max-width: 600px) {
+    .kpi-grid.kpi-five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-grid.kpi-five > *, .kpi-grid.kpi-five > :nth-child(n+4) { grid-column: auto; }
+    .kpi-grid.kpi-five > :last-child { grid-column: 1 / -1; }
+  }
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
   .grid-dash { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; align-items: start; }
   .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 16px; }
@@ -870,12 +886,29 @@
   .task-card-title { font-weight: 600; line-height: 1.38; font-size: 13px; overflow-wrap: anywhere; }
   .task-owner-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
   .stage-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--soft); }
-  .stage-dot.triage { background: #8e8e93; }
-  .stage-dot.plan { background: #0a84ff; }
-  .stage-dot.execution { background: #5e5ce6; }
-  .stage-dot.verification { background: #ff9f0a; }
-  .stage-dot.suspendue { background: #ff453a; }
-  .stage-dot.clos { background: #30d158; }
+  .stage-dot.triage { background: var(--soft); }
+  .stage-dot.plan { background: var(--text); }
+  .stage-dot.execution { background: var(--accent-fill); }
+  .stage-dot.verification { background: var(--gold); }
+  .stage-dot.suspendue { background: var(--danger); }
+  .stage-dot.clos { background: var(--ok); }
+
+  /* Journal d'audit : la colonne « Détails » porte du JSON, borné en largeur et coupé au besoin. */
+  .audit-details { min-width: 240px; max-width: 340px; word-break: break-word; color: var(--muted); }
+  /* Sous 900 px, six colonnes ne tiennent plus (la colonne « Détails » s'écrasait en lignes de
+     plusieurs centaines de pixels) : chaque événement devient une fiche, date et action,
+     entité, acteur et rôle, puis détails. */
+  @media (max-width: 900px) {
+    .audit-table, .audit-table tbody { display: block; }
+    .audit-table thead { display: none; }
+    .audit-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .audit-table tbody tr:last-child { border-bottom: none; }
+    .audit-table td { display: block; min-width: 0; padding: 0; border: none; }
+    .audit-table td:nth-child(2), .audit-table td:nth-child(5) { justify-self: end; }
+    .audit-table td:nth-child(3), .audit-table td.audit-details, .audit-table td.empty { grid-column: 1 / -1; overflow-wrap: anywhere; }
+    .audit-table td.audit-details { max-width: none; }
+    .audit-table tbody tr:hover td { background: transparent; }
+  }
 
   .task-list-table { display: none; }
   .task-list-table.active { display: block; }
@@ -941,13 +974,14 @@
   .gx-lens-bar { justify-content: flex-start; padding: 7px 11px; gap: 6px; }
   .gx-lens-bar button { border-radius: var(--r-pill); padding: 4.5px 11px; font-size: 12px; }
   .gx-stage {
-    position: relative; display: flex; height: clamp(500px, calc(100dvh - 252px), 920px);
+    position: relative; display: flex; height: clamp(480px, calc(100dvh - 310px), 920px);
     border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden;
     background: #0a0a0d; box-shadow: var(--shadow);
   }
   [data-theme="light"] .gx-stage, [data-theme="light"] .vm-stage { background: #f5f5f7; }
   .gx-canvas-wrap { flex: 1; min-width: 0; position: relative; height: 100%; overflow: hidden; }
-  .gx-canvas-wrap canvas, .vm-stage canvas { display: block; width: 100%; height: 100%; cursor: grab; position: relative; z-index: var(--z-base); }
+  /* touch-action: none — la scène reçoit elle-même les gestes (un doigt, pincement) au lieu de faire défiler la page. */
+  .gx-canvas-wrap canvas, .vm-stage canvas { display: block; width: 100%; height: 100%; cursor: grab; position: relative; z-index: var(--z-base); touch-action: none; }
   .gx-canvas-wrap .gx-overlay-canvas, .vm-stage .gx-overlay-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: var(--z-canvas-overlay); cursor: default; }
   .gx-settings-drawer {
     width: 296px; flex: 0 0 296px; background: var(--sidebar-bg); backdrop-filter: blur(24px);
@@ -955,7 +989,7 @@
     display: flex; flex-direction: column; gap: 12px; font-size: 12.5px;
   }
   .gx-detail-drawer {
-    position: absolute; left: 14px; top: 14px; width: 330px; max-height: calc(100% - 66px);
+    position: absolute; left: 14px; top: 14px; width: 330px; max-height: calc(100% - 28px);
     overflow-y: auto; background: var(--sidebar-bg); backdrop-filter: saturate(180%) blur(24px);
     border: 1px solid var(--line2); border-radius: var(--r-lg); padding: 14px;
     box-shadow: var(--shadow-lg); display: none; flex-direction: column; gap: 9px; z-index: var(--z-canvas-drawer);
@@ -985,10 +1019,20 @@
   .gx-legend-bar { display: flex; gap: 9px; flex-wrap: wrap; color: var(--text); }
   [data-theme="light"] .gx-mode-hint, [data-theme="light"] .gx-legend-bar { background: rgba(255, 255, 255, .86); }
   .gx-leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  /* Fiche symbole ouverte : la légende se range à sa droite et l'aide de navigation s'efface. */
+  .gx-canvas-wrap.drawer-open .gx-overlay-foot { left: 358px; }
+  .gx-canvas-wrap.drawer-open .gx-mode-hint { display: none; }
+  /* Légende de la carte vectorielle : colonne posée à droite de la scène, cliquable (isoler une communauté). */
+  .vm-legend-wrap { position: absolute; top: 12px; right: 12px; bottom: 12px; display: flex; align-items: flex-start; pointer-events: none; z-index: var(--z-canvas-hud); }
+  .vm-legend { pointer-events: auto; flex-direction: column; flex-wrap: nowrap; gap: 4px; max-height: 100%; overflow-y: auto; scrollbar-width: thin; }
+  .vm-legend:empty { display: none; }
+  .vm-legend .gx-chip { justify-content: flex-start; width: 100%; max-width: 236px; background: rgba(18, 18, 22, .82); backdrop-filter: blur(16px); }
+  .vm-legend .gx-chip .gx-cnt { margin-left: auto; padding-left: 8px; }
+  [data-theme="light"] .vm-legend .gx-chip { background: rgba(255, 255, 255, .88); }
   .gx-prov-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; margin-bottom: 10px; box-shadow: var(--shadow-sm); }
   .gx-repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 8px; }
   .gx-repo-card { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 11px; display: flex; flex-direction: column; gap: 6px; }
-  .vm-stage { position: relative; height: clamp(420px, calc(100dvh - 320px), 860px); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; background: #0a0a0d; box-shadow: var(--shadow); margin-bottom: 10px; }
+  .vm-stage { position: relative; height: clamp(420px, calc(100dvh - 350px), 860px); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; background: #0a0a0d; box-shadow: var(--shadow); margin-bottom: 10px; }
 
   /* Step 0 & Conseiller IA */
   .preset-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
@@ -999,7 +1043,7 @@
   .preset-card span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 
   .advisor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .advisor-card { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 13px 14px; cursor: pointer; text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: normal; transition: border-color .16s var(--ease), background .16s var(--ease), transform .16s var(--ease); }
+  .advisor-card { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--r); padding: 13px 14px; cursor: pointer; text-align: left; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px; white-space: normal; transition: border-color .16s var(--ease), background .16s var(--ease), transform .16s var(--ease); }
   .advisor-card:hover { border-color: var(--accent); background: var(--accent-bg); transform: translateY(-1px); }
   .advisor-card strong { font-size: 13px; color: var(--text); }
   .advisor-card span { font-size: 11.5px; color: var(--muted); font-weight: 400; line-height: 1.35; }
@@ -1050,10 +1094,6 @@
   .menu-btn { display: none; }
 
   /* Container Queries : adaptation intrinsèque des cartes, formulaires et frise */
-  @container kpi (max-width: 195px) {
-    .kpi-val { font-size: 22px; }
-    .kpi-icon { width: 24px; height: 24px; }
-  }
   @container panel (max-width: 480px) {
     .grid-2 { grid-template-columns: 1fr; }
     .preset-cards { grid-template-columns: 1fr; }
@@ -1092,7 +1132,8 @@
     .menu-btn { display: inline-flex; }
     .grid-dash { grid-template-columns: 1fr; }
     .gx-stage { flex-direction: column; height: auto; }
-    .gx-canvas-wrap { height: clamp(360px, 56dvh, 520px); }
+    /* flex: none — en colonne, la hauteur fixée doit primer (sinon la scène retombe au ratio 2:1 du canevas). */
+    .gx-canvas-wrap { flex: none; height: clamp(360px, 56dvh, 520px); }
     .gx-settings-drawer { width: 100%; flex: none; border-left: none; border-top: 1px solid var(--line); max-height: 440px; }
   }
   @media (max-width: 768px) {
@@ -1103,6 +1144,8 @@
     .oidc-user-badge { max-width: 135px; }
     .grid-2 { grid-template-columns: 1fr; }
     .view-header { margin-bottom: 14px; gap: 10px; }
+    .view-header > .row { flex: 1 1 100%; }
+    .view-header > .row .search-pill-input { flex: 1 1 160px; width: auto; }
     .panel { padding: 14px; gap: 12px; }
     .tasks-toolbar { flex-direction: column; align-items: stretch; gap: 10px; }
     .tasks-toolbar .row { width: 100%; }
@@ -1112,13 +1155,30 @@
     .segmented { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; flex-wrap: nowrap !important; }
     .segmented::-webkit-scrollbar { display: none; }
     .gx-detail-drawer { left: 10px; right: 10px; top: 10px; width: auto; max-height: 62%; }
+    /* Barres du graphe et de la carte : une ligne d'état longue passe à la ligne au lieu de pousser les boutons hors de l'écran. */
+    .gx-toolbar > .row { min-width: 0; max-width: 100%; }
+    .gx-toolbar .badge { white-space: normal; border-radius: 12px; }
+    .gx-mode-hint { display: none; }
+    .gx-canvas-wrap.drawer-open .gx-overlay-foot { left: 12px; }
     .vm-stage { height: clamp(320px, 50dvh, 460px); }
+    /* Téléphone : chaque légende tient sur une ligne au bas de la scène et défile au doigt,
+       au lieu de recouvrir le graphe ou le nuage. */
+    .vm-legend-wrap { top: auto; left: 10px; right: 10px; bottom: 8px; }
+    .gx-overlay-foot { flex-wrap: nowrap; }
+    .gx-legend-bar, .vm-legend { flex-direction: row; flex-wrap: nowrap; max-width: 100%; max-height: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; pointer-events: auto; }
+    .gx-legend-bar::-webkit-scrollbar, .vm-legend::-webkit-scrollbar { display: none; }
+    .gx-legend-bar { border-radius: 12px; padding: 7px 12px; gap: 14px; }
+    .gx-leg-item, .vm-legend .gx-chip { flex: none; white-space: nowrap; }
+    .vm-legend .gx-chip { width: auto; }
+    .vm-legend .gx-chip .gx-cnt { margin-left: 0; padding-left: 0; }
     .toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; }
     [popover].profile-popover { right: 12px; max-width: calc(100vw - 24px); }
   }
   @media (max-width: 600px) {
     #liveText { display: none; }
     .live-pill { padding: 5px 8px; }
+    #profileLabel { display: none; }
+    .profile-btn { padding: 3px 8px 3px 4px; }
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .kpi { padding: 12px 14px; }
     .kpi-val { font-size: 22px; }
@@ -1145,6 +1205,11 @@
       margin: 4vh auto auto;
       border-radius: var(--r-lg);
     }
+  }
+  @media (max-width: 480px) {
+    .page-title { display: none; }
+    .topbar-left { flex: 0 0 auto; }
+    .topbar-center { margin-right: auto; }
   }
 
   /* Accessibilité tactile : cible minimale 44px × 44px sur écrans tactiles (Apple HIG) */

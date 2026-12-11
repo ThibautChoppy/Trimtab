@@ -4,6 +4,7 @@
    ============================================================================ */
 import { ObsidianGraphExplorer } from "/assets/graph-explorer.js";
 import { VectorMapExplorer } from "/assets/vector-map.js";
+import { fmtNum, fmtScore, plural } from "/assets/math-viz.js";
 
 const $ = id => document.getElementById(id);
 
@@ -78,15 +79,60 @@ function esc(s) {
 
 function fmtBytes(b) {
   const n = Number(b || 0);
-  if (n < 1024) return `${n} o`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} Ko`;
-  return `${(n / 1048576).toFixed(2)} Mo`;
+  if (n < 1024) return `${fmtNum(n)} o`;
+  if (n < 1048576) return `${fmtNum(n / 1024, 1)} Ko`;
+  if (n < 1073741824) return `${fmtNum(n / 1048576, 1)} Mo`;
+  return `${fmtNum(n / 1073741824, 2)} Go`;
+}
+
+// Horodatages du serveur (ISO 8601, UTC) rendus à l'heure du navigateur ; la valeur exacte reste
+// dans l'infobulle de l'élément.
+function fmtClock(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function fmtDateTime(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso ?? "") : d.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "medium" });
 }
 
 function fmtUptime(s) {
   const n = Number(s || 0);
-  const h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), sec = n % 60;
-  return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+  const d = Math.floor(n / 86400), h = Math.floor((n % 86400) / 3600), m = Math.floor((n % 3600) / 60), sec = n % 60;
+  if (d) return `${d} j ${h} h`;
+  return h ? `${h} h ${String(m).padStart(2, "0")}` : m ? `${m} min ${sec} s` : `${sec} s`;
+}
+
+const PROFILE_LABEL = { leger: "léger", standard: "standard", critique: "critique" };
+const ROLE_LABEL = { human: "humain", agent: "agent" };
+const GATE_STATUS_LABEL = { passed: "validée", failed: "en échec", pending: "en attente" };
+
+/** Libellé affiché d'un profil de rigueur (l'identifiant du protocole reste `leger`). */
+function profileLabel(profile) {
+  return PROFILE_LABEL[profile] || String(profile ?? "");
+}
+
+function roleLabel(role) {
+  return ROLE_LABEL[role] || String(role ?? "");
+}
+
+/** Extrait Markdown ramené à du texte courant : titres, puces, emphase et code retirés,
+ *  liens et liens wiki réduits à leur libellé. */
+function plainExcerpt(md) {
+  return String(md ?? "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/!?\[\[[^\]|]*\|([^\]]+)\]\]/g, "$1")
+    .replace(/!?\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^[\s|:-]+$/gm, " ")
+    .replace(/^\s{0,3}(#{1,6}|[-*+>])\s+/gm, "")
+    .replace(/[*`]/g, "")
+    .replace(/\s*\|\s*/g, " · ")
+    .replace(/\s+/g, " ")
+    .replace(/(?: ?· ?)+/g, " · ")
+    .replace(/^ · | · $/g, "")
+    .trim();
 }
 
 function toast(msg, type = "info") {
@@ -824,7 +870,7 @@ function buildSpotlightCatalog(query) {
   const taskHits = state.tasks.map(t => ({
     group: "Tâches du projet",
     title: `${t.id} — ${t.title}`,
-    sub: `${t.state} • ${t.profile}`,
+    sub: `${t.state} • ${profileLabel(t.profile)}`,
     run: () => { setView("tasks"); inspectTask(t.id, false, true).catch(e => toast(e.message, "err")); }
   }));
 
@@ -1073,6 +1119,7 @@ async function refreshAll(opts = {}) {
     updateOidcUiState();
     renderAll();
     loadDesignSummary().catch(() => {});
+    if (state.view !== "radar") loadRadarBadge().catch(() => {});
     if (state.selectedTaskId && state.tasks.some(t => t.id === state.selectedTaskId)) {
       const sheetOpen = Boolean($("taskInspectorPanel")?.open);
       await inspectTask(state.selectedTaskId, false, sheetOpen);
@@ -1098,9 +1145,9 @@ function renderAll() {
     $("navExecCount").textContent = pendingExecCount > 0 ? pendingExecCount : state.execRuns.length;
     $("navExecCount").className = pendingExecCount > 0 ? "nav-pill danger" : "nav-pill";
   }
-  $("navSymbolsCount").textContent = metrics.code_symbols ?? 0;
+  $("navSymbolsCount").textContent = fmtNum(metrics.code_symbols ?? 0);
   $("navReposCount").textContent = (state.packDetail?.repos?.repositories || []).length;
-  $("graphStatsBadge").textContent = `${metrics.code_symbols ?? 0} symboles • ${metrics.code_edges ?? 0} arêtes`;
+  $("graphStatsBadge").textContent = `${plural(metrics.code_symbols ?? 0, "symbole", "symboles")} • ${plural(metrics.code_edges ?? 0, "arête", "arêtes")}`;
 
   renderDashboard(metrics, activeTasks, openInbox);
   renderKanban();
@@ -1127,9 +1174,9 @@ function renderDashboard(m, activeTasks, openInbox) {
 
   $("dashHeroTitle").textContent = `${greet}${displayName ? ` ${displayName}` : ""}`;
   $("dashHeroSub").textContent = blocking > 0
-    ? `${blocking} validation(s) bloquante(s) attendent votre décision sur « ${state.project} ».`
+    ? `${plural(blocking, "validation bloquante attend", "validations bloquantes attendent")} votre décision sur « ${state.project} ».`
     : activeTasks.length > 0
-      ? `Tout est fluide sur « ${state.project} » — ${activeTasks.length} tâche(s) en cours et aucune attente bloquante.`
+      ? `Tout est fluide sur « ${state.project} » — ${plural(activeTasks.length, "tâche", "tâches")} en cours et aucune attente bloquante.`
       : `Espace « ${state.project} » prêt — lancez une tâche ou explorez le graphe de code.`;
 
   $("dashKpis").innerHTML = `
@@ -1139,7 +1186,7 @@ function renderDashboard(m, activeTasks, openInbox) {
         <span class="kpi-icon ${blocking > 0 ? "warn" : "ok"}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></span>
       </div>
       <div class="kpi-val">${blocking}</div>
-      <div class="kpi-sub">${state.waits.length} attente(s) ouverte(s)</div>
+      <div class="kpi-sub">${plural(state.waits.length, "attente ouverte", "attentes ouvertes")}</div>
     </div>
     <div class="kpi clickable" data-goto="tasks">
       <div class="kpi-top">
@@ -1147,7 +1194,7 @@ function renderDashboard(m, activeTasks, openInbox) {
         <span class="kpi-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
       </div>
       <div class="kpi-val">${activeTasks.length}</div>
-      <div class="kpi-sub">${m.tasks_suspended ?? 0} en pause • ${m.tasks_closed ?? 0} close(s)</div>
+      <div class="kpi-sub">${m.tasks_suspended ?? 0} en pause • ${plural(m.tasks_closed ?? 0, "close", "closes")}</div>
     </div>
     <div class="kpi clickable" data-goto="waits">
       <div class="kpi-top">
@@ -1162,8 +1209,8 @@ function renderDashboard(m, activeTasks, openInbox) {
         <span class="kpi-label">Graphe de code</span>
         <span class="kpi-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5L11 15.5M15.5 7.5L13 15.5"/></svg></span>
       </div>
-      <div class="kpi-val">${m.code_symbols ?? 0}</div>
-      <div class="kpi-sub">${m.code_files ?? 0} fichiers • ${m.code_edges ?? 0} liens</div>
+      <div class="kpi-val">${fmtNum(m.code_symbols ?? 0)}</div>
+      <div class="kpi-sub">${plural(m.code_files ?? 0, "fichier", "fichiers")} • ${plural(m.code_edges ?? 0, "lien", "liens")}</div>
     </div>
     <div class="kpi clickable" data-goto="admin">
       <div class="kpi-top">
@@ -1189,7 +1236,7 @@ function renderDashboard(m, activeTasks, openInbox) {
         </div>
         <div class="meta">
           <span class="mono">${esc(t.id)}</span>
-          <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(t.profile)}</span>
+          <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(profileLabel(t.profile))}</span>
           ${t.next_action ? `<span>${esc(t.next_action)}</span>` : ""}
         </div>
       </div>`).join("")
@@ -1212,7 +1259,7 @@ function renderDashboard(m, activeTasks, openInbox) {
         <div style="flex:1;min-width:0">
           <div class="between">
             <strong style="font-size:12.5px">${esc(e.action)}</strong>
-            <span class="mono" style="font-size:11px;color:var(--soft)">${esc((e.created_at || "").slice(11, 19))}</span>
+            <span class="mono" style="font-size:11px;color:var(--soft)" title="${esc(e.created_at)}">${esc(fmtClock(e.created_at))}</span>
           </div>
           <div class="meta" style="font-size:11.5px">
             <span class="mono">${esc(e.entity_id)}</span>
@@ -1224,6 +1271,10 @@ function renderDashboard(m, activeTasks, openInbox) {
 }
 
 const DESIGN_STATE_LABEL = { live: "en direct", headless: "headless", unreachable: "injoignable", disabled: "désactivé" };
+const DESIGN_STATE_NOTE = {
+  live: "Application OpenPencil connectée : les modifications s'affichent en direct.",
+  headless: "Rendu à la demande, sans fenêtre : aucun port ouvert, rien ne tourne au repos."
+};
 
 async function loadDesignSummary() {
   const badge = $("dashDesignBadge");
@@ -1248,11 +1299,13 @@ async function loadDesignSummary() {
     const filesRes = await api(`/v1/projects/${p}/design/files?limit=6`);
     const files = filesRes.files || [];
     const modeTag = status.read_only ? "lecture seule" : "écriture active";
-    const meta = `<div class="meta" style="margin-bottom:8px"><span class="badge">${esc(status.provider || "openpencil")}</span><span class="badge ${status.read_only ? "" : "accent"}">${esc(modeTag)}</span>${status.version ? `<span class="mono">v${esc(status.version)}</span>` : ""}<span>${esc(status.detail || "")}</span></div>`;
+    const meta = `<div class="meta" style="margin-bottom:8px"><span class="badge">${esc(status.provider || "openpencil")}</span><span class="badge ${status.read_only ? "" : "accent"}">${esc(modeTag)}</span>${status.version ? `<span class="mono">v${esc(status.version)}</span>` : ""}</div>`;
+    const note = DESIGN_STATE_NOTE[st] || status.detail || "";
+    const noteHtml = note ? `<p class="xp-note" style="margin-bottom:10px" title="${esc(status.detail || "")}">${esc(note)}</p>` : "";
     const list = files.length
       ? files.map(f => `<div class="item-card"><div class="between"><span class="mono" style="font-size:12px">${esc(f.relative_path)}</span><span class="badge">${fmtBytes(f.size_bytes)}</span></div></div>`).join("")
       : '<div class="empty">Aucun fichier <code>.op</code> détecté dans les racines autorisées.</div>';
-    body.innerHTML = meta + list;
+    body.innerHTML = meta + noteHtml + list;
   } catch {
     badge.textContent = "indisponible";
     badge.className = "badge";
@@ -1331,7 +1384,7 @@ function renderKanban() {
             <span class="mono" style="color:var(--muted);font-weight:600">${esc(t.id)}</span>
             <div class="row" style="gap:4px">
               ${t.state === "en_attente_utilisateur" ? '<span class="badge danger">attente</span>' : ""}
-              <span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(t.profile)}</span>
+              <span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(profileLabel(t.profile))}</span>
             </div>
           </div>
           <div class="task-card-title">${esc(t.title)}</div>
@@ -1350,7 +1403,7 @@ function renderKanban() {
           <td class="mono" style="font-weight:600;white-space:nowrap">${esc(t.id)}</td>
           <td style="font-weight:550">${esc(t.title)}</td>
           <td><span class="badge ${t.state === "clos" ? "ok" : t.state === "en_attente_utilisateur" ? "danger" : "accent"}">${esc(t.state)}</span></td>
-          <td><span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(t.profile)}</span></td>
+          <td><span class="badge ${t.profile === "critique" ? "warn" : t.profile === "leger" ? "ok" : ""}">${esc(profileLabel(t.profile))}</span></td>
           <td class="mono" style="color:var(--muted)">${t.owner_session ? esc(t.owner_session) : "—"}</td>
           <td style="text-align:right"><button class="xs ghost">Ouvrir →</button></td>
         </tr>`).join("")
@@ -1426,7 +1479,7 @@ function renderTaskTrajectoryHtml(task, gatesNext) {
       ${reqGates.length ? `<div class="stage-step-gates">${reqGates.map(gid => {
         const gDef = getGateDef(gid);
         const isHumanGate = gDef?.kind === "user_wait";
-        const curStatus = isNext ? nextStatusByGate.get(gid) : isDone ? "passed" : null;
+        const curStatus = isNext ? nextStatusByGate.get(gid) : (isDone || isCurrent) ? "passed" : null;
         const pCls = curStatus === "passed" ? "passed" : isHumanGate ? "human" : "";
         const prefix = curStatus === "passed" ? "✓ " : isHumanGate ? "● " : "";
         return `<span class="stage-mini-pill ${pCls}" title="${esc(gDef?.description || gid)}">${prefix}${esc(gid)}</span>`;
@@ -1497,7 +1550,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
   state.selectedTaskJit = jit;
   const t = jit.task;
   const viewer = getCurrentViewer();
-  $("inspTaskBadge").textContent = `${t.id} • ${t.state} • ${t.profile}`;
+  $("inspTaskBadge").textContent = `${t.id} • ${t.state} • ${profileLabel(t.profile)}`;
 
   const nextState = NEXT_STAGE_MAP[t.state] || null;
   const gatesNext = jit.gates_next?.gates || [];
@@ -1516,12 +1569,12 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
 
   const blockers = [];
   if (t.state === "en_attente_utilisateur") {
-    blockers.push(`En attente utilisateur : résolvez les ${blockingWaits.length} attente(s) ci-dessous pour reprendre vers « ${t.previous_state || "execution"} ».`);
+    blockers.push(`En attente utilisateur : résolvez ${blockingWaits.length > 1 ? `les ${blockingWaits.length} attentes` : "l'attente"} ci-dessous pour reprendre vers « ${t.previous_state || "execution"} ».`);
   } else if (t.state === "suspendue") {
     blockers.push(`Tâche suspendue : cliquez sur « Reprendre » pour revenir à « ${t.previous_state || "execution"} ».`);
   } else if (nextState) {
     if (sessionBlocked) blockers.push(`Verrouillée par la session « ${t.owner_session} » : passez en mode Humain ou libérez le verrou.`);
-    if (blockingWaits.length > 0) blockers.push(`${blockingWaits.length} attente(s) humaine(s) bloquante(s) ouverte(s).`);
+    if (blockingWaits.length > 0) blockers.push(`${plural(blockingWaits.length, "attente humaine bloquante ouverte", "attentes humaines bloquantes ouvertes")}.`);
     for (const g of missingGates) {
       const def = getGateDef(g.gate_id);
       if (def?.kind === "user_wait") {
@@ -1529,7 +1582,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
           ? `Porte humaine « ${g.gate_id} » à valider ci-dessous.`
           : `Porte humaine « ${g.gate_id} » : rôle Humain requis.`);
       } else {
-        blockers.push(`Porte technique « ${g.gate_id} » (${g.status}) : enregistrez une preuve vérifiée.`);
+        blockers.push(`Porte technique « ${g.gate_id} » (${GATE_STATUS_LABEL[g.status] || g.status}) : enregistrez une preuve vérifiée.`);
       }
     }
   }
@@ -1552,12 +1605,12 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
   `;
 
   const blockerBannerHtml = t.state === "clos"
-    ? `<div class="blocker-box ok"><strong>✓ Tâche close</strong><div class="meta">Toutes les portes du profil <span class="mono">${esc(t.profile)}</span> ont été validées.</div></div>`
+    ? `<div class="blocker-box ok"><strong>✓ Tâche close</strong><div class="meta">Toutes les portes du profil « ${esc(profileLabel(t.profile))} » ont été validées.</div></div>`
     : blockers.length
       ? `<div class="blocker-box ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">
           <div class="between">
             <strong>${nextState ? `Transition ${esc(t.state)} → ${esc(nextState)} en attente` : `Tâche en pause (${esc(t.state)})`}</strong>
-            <span class="badge ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">${blockers.length} point(s)</span>
+            <span class="badge ${sessionBlocked || blockingWaits.length ? "danger" : "warn"}">${plural(blockers.length, "point", "points")}</span>
           </div>
           <ul class="blocker-list">${blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
         </div>`
@@ -1610,7 +1663,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
         <h2 style="margin:0 0 6px;font-family:var(--display);font-size:20px;letter-spacing:-.02em">${esc(t.title)}</h2>
         <div class="meta">
           <span class="badge accent">${esc(t.state)}</span>
-          <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(t.profile)}</span>
+          <span class="badge ${t.profile === "critique" ? "warn" : ""}">${esc(profileLabel(t.profile))}</span>
           <span>v${t.version}</span>
           ${t.owner_session ? `<span class="mono">@${esc(t.owner_session)}</span>` : "<span>non revendiquée</span>"}
           ${t.git_branch ? `<span class="mono">${esc(t.git_branch)}</span>` : ""}
@@ -1626,7 +1679,7 @@ async function inspectTask(taskId, includeAdvisor = false, shouldOpenSheet = tru
       <div class="item-card">
         <div class="between">
           <strong>Portes requises ${nextState ? `(${esc(t.state)} → ${esc(nextState)})` : ""}</strong>
-          <span class="badge ${jit.gates_next?.ready ? "ok" : "warn"}">${jit.gates_next?.ready ? "Prêt" : `${missingGates.length} restante(s)`}</span>
+          <span class="badge ${jit.gates_next?.ready ? "ok" : "warn"}">${jit.gates_next?.ready ? "Prêt" : plural(missingGates.length, "restante", "restantes")}</span>
         </div>
         ${gatesHtml}
       </div>
@@ -1765,7 +1818,7 @@ function wireTaskInspectorButtons(task, gatesNext, missingHumanGates = []) {
     openModal(`Lancer une urgence depuis ${task.id}`, `<form style="display:flex;flex-direction:column;gap:12px">
       <div class="meta">${esc(task.id)} sera mise en pause puis reprise automatiquement après clôture.</div>
       <div class="field"><label>Titre de l'urgence</label><input name="urgent_title" required placeholder="Ex : Corriger régression OIDC"></div>
-      <div class="field"><label>Profil</label><select name="urgent_profile"><option value="leger">leger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select></div>
+      <div class="field"><label>Profil</label><select name="urgent_profile"><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select></div>
       <div class="field"><label>Note de reprise</label><input name="parent_next_action" value="${esc(task.next_action || "")}"></div>
       <button class="warn pill" type="submit">Suspendre &amp; lancer l'urgence</button>
     </form>`, async fd => {
@@ -1903,10 +1956,10 @@ function execHistoryCardHtml(r) {
       ${r.reason ? `<span>Motif : ${esc(r.reason)}</span>` : ""}
     </div>
     ${hasOutput ? `<details class="exec-output-details">
-      <summary>▸ Sorties redactées (stdout / stderr)</summary>
+      <summary>▸ Sorties stdout / stderr (secrets masqués)</summary>
       <div class="exec-output-grid">
-        ${r.stdout_redacted ? `<div><div class="exec-output-label">stdout (redacté)</div><pre>${esc(r.stdout_redacted)}</pre></div>` : ""}
-        ${r.stderr_redacted ? `<div><div class="exec-output-label">stderr (redacté)</div><pre>${esc(r.stderr_redacted)}</pre></div>` : ""}
+        ${r.stdout_redacted ? `<div><div class="exec-output-label">stdout</div><pre>${esc(r.stdout_redacted)}</pre></div>` : ""}
+        ${r.stderr_redacted ? `<div><div class="exec-output-label">stderr</div><pre>${esc(r.stderr_redacted)}</pre></div>` : ""}
       </div>
     </details>` : ""}
   </div>`;
@@ -1960,7 +2013,7 @@ function renderExecView() {
               ${t.allow_become ? '<span class="badge danger">become autorisé</span>' : '<span class="badge ok">sans become</span>'}
             </div>
           </div>
-          <div class="meta mono">${esc(t.user)}@${esc(t.host)}:${esc(t.port)} • max ${esc(t.max_timeout_secs)}s • ${esc(t.allowed_readonly_patterns_count ?? 0)} pattern(s) read_only</div>
+          <div class="meta mono">${esc(t.user)}@${esc(t.host)}:${esc(t.port)} • max ${esc(t.max_timeout_secs)}s • ${esc(plural(t.allowed_readonly_patterns_count ?? 0, "motif", "motifs"))} read_only</div>
         </div>`).join("")
       : '<div class="empty">Aucune cible déclarée. Ajoutez <code>exec.yaml</code> avec <code>enabled: true</code> dans le pack projet.</div>';
   }
@@ -2000,7 +2053,7 @@ function waitCardHtml(w) {
     </div>
     <div style="font-size:13.5px;line-height:1.45">${esc(w.prompt)}</div>
     <div class="row wait-actions-row">
-      <input data-wait-note="${esc(w.id)}" placeholder="Votre réponse ou décision…" style="flex:1;min-width:160px">
+      <input data-wait-note="${esc(w.id)}" placeholder="Votre réponse…" style="flex:1;min-width:160px">
       ${w.task_id && allGateIds.length ? `<select data-wait-gate="${esc(w.id)}" style="max-width:210px">
         <option value="">Sans porte liée</option>
         ${allGateIds.map(gid => `<option value="${esc(gid)}" ${gid === preselected ? "selected" : ""}>✓ ${esc(gid)}</option>`).join("")}
@@ -2026,7 +2079,7 @@ function renderWaitsAndInbox(openInbox) {
         </div>
         ${i.body ? `<div class="meta">${esc(i.body)}</div>` : ""}
         <div class="row">
-          <select data-inbox-prof="${esc(i.id)}"><option value="leger">leger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
+          <select data-inbox-prof="${esc(i.id)}"><option value="leger">léger</option><option value="standard" selected>standard</option><option value="critique">critique</option></select>
           <button class="primary sm pill" data-promote-inbox="${esc(i.id)}">Promouvoir</button>
           <button class="sm ghost" data-dismiss-inbox="${esc(i.id)}">Écarter</button>
         </div>
@@ -2063,7 +2116,7 @@ async function runGraphSearch(query, semantic = false) {
   $("graphResultsList").innerHTML = state.graphSymbols.length
     ? state.graphSymbols.map((s, idx) => `
       <div class="item-card clickable ${state.selectedSymbol?.id === s.id ? "selected" : ""}" data-sym-idx="${idx}" style="margin-bottom:6px">
-        <div class="between"><strong class="mono">${esc(s.name)}</strong><div class="row">${typeof s._score === "number" ? `<span class="badge ok">${s._score.toFixed(2)}</span>` : ""}<span class="badge accent">${esc(s.kind)}</span><span class="badge">${esc(s.language)}</span></div></div>
+        <div class="between"><strong class="mono">${esc(s.name)}</strong><div class="row">${typeof s._score === "number" ? `<span class="badge ok">${fmtScore(s._score)}</span>` : ""}<span class="badge accent">${esc(s.kind)}</span><span class="badge">${esc(s.language)}</span></div></div>
         <div class="meta mono">${esc(s.repo_id)} • ${esc(s.file_path)}:${s.start_line}-${s.end_line}</div>
       </div>`).join("")
     : '<div class="empty">Aucun symbole trouvé.</div>';
@@ -2163,8 +2216,13 @@ function renderAdvisorSelector() {
   if (prev && state.tasks.some(t => t.id === prev)) sel.value = prev;
   comboboxes.get("advisorTaskSelect")?.syncFromSelect();
   const advProto = state.packDetail?.inference?.advisor?.protocol || "off";
-  $("advisorModeBadge").textContent = `conseiller : ${advProto}`;
+  $("advisorModeBadge").textContent = advProto === "off" ? "sans modèle (déterministe)" : `modèle : ${advProto}`;
 }
+
+const ADVISOR_ROLE_LABEL = {
+  jit_catching_tests: "JiT Catching Tests", devils_advocate: "Avocat du diable", contradictions: "Contradictions Vault",
+  resume_brief: "Brief de reprise", triage_inbox: "Triage Inbox",
+};
 
 async function runAdvisor(action) {
   const p = encodeURIComponent(state.project);
@@ -2178,9 +2236,11 @@ async function runAdvisor(action) {
   $("advisorOutput").textContent = "Analyse en cours…";
   try {
     const rep = await api(path, { method: "POST" });
-    $("advisorMeta").textContent = `Rôle : ${rep.role} • Modèle : ${rep.model} • lecture seule`;
+    const roleName = ADVISOR_ROLE_LABEL[rep.role] || rep.role;
+    const modelName = rep.model === "off" ? "sans modèle (déterministe)" : `modèle ${rep.model}`;
+    $("advisorMeta").textContent = `${roleName} • ${modelName} • lecture seule`;
     $("advisorOutput").textContent = rep.summary || JSON.stringify(rep, null, 2);
-    toast(`Rapport ${rep.role} prêt`, "ok");
+    toast(`Rapport « ${roleName} » prêt`, "ok");
   } catch (e) {
     $("advisorOutput").textContent = `Erreur : ${e.message}`;
     toast(e.message, "err");
@@ -2192,12 +2252,12 @@ function renderAudit() {
   const rows = state.audit.filter(e => !q || `${e.action} ${e.entity_type} ${e.entity_id} ${e.actor} ${e.details_json}`.toLowerCase().includes(q));
   $("auditTableBody").innerHTML = rows.length
     ? rows.map(e => `<tr>
-      <td class="mono" style="white-space:nowrap;color:var(--muted)">${esc((e.created_at || "").slice(0, 19).replace("T", " "))}</td>
+      <td class="mono" style="white-space:nowrap;color:var(--muted)" title="${esc(e.created_at)}">${esc(fmtDateTime(e.created_at))}</td>
       <td><span class="badge accent">${esc(e.action)}</span></td>
       <td class="mono">${esc(e.entity_type)}:${esc(e.entity_id)}</td>
-      <td>${esc(e.actor)}</td>
-      <td><span class="badge ${e.actor_role === "human" ? "ok" : ""}">${esc(e.actor_role)}</span></td>
-      <td class="mono" style="max-width:340px;word-break:break-word;color:var(--muted)">${esc(e.details_json)}</td>
+      <td style="white-space:nowrap">${esc(e.actor)}</td>
+      <td><span class="badge ${e.actor_role === "human" ? "ok" : ""}">${esc(roleLabel(e.actor_role))}</span></td>
+      <td class="mono audit-details">${esc(e.details_json)}</td>
     </tr>`).join("")
     : '<tr><td colspan="6" class="empty">Aucun événement correspondant.</td></tr>';
 }
@@ -2228,18 +2288,18 @@ function renderAdmin() {
 
   const viewer = getCurrentViewer();
   $("adminKpis").innerHTML = `
-    <div class="kpi"><div class="kpi-label">Disponibilité</div><div class="kpi-val">${fmtUptime(eng.uptime_seconds)}</div><div class="kpi-sub">Trimtab v${esc(eng.version)}</div></div>
+    <div class="kpi"><div class="kpi-label">En service depuis</div><div class="kpi-val">${fmtUptime(eng.uptime_seconds)}</div><div class="kpi-sub">Trimtab v${esc(eng.version)}</div></div>
     <div class="kpi"><div class="kpi-label">Projets</div><div class="kpi-val">${(ov.projects || []).length}</div><div class="kpi-sub">${(ov.projects || []).map(p => esc(p.project_id)).join(", ")}</div></div>
     <div class="kpi"><div class="kpi-label">SQLite WAL</div><div class="kpi-val">${fmtBytes(st.db_size_bytes)}</div><div class="kpi-sub">WAL ${fmtBytes(st.wal_size_bytes)} • v${esc(st.sqlite_version)}</div></div>
     <div class="kpi"><div class="kpi-label">Qdrant</div><div class="kpi-val" style="color:${eng.qdrant_reachable ? "var(--ok)" : "var(--warn)"}">${eng.qdrant_reachable ? "Actif" : "Hors ligne"}</div><div class="kpi-sub mono">${esc(eng.qdrant_url)}</div></div>
-    <div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">${esc(ov.viewer.role)}</div><div class="kpi-sub" title="${esc(ov.viewer.actor)}">${esc(viewer.displayName)}</div></div>`;
+    <div class="kpi"><div class="kpi-label">Session</div><div class="kpi-val">${esc(roleLabel(ov.viewer.role))}</div><div class="kpi-sub" title="${esc(ov.viewer.actor)}">${esc(viewer.displayName)}</div></div>`;
 
   $("adminQdrantBadge").className = eng.qdrant_reachable ? "badge ok" : "badge warn";
   $("adminQdrantBadge").textContent = eng.qdrant_reachable ? "Qdrant OK" : "Qdrant Off";
   $("adminEngineTable").innerHTML = `<table>
     <tr><th>Écoute &amp; Base</th><td class="mono">${esc(eng.bind)} • ${esc(eng.db_path)}</td></tr>
     <tr><th>Packs &amp; Travail</th><td class="mono">${esc(eng.packs_dir)} • ${esc(eng.work_dir)}</td></tr>
-    <tr><th>Feature ONNX</th><td><span class="badge ${eng.onnx_feature_enabled ? "ok" : ""}">${eng.onnx_feature_enabled ? "activée" : "désactivée (image légère)"}</span></td></tr>
+    <tr><th>Extension ONNX</th><td><span class="badge ${eng.onnx_feature_enabled ? "ok" : ""}">${eng.onnx_feature_enabled ? "activée" : "désactivée (image légère)"}</span></td></tr>
     <tr><th>Langages AST (${eng.ast_languages.length})</th><td class="mono">${eng.ast_languages.map(esc).join(", ")}</td></tr>
     <tr><th>Forges Git (${eng.git_providers.length})</th><td class="mono">${eng.git_providers.map(esc).join(", ")}</td></tr>
   </table>`;
@@ -2331,7 +2391,7 @@ function renderAdminPackTab(pk, st) {
           ? servers.map(s => `
             <div class="item-card" style="margin-bottom:8px">
               <div class="between"><strong>${esc(s.server_kind)} — <span class="mono">${esc(s.base_url)}</span></strong>
-                <span class="badge ${s.reachable ? "ok" : "danger"}">${s.reachable ? `${s.models.length} dispo • ${s.loaded_count} chargé(s)` : "Injoignable"}</span></div>
+                <span class="badge ${s.reachable ? "ok" : "danger"}">${s.reachable ? `${s.models.length} dispo • ${plural(s.loaded_count, "chargé", "chargés")}` : "Injoignable"}</span></div>
               <div class="row">${(s.models || []).map(m => `<span class="badge ${m.loaded ? "ok" : ""}">${m.loaded ? "Chargé" : "Dispo"} · ${esc(m.id)}</span>`).join("")}</div>
             </div>`).join("")
           : '<div class="empty">Aucun serveur local configuré.</div>';
@@ -2411,6 +2471,18 @@ async function copyText(text, label) {
 }
 
 /* ---------------- Radar & Resources ---------------- */
+const RADAR_KIND_LABEL = { release_update: "nouvelle version", emerging_repo: "dépôt émergent", activity_signal: "activité récente" };
+const RADAR_STATUS_LABEL = { new: "à trier", promoted_resource: "promue ressource", promoted_task: "promue tâche", dismissed: "ignorée" };
+const RESOURCE_STATUS_LABEL = { adopte: "adopté", evaluation: "évaluation", radar: "radar", archive: "archivé" };
+
+/** Pastille « Veille » de la navigation : découvertes à trier, quels que soient la vue et le filtre. */
+async function loadRadarBadge() {
+  const pill = $("navRadarCount");
+  if (!pill || !state.project) return;
+  const res = await moduleApi("module.radar", `/v1/projects/${encodeURIComponent(state.project)}/radar/findings?status=new&limit=100`, { findings: [] });
+  pill.textContent = (res.findings || []).length;
+}
+
 async function loadRadarAndResources() {
   const p = encodeURIComponent(state.project);
   const rq = new URLSearchParams({ limit: "100" });
@@ -2445,7 +2517,7 @@ async function loadRadarAndResources() {
         <div class="between">
           <a href="${esc(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.name)}</strong></a>
           <div class="row">
-            <span class="badge ${r.status === "adopte" ? "ok" : r.status === "evaluation" ? "accent" : "warn"}">${esc(r.status)}</span>
+            <span class="badge ${r.status === "adopte" ? "ok" : r.status === "evaluation" ? "accent" : "warn"}">${esc(RESOURCE_STATUS_LABEL[r.status] || r.status)}</span>
             <span class="badge">${esc(r.category || "général")}</span>
           </div>
         </div>
@@ -2454,19 +2526,18 @@ async function loadRadarAndResources() {
       </div>`).join("")
     : '<div class="empty">Aucune ressource dans ce filtre.</div>';
 
-  const newCount = state.radarFindings.filter(f => f.status === "new").length;
   $("radarFindingsBadge").textContent = state.radarFindings.length;
-  if ($("navRadarCount")) $("navRadarCount").textContent = newCount;
+  loadRadarBadge().catch(() => {});
   $("radarFindingsList").innerHTML = state.radarFindings.length
     ? state.radarFindings.map(f => `
       <div class="item-card ${f.status === "new" ? "blocking" : ""}" style="margin-bottom:8px">
         <div class="between">
           <a href="${esc(f.url)}" target="_blank" rel="noopener"><strong>${esc(f.title)}</strong></a>
-          <div class="row"><span class="badge accent">${esc(f.kind)}</span><span class="badge">${esc(f.status)}</span></div>
+          <div class="row"><span class="badge accent">${esc(RADAR_KIND_LABEL[f.kind] || f.kind)}</span><span class="badge">${esc(RADAR_STATUS_LABEL[f.status] || f.status)}</span></div>
         </div>
-        <div class="meta"><span>${esc(f.source_provider)}</span>${f.stars != null ? `<span>★ ${f.stars}</span>` : ""}${f.latest_release ? `<span class="mono">${esc(f.latest_release)}</span>` : ""}</div>
-        <div>${esc(f.summary)}</div>
-        <div class="meta" style="color:var(--text);background:var(--panel-solid);padding:9px 11px;border-radius:9px;border:1px solid var(--line)">${esc(f.advisor_synthesis)}</div>
+        <div class="meta"><span>${esc(f.source_provider)}</span>${f.stars != null ? `<span>★ ${fmtNum(f.stars)}</span>` : ""}${f.latest_release ? `<span class="mono">${esc(f.latest_release)}</span>` : ""}</div>
+        <div style="overflow-wrap:anywhere">${esc(f.summary)}</div>
+        <p class="xp-note radar-synthesis">${esc(f.advisor_synthesis)}</p>
         <div class="row">
           <button class="xs ok pill" data-radar-promote-res="${esc(f.id)}">+ Ressource</button>
           <button class="xs primary pill" data-radar-promote-task="${esc(f.id)}">Créer tâche</button>
@@ -2640,7 +2711,7 @@ function renderProjectsManager() {
             <strong>${esc(p.name || p.project_id)}</strong>
             <span class="badge ${p.editable ? "ok" : ""}">${p.editable ? "modifiable" : "lecture seule"}</span>
           </div>
-          <div class="meta mono">${esc(p.project_id)} • ${p.repos_count ?? 0} dépôt(s) • ${p.vaults_count ?? 0} vault(s)</div>
+          <div class="meta mono">${esc(p.project_id)} • ${plural(p.repos_count ?? 0, "dépôt", "dépôts")} • ${plural(p.vaults_count ?? 0, "vault", "vaults")}</div>
           <div class="row">
             ${p.editable ? `<button class="xs primary pill" data-wiz-edit="${esc(p.project_id)}">Modifier</button>` : `<button class="xs pill" data-wiz-clone="${esc(p.project_id)}">Cloner</button>`}
             <button class="xs ghost" data-wiz-boot="${esc(p.project_id)}">Kit IA</button>
@@ -2682,7 +2753,7 @@ async function discoverWizardModels(prefix) {
     badgeBox.innerHTML = models.length
       ? models.map(m => `<button type="button" class="xs ${m.loaded ? "ok" : ""}" data-pick-model-target="${prefix}Model" data-pick-model-id="${esc(m.id)}">${m.loaded ? "● " : ""}${esc(m.id)}</button>`).join("")
       : '<span class="meta">Aucun modèle détecté.</span>';
-    toast(`${models.length} modèle(s) détecté(s)`, "ok");
+    toast(plural(models.length, "modèle détecté", "modèles détectés"), "ok");
   } catch (e) {
     badgeBox.innerHTML = `<span class="badge danger">Erreur</span><span class="meta">${esc(e.message)}</span>`;
     toast(e.message, "err");
@@ -2882,7 +2953,7 @@ $("btnVaultIndexAll").addEventListener("click", async () => {
     const rep = await api(`/v1/projects/${encodeURIComponent(state.project)}/memory/index-vault`, {
       method: "POST", body: JSON.stringify(vid ? { vault_id: vid } : { all: true })
     });
-    toast(`Vault indexé : ${rep.files_indexed} fichier(s), ${rep.chunks_upserted} chunk(s)`, "ok");
+    toast(`Vault indexé : ${plural(rep.files_indexed, "fichier", "fichiers")}, ${plural(rep.chunks_upserted, "chunk", "chunks")}`, "ok");
   } catch (e) { toast(e.message, "err"); }
 });
 $("btnTopNewProject").addEventListener("click", () => { resetProjectWizard(); setView("projects"); });
@@ -2913,8 +2984,8 @@ $("btnMemSearch").addEventListener("click", async () => {
   try {
     const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/memory/search?q=${encodeURIComponent(q)}&limit=8`);
     $("memSearchResult").innerHTML = `
-      <div class="meta" style="margin-bottom:8px"><span class="badge accent">${esc(res.source)}</span><span>${(res.vault_hits || []).length} note(s) • ${(res.symbols || []).length} symbole(s)</span></div>
-      ${(res.vault_hits || []).map(v => `<div class="item-card" style="margin-bottom:6px"><strong>${esc(v.path)}#${esc(v.heading)}</strong><div class="meta">${esc(v.excerpt)}</div></div>`).join("")}
+      <div class="meta" style="margin-bottom:8px"><span class="badge accent">${esc(res.source)}</span><span>${plural((res.vault_hits || []).length, "note", "notes")} • ${plural((res.symbols || []).length, "symbole", "symboles")}</span></div>
+      ${(res.vault_hits || []).map(v => `<div class="item-card" style="margin-bottom:6px"><strong>${esc(v.path)}${v.heading ? ` › ${esc(v.heading)}` : ""}</strong><p class="xp-note">${esc(plainExcerpt(v.excerpt))}</p></div>`).join("")}
       ${(res.symbols || []).map(s => `<div class="item-card" style="margin-bottom:6px"><strong class="mono">${esc(s.name)}</strong><div class="meta mono">${esc(s.file_path)}:${s.start_line}</div></div>`).join("")}`;
   } catch (e) { toast(e.message, "err"); }
 });
@@ -2930,7 +3001,7 @@ $("btnTriggerReindex").addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({ repo_id, clone_url, branch: $("reindexBranch").value.trim() || null, auth_token_env: $("reindexTokenEnv").value.trim() || null })
     });
-    $("reindexOutput").textContent = `Indexé : ${rep.files_indexed} fichier(s), ${rep.symbols_indexed} symboles, ${rep.edges_indexed} liens.`;
+    $("reindexOutput").textContent = `Indexé : ${plural(rep.files_indexed, "fichier", "fichiers")}, ${plural(rep.symbols_indexed, "symbole", "symboles")}, ${plural(rep.edges_indexed, "lien", "liens")}.`;
     toast("Graphe ré-indexé", "ok");
     await refreshAll();
   } catch (e) { $("reindexOutput").textContent = `Erreur : ${e.message}`; toast(e.message, "err"); }
@@ -2943,7 +3014,7 @@ $("btnManualSync").addEventListener("click", async () => {
     const res = await api(`/v1/projects/${encodeURIComponent(state.project)}/repos/${encodeURIComponent(repoId)}/sync`, {
       method: "POST", body: JSON.stringify({ ref_name, commit_sha, auto_process: true })
     });
-    toast(`${res.enqueued} job(s) mis en file`, "ok");
+    toast(`${plural(res.enqueued, "job mis", "jobs mis")} en file`, "ok");
     await refreshAll();
   } catch (e) { toast(e.message, "err"); }
 });
@@ -2959,7 +3030,7 @@ $("btnProcessJobs").addEventListener("click", async () => {
 $("btnAdminReloadPacks").addEventListener("click", async () => {
   try {
     const res = await api("/v1/admin/packs/reload", { method: "POST" });
-    toast(`${res.projects_count} pack(s) rechargé(s)`, "ok");
+    toast(plural(res.projects_count, "pack rechargé", "packs rechargés"), "ok");
     await loadProjects(); await refreshAll();
   } catch (e) { toast(e.message, "err"); }
 });
@@ -2988,7 +3059,7 @@ $("btnAdminBackupExport").addEventListener("click", async () => {
     const a = document.createElement("a");
     a.href = url; a.download = `trimtab-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    toast(`Export JSON téléchargé (${snap.counts?.tasks ?? 0} tâches)`, "ok");
+    toast(`Export JSON téléchargé (${plural(snap.counts?.tasks ?? 0, "tâche", "tâches")})`, "ok");
   } catch (e) { toast(e.message, "err"); }
 });
 
@@ -3017,8 +3088,8 @@ $("btnRadarScan").addEventListener("click", async () => {
   $("radarScanSummary").textContent = "Scan Tech Radar en cours…";
   try {
     const rep = await api(`/v1/projects/${p}/radar/scan`, { method: "POST", body: JSON.stringify({ queries, max_stars: maxStars }) });
-    $("radarScanSummary").textContent = `Scan terminé : ${rep.findings_created} nouvelle(s) fiche(s), ${rep.resources_checked} ressource(s) vérifiée(s).`;
-    toast(`${rep.findings_created} nouvelle(s) fiche(s) Radar`, "ok");
+    $("radarScanSummary").textContent = `Scan terminé : ${plural(rep.findings_created, "nouvelle fiche", "nouvelles fiches")}, ${plural(rep.resources_checked, "ressource vérifiée", "ressources vérifiées")}.`;
+    toast(`${plural(rep.findings_created, "nouvelle fiche", "nouvelles fiches")} Radar`, "ok");
     await loadRadarAndResources();
   } catch (e) { $("radarScanSummary").textContent = `Erreur : ${e.message}`; toast(e.message, "err"); }
 });
@@ -3085,7 +3156,7 @@ $("btnWizValidate").addEventListener("click", async () => {
     $("wizValidationBox").innerHTML = `
       <div class="item-card ${rep.valid ? "" : "danger"}">
         <div class="between"><strong>${rep.valid ? "✓ Configuration valide" : "Erreurs détectées"}</strong>
-          <span class="badge ${rep.valid ? "ok" : "danger"}">${rep.valid ? "VALIDE" : `${(rep.errors || []).length} erreur(s)`}</span></div>
+          <span class="badge ${rep.valid ? "ok" : "danger"}">${rep.valid ? "VALIDE" : plural((rep.errors || []).length, "erreur", "erreurs")}</span></div>
         ${(rep.errors || []).map(err => `<div class="meta" style="color:var(--danger)">• ${esc(err)}</div>`).join("")}
         ${(rep.warnings || []).map(w => `<div class="meta" style="color:var(--warn)">• ${esc(w)}</div>`).join("")}
       </div>`;
@@ -3333,7 +3404,7 @@ async function init() {
     state.oidcEnabled = Boolean(h.oidc_enabled);
     state.authConfig = authCfg || { oidc_enabled: state.oidcEnabled };
     $("healthDot").className = h.status === "ok" ? "dot" : "dot off";
-    $("healthText").textContent = h.status === "ok" ? `Opérationnel • ${h.projects_count} projet(s)` : "Dégradé";
+    $("healthText").textContent = h.status === "ok" ? `Opérationnel • ${plural(h.projects_count, "projet", "projets")}` : "Dégradé";
   } catch {
     $("healthDot").className = "dot off";
     $("healthText").textContent = "Hors ligne";

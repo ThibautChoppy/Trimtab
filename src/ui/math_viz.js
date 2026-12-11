@@ -46,6 +46,33 @@ export function deterministicColor(key, isLight) {
   return `hsl(${hue.toFixed(1)}, ${sat}%, ${light}%)`;
 }
 
+const NUMBER_FR = new Intl.NumberFormat("fr-FR");
+
+/** Nombre à la française : « 18 224 », « 27,41 » (au plus `digits` décimales). */
+export function fmtNum(n, digits = 0) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "0";
+  return digits > 0
+    ? new Intl.NumberFormat("fr-FR", { maximumFractionDigits: digits }).format(v)
+    : NUMBER_FR.format(Math.round(v));
+}
+
+/** Score ou similarité sur deux décimales, à la française : « 0,70 ». */
+export function fmtScore(x) {
+  return Number(x || 0).toFixed(2).replace(".", ",");
+}
+
+/** Coupe un libellé à `max` caractères, points de suspension compris. */
+export function clip(text, max) {
+  const s = String(text ?? "");
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** Accord en nombre : « 1 tâche », « 2 tâches » (en français, 0 et 1 restent au singulier). */
+export function plural(n, one, many) {
+  return `${fmtNum(n)} ${n > 1 ? many : one}`;
+}
+
 export function escHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
@@ -129,6 +156,67 @@ export function computeLodLevel(forcedLod, zoomOrScale, is3d, dist3d) {
   if (zoomOrScale < 0.44) return "macro";
   if (zoomOrScale < 1.15) return "meso";
   return "micro";
+}
+
+/**
+ * Cadrage d'une caméra orbitale : distance et point visé qui font tenir tous les points dans le
+ * rectangle resté libre de l'écran. On cadre la silhouette vue sous l'angle courant, et non une
+ * sphère englobante qui laisse le nuage trop petit.
+ *
+ * `positions` : triplets à plat `[x0, y0, z0, x1, …]` ; `frame` : centre `cx`, `cy` (en pixels,
+ * par rapport au centre du canevas) et demi-dimensions `halfW`, `halfH` du rectangle libre.
+ * Renvoie `{ cx, cy, cz, dist }` dans le repère du monde, ou `null` sans point.
+ */
+export function fitOrbitCamera(positions, yaw, pitch, fov, frame) {
+  const n = Math.floor(positions.length / 3);
+  if (!n) return null;
+  const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+  const cpitch = Math.cos(pitch), spitch = Math.sin(pitch);
+  // Repère de la caméra : x vers la droite, y vers le bas, z vers le fond.
+  const view = new Float32Array(n * 3);
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) {
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    const z1 = x * syaw + z * cyaw;
+    const v = [x * cyaw - z * syaw, y * cpitch - z1 * spitch, y * spitch + z1 * cpitch];
+    for (let axis = 0; axis < 3; axis++) {
+      view[i * 3 + axis] = v[axis];
+      if (v[axis] < min[axis]) min[axis] = v[axis];
+      if (v[axis] > max[axis]) max[axis] = v[axis];
+    }
+  }
+  const tz = (min[2] + max[2]) * 0.5;
+  // Recul nécessaire pour qu'un axe tienne dans sa fenêtre quand le point visé est en `t`
+  // (le point visé se projette au centre du canevas). Fonction convexe de `t`.
+  const need = (axis, t, beforePx, afterPx) => {
+    let dist = 0;
+    for (let i = 0; i < n; i++) {
+      const offset = view[i * 3 + axis] - t;
+      const required = (fov * Math.abs(offset)) / (offset > 0 ? afterPx : beforePx) - (view[i * 3 + 2] - tz);
+      if (required > dist) dist = required;
+    }
+    return dist;
+  };
+  // Recherche ternaire du point visé qui demande le moins de recul sur cet axe.
+  const aim = (axis, beforePx, afterPx) => {
+    let lo = min[axis], hi = max[axis];
+    for (let step = 0; step < 32; step++) {
+      const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3;
+      if (need(axis, a, beforePx, afterPx) < need(axis, b, beforePx, afterPx)) hi = b;
+      else lo = a;
+    }
+    return (lo + hi) * 0.5;
+  };
+  const left = Math.max(1, frame.halfW - frame.cx), right = Math.max(1, frame.halfW + frame.cx);
+  const top = Math.max(1, frame.halfH - frame.cy), bottom = Math.max(1, frame.halfH + frame.cy);
+  const tx = aim(0, left, right);
+  const ty = aim(1, top, bottom);
+  // Le point le plus proche reste toujours devant la caméra.
+  const dist = Math.max((max[2] - min[2]) * 0.6 + 60, need(0, tx, left, right), need(1, ty, top, bottom));
+  // Retour dans le repère du monde (rotation inverse).
+  const z1 = tz * cpitch - ty * spitch;
+  return { cx: tx * cyaw + z1 * syaw, cy: ty * cpitch + tz * spitch, cz: z1 * cyaw - tx * syaw, dist };
 }
 
 /** Calcule l'enveloppe convexe douce (Andrew's monotone chain + expansion + Chaikin) d'un nuage 2D. */
@@ -386,6 +474,55 @@ export function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
+/**
+ * Suivi des doigts posés sur une scène tactile. Tant que deux doigts sont posés, `move` renvoie
+ * le geste accompli depuis l'appel précédent : milieu des doigts (`x`, `y`), déplacement de ce
+ * milieu (`dx`, `dy`) et rapport d'écartement (`scale` > 1 quand les doigts s'écartent).
+ */
+export class PinchTracker {
+  constructor() {
+    this.points = new Map();
+    this.last = null;
+  }
+
+  get active() {
+    return this.points.size >= 2;
+  }
+
+  measure() {
+    const [a, b] = [...this.points.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) };
+  }
+
+  /** Pose un doigt ; renvoie `true` quand le geste devient un pincement. */
+  down(id, pos) {
+    this.points.set(id, pos);
+    this.last = this.active ? this.measure() : null;
+    return this.active;
+  }
+
+  move(id, pos) {
+    if (!this.points.has(id)) return null;
+    this.points.set(id, pos);
+    if (!this.active || !this.last) return null;
+    const now = this.measure();
+    const gesture = {
+      x: now.x,
+      y: now.y,
+      dx: now.x - this.last.x,
+      dy: now.y - this.last.y,
+      scale: this.last.dist > 0 && now.dist > 0 ? now.dist / this.last.dist : 1,
+    };
+    this.last = now;
+    return gesture;
+  }
+
+  up(id) {
+    this.points.delete(id);
+    this.last = this.active ? this.measure() : null;
+  }
+}
+
 if (typeof window !== "undefined") {
   window.TrimtabMathViz = {
     KIND_COLORS,
@@ -403,5 +540,6 @@ if (typeof window !== "undefined") {
     LabelCollisionGrid,
     resolveLensNodeStyle,
     easeInOutCubic,
+    PinchTracker,
   };
 }

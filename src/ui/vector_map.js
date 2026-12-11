@@ -3,18 +3,26 @@ import {
   KIND_COLORS,
   LANG_COLORS,
   LabelCollisionGrid,
+  PinchTracker,
+  clip,
   computeDensityContours,
   computeLodLevel,
   computeSmoothHull,
   deterministicColor,
   easeInOutCubic,
   escHtml,
+  fitOrbitCamera,
+  fmtNum,
+  fmtScore,
   isLightTheme,
   parseColorToRgba,
+  plural,
 } from "/assets/math-viz.js";
 import { UnifiedVizRenderer } from "/assets/render-engine.js";
 
 const WORLD_SCALE = 360.0;
+// Place prise hors des barres de la carte : barre du haut, marges entre panneaux, aide sous la scène.
+const STAGE_MARGIN_PX = 161;
 
 export class VectorMapExplorer {
   constructor(deps) {
@@ -220,12 +228,39 @@ export class VectorMapExplorer {
       }
     });
 
+    // Pointeur (souris, stylet, doigt) : un doigt déplace ou fait tourner la vue, deux doigts zooment.
+    this.pinch = new PinchTracker();
     this.canvasWrap.addEventListener("contextmenu", (e) => e.preventDefault());
-    this.canvasWrap.addEventListener("mousedown", (e) => this.onMouseDown(e));
-    window.addEventListener("mousemove", (e) => this.onMouseMove(e));
-    window.addEventListener("mouseup", () => this.onMouseUp());
+    this.canvasWrap.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".vm-legend-wrap")) return; // la légende garde ses propres clics
+      this.onPointerDown(e);
+    });
+    window.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    window.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    window.addEventListener("pointercancel", (e) => this.onPointerUp(e));
     this.canvasWrap.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
-    window.addEventListener("resize", () => this.resizeCanvas());
+    window.addEventListener("resize", () => this.fitStage());
+
+    // Les barres grandissent avec les résultats du télescope ou les compteurs du bi-espace :
+    // la scène se réajuste pour que le nuage reste entièrement visible.
+    this.chromeEls = [root?.querySelector(".gx-toolbar"), byId("vmQueryInput")?.closest(".panel")].filter(Boolean);
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(() => this.fitStage());
+      this.chromeEls.forEach((el) => observer.observe(el));
+    }
+  }
+
+  /** Donne à la scène la hauteur restée libre sous les barres de la carte, puis ajuste le canevas. */
+  fitStage() {
+    if (!this.canvasWrap) return;
+    const chrome = (this.chromeEls || []).reduce((sum, el) => sum + el.offsetHeight, 0);
+    if (window.innerWidth <= 600) {
+      this.canvasWrap.style.height = ""; // téléphone : hauteur fixée par la feuille de style
+    } else if (chrome > 0) {
+      const free = window.innerHeight - chrome - STAGE_MARGIN_PX;
+      this.canvasWrap.style.height = `${Math.max(420, Math.min(860, free))}px`;
+    }
+    this.resizeCanvas();
   }
 
   setScope(scope) {
@@ -255,6 +290,7 @@ export class VectorMapExplorer {
         toProj: proj,
       };
       this.updateBadgesFromData();
+      this.zoomToFit();
     } else {
       this.load(true);
     }
@@ -265,6 +301,7 @@ export class VectorMapExplorer {
     if (this.dims === next) return;
     this.dims = next;
     this.updateProjButtons();
+    this.updateBadgesFromData();
     this.gpuDirty = true;
     this.zoomToFit();
   }
@@ -287,22 +324,22 @@ export class VectorMapExplorer {
     if (colorSel) {
       if (this.scope === "bi") {
         colorSel.innerHTML = `
-          <option value="twins">Couleur : Code ↔ Doc (Drift)</option>
-          <option value="community">Couleur : Par communauté</option>
-          <option value="group">Couleur : Par dépôt / vault</option>`;
+          <option value="twins">Couleur : dérive code ↔ doc</option>
+          <option value="community">Couleur : par communauté</option>
+          <option value="group">Couleur : par dépôt ou vault</option>`;
         this.colorBy = "twins";
       } else if (this.scope === "code") {
         colorSel.innerHTML = `
-          <option value="community">Couleur : Par communauté Louvain</option>
-          <option value="group">Couleur : Par dépôt</option>
-          <option value="language">Couleur : Par langage</option>
-          <option value="kind">Couleur : Par type</option>`;
+          <option value="community">Couleur : par communauté</option>
+          <option value="group">Couleur : par dépôt</option>
+          <option value="language">Couleur : par langage</option>
+          <option value="kind">Couleur : par type</option>`;
         if (this.colorBy === "twins" || this.colorBy === "folder") this.colorBy = "community";
       } else {
         colorSel.innerHTML = `
-          <option value="community">Couleur : Par communauté Louvain</option>
-          <option value="group">Couleur : Par vault</option>
-          <option value="folder">Couleur : Par dossier</option>`;
+          <option value="community">Couleur : par communauté</option>
+          <option value="group">Couleur : par vault</option>
+          <option value="folder">Couleur : par dossier</option>`;
         if (this.colorBy === "twins" || this.colorBy === "language") this.colorBy = "community";
       }
       colorSel.value = this.colorBy;
@@ -398,7 +435,8 @@ export class VectorMapExplorer {
       if (seq !== this.loadSeq) return;
       this.ingestData(res);
       this.startLoop();
-      this.resizeCanvas();
+      // Les barres viennent de changer de hauteur (compteurs, légende) : la scène d'abord, le cadrage ensuite.
+      this.fitStage();
       this.zoomToFit();
     } catch (err) {
       if (badge) badge.textContent = "Erreur Qdrant / Manifold";
@@ -447,11 +485,11 @@ export class VectorMapExplorer {
           ? "Tous les dépôts"
           : this.scope === "docs"
             ? "Tous les vaults"
-            : "Tout (Code + Docs)";
+            : "Tout (code + docs)";
       const groups = res.groups || [];
       sel.innerHTML =
         `<option value="">${label}</option>` +
-        groups.map((g) => `<option value="${escHtml(g.id)}">${escHtml(g.id)} (${g.count})</option>`).join("");
+        groups.map((g) => `<option value="${escHtml(g.id)}">${escHtml(g.id)} (${fmtNum(g.count)})</option>`).join("");
     }
 
     this.updateProjButtons();
@@ -473,20 +511,20 @@ export class VectorMapExplorer {
     if (badge) {
       const modeTxt = `${this.projection.toUpperCase()} ${this.dims}D`;
       const eng = this.renderer ? this.renderer.backend.toUpperCase() : "2D";
-      badge.textContent = `${res.sample_count ?? 0} pts • ${res.dimensions ?? 0}D • ${modeTxt} • ${this.knnEdges.length} k-NN • ${eng}`;
+      badge.textContent = `${plural(res.sample_count ?? 0, "point", "points")} • ${fmtNum(res.dimensions ?? 0)} dim. • ${modeTxt} • ${plural(this.knnEdges.length, "lien k-NN", "liens k-NN")} • ${eng}`;
       badge.className = res.sample_count > 0 ? "badge ok" : "badge warn";
     }
     const prov = document.getElementById("vmProvenanceBar");
     if (prov) {
       const biBadge =
         this.scope === "bi"
-          ? `<span class="badge warn">Non doc: ${res.undocumented_count ?? 0} • Docs orph.: ${res.orphan_doc_count ?? 0}</span>`
+          ? `<span class="badge warn">${plural(res.undocumented_count ?? 0, "symbole non documenté", "symboles non documentés")} • ${plural(res.orphan_doc_count ?? 0, "note orpheline", "notes orphelines")}</span>`
           : "";
       prov.innerHTML = `
-        <span class="badge accent">Espace : ${escHtml(res.scope)}</span>
+        <span class="badge accent">Espace : ${escHtml({ code: "code", docs: "vaults", bi: "bi-espace" }[res.scope] || res.scope)}</span>
         <span class="badge">Modèle : ${escHtml(res.model || "off")}</span>
         <span class="badge mono">Collection : ${escHtml(res.collection || "—")}</span>
-        <span class="badge">Var PCA : ${((ev[0] + ev[1] + ev[2]) * 100).toFixed(1)} %</span>
+        <span class="badge" title="Part de la variance portée par les trois premiers axes PCA">Variance PCA : ${fmtNum((ev[0] + ev[1] + ev[2]) * 100, 1)} %</span>
         ${biBadge}`;
     }
   }
@@ -510,7 +548,7 @@ export class VectorMapExplorer {
             return `<button class="gx-chip ${active ? "active" : ""}" style="opacity:${dimmed ? 0.42 : 1}" data-vm-cluster="${escHtml(k)}" title="Cliquer pour isoler">
               <span class="gx-swatch" style="background:${col}"></span>
               <span>${escHtml(this.categoryLabel(k))}</span>
-              <span class="gx-cnt">${cnt}</span>
+              <span class="gx-cnt">${fmtNum(cnt)}</span>
             </button>`;
           })
           .join("")
@@ -539,7 +577,7 @@ export class VectorMapExplorer {
       this.renderLegend();
       this.toast(
         res.advisor_enabled
-          ? `Territoires nommés (${res.model}) : ${res.enriched_count} communauté(s)`
+          ? `Territoires nommés (${res.model}) : ${plural(res.enriched_count, "communauté", "communautés")}`
           : "Conseiller off : étiquettes TF-IDF déterministes actives.",
         res.advisor_enabled ? "ok" : "info"
       );
@@ -597,7 +635,7 @@ export class VectorMapExplorer {
       if (strip) {
         const srcBadge =
           res.source === "qdrant_live"
-            ? `<span class="badge ok">Phare live • cohérence ${(res.coherence * 100).toFixed(0)}%</span>`
+            ? `<span class="badge ok">Phare live • cohérence ${fmtNum(res.coherence * 100)} %</span>`
             : '<span class="badge warn">Repli SQLite</span>';
         const codeChips = (res.code_hits || [])
           .slice(0, 5)
@@ -609,7 +647,7 @@ export class VectorMapExplorer {
               pIdx != null
                 ? `data-vm-focus-idx="${pIdx}"`
                 : `data-vm-jump-graph="${escHtml(h.label)}" data-vm-jump-repo="${escHtml(h.group)}"`;
-            return `<button class="sm" ${attr}>Code: ${escHtml(h.label.split("::").pop().slice(0, 22))} (${h.score.toFixed(2)})</button>`;
+            return `<button class="sm" ${attr}>Code : ${escHtml(clip(h.label.split("::").pop(), 26))} (${fmtScore(h.score)})</button>`;
           })
           .join("");
         const docChips = (res.doc_hits || [])
@@ -620,7 +658,7 @@ export class VectorMapExplorer {
               pIdx != null
                 ? `data-vm-focus-idx="${pIdx}"`
                 : `data-vm-read-note="${escHtml(h.file_path)}" data-vm-vault-id="${escHtml(h.vault_id || "")}"`;
-            return `<button class="sm" ${attr}>Doc: ${escHtml(h.label.slice(0, 22))} (${h.score.toFixed(2)})</button>`;
+            return `<button class="sm" ${attr}>Doc : ${escHtml(clip(h.label, 26))} (${fmtScore(h.score)})</button>`;
           })
           .join("");
         strip.innerHTML = srcBadge + codeChips + docChips;
@@ -705,19 +743,64 @@ export class VectorMapExplorer {
     ];
   }
 
+  /** Cadre le nuage réellement affiché, sans passer sous la légende posée dans la scène. */
   zoomToFit() {
-    if (this.dims === 2) {
-      this.cam2d.tx = 0;
-      this.cam2d.ty = 0;
-      this.cam2d.tzoom = Math.min(this.width || 800, this.height || 460) / (WORLD_SCALE * 2.25);
-      this.cam2d.flying = true;
-    } else {
-      this.cam3d.tcx = 0;
-      this.cam3d.tcy = 0;
-      this.cam3d.tcz = 0;
-      this.cam3d.tdist = WORLD_SCALE * 2.15;
+    const w = this.width || 800;
+    const h = this.height || 460;
+    const source = (p) => (this.projection === "umap" ? p.posUmap : p.posPca);
+    // Légende : colonne à droite (bureau) ou bandeau en bas (téléphone). On lit la disposition
+    // réelle : une colonne de quatre entrées est plus large que haute.
+    const legend = document.getElementById("vmLegend");
+    const legW = legend?.offsetWidth || 0;
+    const legH = legend?.offsetHeight || 0;
+    const column = legW > 0 && getComputedStyle(legend).flexDirection === "column";
+    const padRight = column ? Math.min(w * 0.35, legW + 12) : 0;
+    const padBottom = column ? 0 : Math.min(h * 0.3, legH);
+
+    if (this.dims === 3) {
+      // 3D : silhouette vue sous l'angle courant, ajustée au rectangle resté libre.
+      const flat = new Float32Array(this.points.length * 3);
+      this.points.forEach((p, i) => {
+        const src = source(p);
+        flat[i * 3] = src[0];
+        flat[i * 3 + 1] = src[1];
+        flat[i * 3 + 2] = src[2] || 0;
+      });
+      const fit = fitOrbitCamera(flat, this.cam3d.yaw, this.cam3d.pitch, Math.min(w, h) * 0.95, {
+        cx: -padRight * 0.5,
+        cy: -padBottom * 0.5,
+        halfW: (w - padRight) * 0.5 - 48,
+        halfH: (h - padBottom) * 0.5 - 40,
+      }) || { cx: 0, cy: 0, cz: 0, dist: 760 };
+      this.cam3d.tcx = fit.cx;
+      this.cam3d.tcy = fit.cy;
+      this.cam3d.tcz = fit.cz;
+      this.cam3d.tdist = Math.max(80, Math.min(3600, fit.dist));
       this.cam3d.flying = true;
+      return;
     }
+
+    let minX = -WORLD_SCALE, maxX = WORLD_SCALE, minY = -WORLD_SCALE, maxY = WORLD_SCALE;
+    if (this.points.length) {
+      minX = minY = Infinity;
+      maxX = maxY = -Infinity;
+      for (const p of this.points) {
+        const src = source(p);
+        if (src[0] < minX) minX = src[0];
+        if (src[0] > maxX) maxX = src[0];
+        if (src[1] < minY) minY = src[1];
+        if (src[1] > maxY) maxY = src[1];
+      }
+    }
+    // Marges : les étiquettes de territoires dépassent du nuage.
+    const zoom = Math.min(
+      (w - padRight - 150) / Math.max(1, maxX - minX),
+      (h - padBottom - 96) / Math.max(1, maxY - minY)
+    );
+    this.cam2d.tzoom = Math.max(0.08, Math.min(4, zoom));
+    this.cam2d.tx = (minX + maxX) * 0.5 + padRight / (2 * this.cam2d.tzoom);
+    this.cam2d.ty = (minY + maxY) * 0.5 + padBottom / (2 * this.cam2d.tzoom);
+    this.cam2d.flying = true;
   }
 
   focusPointIdx(idx) {
@@ -769,7 +852,7 @@ export class VectorMapExplorer {
 
     const actionBtn = !p.is_doc
       ? `<button class="sm primary" data-vm-jump-graph="${escHtml(p.label)}" data-vm-jump-repo="${escHtml(p.repo_id || "")}">↗ Téléporter dans le Graphe AST</button>`
-      : `<button class="sm primary" data-vm-read-note="${escHtml(p.file_path)}" data-vm-vault-id="${escHtml(p.vault_id || "")}">📄 Lire la note (vault_read)</button>`;
+      : `<button class="sm primary" data-vm-read-note="${escHtml(p.file_path)}" data-vm-vault-id="${escHtml(p.vault_id || "")}">Lire la note</button>`;
 
     box.innerHTML = `
       <div class="item-card selected">
@@ -777,7 +860,7 @@ export class VectorMapExplorer {
           <div class="row">
             <span class="gx-swatch" style="background:${col}"></span>
             <strong class="mono">${escHtml(p.label)}</strong>
-            ${hit ? `<span class="badge ok">Phare #${hit.rank} (${hit.score.toFixed(2)})</span>` : ""}
+            ${hit ? `<span class="badge ok">Phare #${hit.rank} (${fmtScore(hit.score)})</span>` : ""}
             <span class="badge">${escHtml(commLabel)}</span>
           </div>
           ${actionBtn}
@@ -794,7 +877,7 @@ export class VectorMapExplorer {
             ? `<div class="row" style="margin-top:6px"><span class="meta">Voisins cosinus 4096d :</span>${knnChips
                 .map(
                   (nb) =>
-                    `<button class="sm" data-vm-focus-idx="${nb.idx}">${escHtml(nb.p.label.split("::").pop().slice(0, 20))} (${nb.w.toFixed(2)})</button>`
+                    `<button class="sm" data-vm-focus-idx="${nb.idx}">${escHtml(clip(nb.p.label.split("::").pop(), 24))} (${fmtScore(nb.w)})</button>`
                 )
                 .join("")}</div>`
             : ""
@@ -1074,7 +1157,9 @@ export class VectorMapExplorer {
       ctx.restore();
     }
 
-    // 3. Télescope Sémantique (Phare lumineux + 3 anneaux de similarité + rayons)
+    const grid = new LabelCollisionGrid(this.width, this.height, 92, 20);
+
+    // 3. Télescope sémantique (phare lumineux, halo de trois anneaux, rayons vers les voisins)
     if (this.beacon) {
       const bp = this.beaconWorldPos(ts);
       const bScr = this.worldToScreen(bp[0], bp[1], bp[2]);
@@ -1082,9 +1167,16 @@ export class VectorMapExplorer {
         const pulse = 0.5 + 0.5 * Math.sin(ts * 0.006);
         ctx.save();
 
+        // L'étiquette du phare réserve sa place en premier : rangs et territoires l'évitent.
+        ctx.font = "700 11px Inter, system-ui, sans-serif";
+        const beaconLabel = `✦ ${clip(this.beacon.query, 48)}`;
+        const beaconLabelWidth = ctx.measureText(beaconLabel).width;
+        grid.forcePlace(bScr.sx + 12, bScr.sy - 12, beaconLabelWidth + 16, 20, 4);
+
         // Rayons vers les hits présents sur la carte
         ctx.strokeStyle = "rgba(34, 197, 94, 0.35)";
         ctx.lineWidth = 1.2;
+        ctx.font = "700 10px ui-monospace, monospace";
         for (const [pIdx, hMeta] of this.highlightedHits.entries()) {
           const hs = this.worldToScreen(
             this.posArr[pIdx * 3],
@@ -1096,15 +1188,16 @@ export class VectorMapExplorer {
           ctx.moveTo(bScr.sx, bScr.sy);
           ctx.lineTo(hs.sx, hs.sy);
           ctx.stroke();
-          ctx.fillStyle = fg;
-          ctx.font = "700 10px ui-monospace, monospace";
-          ctx.fillText(`#${hMeta.rank}`, hs.sx + 8, hs.sy - 5);
+          const rank = `#${hMeta.rank}`;
+          if (grid.tryPlace(hs.sx + 8, hs.sy - 5, ctx.measureText(rank).width, 12, 2)) {
+            ctx.fillStyle = fg;
+            ctx.fillText(rank, hs.sx + 8, hs.sy - 5);
+          }
         }
 
-        // 3 anneaux concentriques de similarité cosinus
+        // Halo de trois anneaux : un repère visuel, sans valeur (une distance projetée n'est pas une similarité).
         const baseRing = (this.dims === 2 ? this.cam2d.zoom : 1.0) * 52;
         const radii = [baseRing * 0.65, baseRing * 1.25, baseRing * 2.0];
-        const labels = ["0.85+", "0.72+", "0.58+"];
         radii.forEach((r, idx) => {
           ctx.strokeStyle = idx === 0 ? "#22c55e" : "#38bdf8";
           ctx.globalAlpha = 0.55 - idx * 0.14;
@@ -1113,9 +1206,6 @@ export class VectorMapExplorer {
           ctx.beginPath();
           ctx.arc(bScr.sx, bScr.sy, r, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = muted;
-          ctx.font = "10px ui-monospace, monospace";
-          ctx.fillText(labels[idx], bScr.sx + r + 4, bScr.sy);
         });
         ctx.setLineDash([]);
 
@@ -1131,15 +1221,22 @@ export class VectorMapExplorer {
         ctx.arc(bScr.sx, bScr.sy, haloR, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = "#ffffff";
+        // Étiquette sur une pastille : lisible même posée sur des points.
         ctx.font = "700 11px Inter, system-ui, sans-serif";
-        ctx.fillText(`✦ ${this.beacon.query.slice(0, 26)}`, bScr.sx + 14, bScr.sy - 12);
+        ctx.fillStyle = light ? "rgba(255,255,255,0.92)" : "rgba(15,23,38,0.9)";
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(bScr.sx + 12, bScr.sy - 26, beaconLabelWidth + 16, 20, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.fillText(beaconLabel, bScr.sx + 20, bScr.sy - 12);
         ctx.restore();
       }
     }
 
     // 4. Étiquettes de territoires & labels LOD sans collision
-    const grid = new LabelCollisionGrid(this.width, this.height, 92, 20);
     if (lod !== "micro" || this.points.length > 600) {
       ctx.font = "600 11px Inter, system-ui, sans-serif";
       const sortedComms = Array.from(commCenter.entries()).sort((a, b) => b[1].count - a[1].count);
@@ -1151,18 +1248,20 @@ export class VectorMapExplorer {
         const lbl = meta ? meta.llm_label || meta.auto_label : `Territoire #${cid}`;
         const txt = `${lbl} (${cc.count})`;
         const tw = ctx.measureText(txt).width + 14;
-        if (!grid.tryPlace(cx - tw * 0.5, cy, tw, 20)) continue;
+        // La pastille reste entière dans la scène quand son territoire touche un bord.
+        const lx = Math.min(Math.max(cx, tw * 0.5 + 6), this.width - tw * 0.5 - 6);
+        if (!grid.tryPlace(lx - tw * 0.5, cy, tw, 20)) continue;
         ctx.save();
         ctx.fillStyle = light ? "rgba(255,255,255,0.88)" : "rgba(15,23,38,0.86)";
         ctx.strokeStyle = deterministicColor(`vcomm:${cid}`, light);
         ctx.lineWidth = 1.1;
         ctx.beginPath();
-        ctx.roundRect(cx - tw * 0.5, cy - 10, tw, 18, 8);
+        ctx.roundRect(lx - tw * 0.5, cy - 10, tw, 18, 8);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = fg;
         ctx.textAlign = "center";
-        ctx.fillText(txt, cx, cy + 3);
+        ctx.fillText(txt, lx, cy + 3);
         ctx.restore();
       }
     }
@@ -1178,7 +1277,7 @@ export class VectorMapExplorer {
         );
         if (sp) {
           ctx.fillStyle = fg;
-          ctx.fillText(this.points[focusIdx].label.slice(0, 34), sp.sx + 10, sp.sy + 3);
+          ctx.fillText(clip(this.points[focusIdx].label, 34), sp.sx + 10, sp.sy + 3);
         }
       }
     }
@@ -1214,8 +1313,15 @@ export class VectorMapExplorer {
     });
   }
 
-  onMouseDown(e) {
+  onPointerDown(e) {
     const pos = this.canvasCoords(e);
+    if (e.pointerType === "touch" && this.pinch.down(e.pointerId, pos)) {
+      // Deuxième doigt : le glisser en cours laisse la place au pincement.
+      this.pointerDown = false;
+      this.cam2d.flying = false;
+      this.cam3d.flying = false;
+      return;
+    }
     this.pointerDown = true;
     this.movedSinceDown = false;
     this.lastPtr = pos;
@@ -1227,7 +1333,7 @@ export class VectorMapExplorer {
     this.canvasWrap.style.cursor = "grabbing";
   }
 
-  onMouseMove(e) {
+  onPointerMove(e) {
     if (!this.canvasWrap) return;
     const rect = this.canvasWrap.getBoundingClientRect();
     const inside =
@@ -1236,6 +1342,18 @@ export class VectorMapExplorer {
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
     const pos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+    if (e.pointerType === "touch") {
+      const gesture = this.pinch.move(e.pointerId, pos);
+      if (gesture) {
+        // Le milieu des doigts entraîne la vue, leur écartement zoome autour de ce milieu.
+        this.panBy(gesture.dx, gesture.dy);
+        this.zoomAt(gesture, gesture.scale);
+        return;
+      }
+      // Pas de survol au doigt : seul un glisser en cours est suivi.
+      if (this.pinch.active || !this.pointerDown) return;
+    }
 
     if (!this.pointerDown) {
       if (!inside) {
@@ -1259,28 +1377,38 @@ export class VectorMapExplorer {
 
     const dx = pos.x - this.lastPtr.x;
     const dy = pos.y - this.lastPtr.y;
-    if (Math.hypot(pos.x - this.downPtr.x, pos.y - this.downPtr.y) > 3) {
+    // Un doigt tremble plus qu'une souris : le seuil qui distingue un toucher d'un glisser s'élargit.
+    const slop = e.pointerType === "touch" ? 10 : 3;
+    if (Math.hypot(pos.x - this.downPtr.x, pos.y - this.downPtr.y) > slop) {
       this.movedSinceDown = true;
     }
     this.lastPtr = pos;
 
-    if (this.pointerMode === "pan2d") {
-      this.cam2d.x -= dx / this.cam2d.zoom;
-      this.cam2d.y -= dy / this.cam2d.zoom;
+    if (this.pointerMode === "pan2d" || this.pointerMode === "pan3d") {
+      this.panBy(dx, dy);
     } else if (this.pointerMode === "orbit") {
       this.cam3d.yaw += dx * 0.0075;
       this.cam3d.pitch = Math.max(-1.45, Math.min(1.45, this.cam3d.pitch + dy * 0.0075));
-    } else if (this.pointerMode === "pan3d") {
-      const k = this.cam3d.dist * 0.0014;
-      const cy = Math.cos(this.cam3d.yaw);
-      const sy = Math.sin(this.cam3d.yaw);
-      this.cam3d.cx -= dx * k * cy;
-      this.cam3d.cz += dx * k * sy;
-      this.cam3d.cy -= dy * k;
     }
   }
 
-  onMouseUp() {
+  /** Déplace la vue de (dx, dy) pixels d'écran, en 2D comme en 3D. */
+  panBy(dx, dy) {
+    if (this.dims === 2) {
+      this.cam2d.x -= dx / this.cam2d.zoom;
+      this.cam2d.y -= dy / this.cam2d.zoom;
+      return;
+    }
+    const k = this.cam3d.dist * 0.0014;
+    const cy = Math.cos(this.cam3d.yaw);
+    const sy = Math.sin(this.cam3d.yaw);
+    this.cam3d.cx -= dx * k * cy;
+    this.cam3d.cz += dx * k * sy;
+    this.cam3d.cy -= dy * k;
+  }
+
+  onPointerUp(e) {
+    if (e.pointerType === "touch") this.pinch.up(e.pointerId);
     if (!this.pointerDown) return;
     if (!this.movedSinceDown) {
       const idx = this.hitTest(this.lastPtr.x, this.lastPtr.y);
@@ -1296,9 +1424,12 @@ export class VectorMapExplorer {
 
   onWheel(e) {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.14 : 0.875;
+    this.zoomAt(this.canvasCoords(e), e.deltaY < 0 ? 1.14 : 0.875);
+  }
+
+  /** Zoom d'un facteur donné autour d'un point de la scène (molette, ou pincement à deux doigts). */
+  zoomAt(pos, factor) {
     if (this.dims === 2) {
-      const pos = this.canvasCoords(e);
       const wxBefore = (pos.x - this.width * 0.5) / this.cam2d.zoom + this.cam2d.x;
       const wyBefore = (pos.y - this.height * 0.5) / this.cam2d.zoom + this.cam2d.y;
       this.cam2d.zoom = Math.max(0.08, Math.min(16.0, this.cam2d.zoom * factor));
@@ -1325,7 +1456,7 @@ export class VectorMapExplorer {
     this.tooltip.style.top = `${Math.max(8, Math.min(maxT, y - 10))}px`;
     this.tooltip.innerHTML = `
       <div class="mono"><strong>${escHtml(p.label)}</strong></div>
-      <div class="meta">${escHtml(p.group)}${p.kind ? ` • ${escHtml(p.kind)}` : ""}${p.language ? ` • ${escHtml(p.language)}` : ""}${hit ? ` • Phare #${hit.rank} (${hit.score.toFixed(2)})` : ""}</div>
+      <div class="meta">${escHtml(p.group)}${p.kind ? ` • ${escHtml(p.kind)}` : ""}${p.language ? ` • ${escHtml(p.language)}` : ""}${hit ? ` • Phare #${hit.rank} (${fmtScore(hit.score)})` : ""}</div>
       <div class="meta">${escHtml(commLbl)}</div>
       <div class="meta mono">${escHtml(p.file_path)}${p.start_line != null ? `:${p.start_line}` : ""}</div>`;
   }
