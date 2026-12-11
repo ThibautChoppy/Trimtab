@@ -103,6 +103,14 @@ pub struct Cli {
     #[arg(long, env = "TRIMTAB_OIDC_AGENT_ROLE", default_value = "agent")]
     pub oidc_agent_role: String,
 
+    /// Claim OIDC listant les groupes de l'utilisateur (V1.8.1).
+    #[arg(long, env = "TRIMTAB_OIDC_GROUPS_CLAIM", default_value = "groups")]
+    pub oidc_groups_claim: String,
+
+    /// Groupe autorisé à administrer les fonctionnalités de l'instance (V1.8.1).
+    #[arg(long, env = "TRIMTAB_ADMIN_GROUP", default_value = "administrateur")]
+    pub admin_group: String,
+
     #[arg(long, env = "TRIMTAB_ACTOR", default_value = "cli-user")]
     pub actor: String,
 
@@ -245,6 +253,8 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             role_claim: cli.oidc_role_claim,
             human_role_value: cli.oidc_human_role,
             agent_role_value: cli.oidc_agent_role,
+            groups_claim: cli.oidc_groups_claim,
+            admin_group: cli.admin_group,
         },
     };
 

@@ -423,6 +423,49 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/system/licence",
+        &[(
+            "get",
+            "Édition, licence, feature flags effectifs, onboarding et droits du lecteur (V1.8.1)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/onboarding/accept",
+        &[(
+            "post",
+            "Accepte les conditions d'usage de l'onboarding (rôle human, version exacte exigée)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/flags/{flag_key}",
+        &[(
+            "put",
+            "Active ou coupe un feature flag (groupe administrateur ; 409 si verrouillé par l'édition)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports",
+        &[
+            ("get", "Liste les rapports automatiques sur Trimtab"),
+            (
+                "post",
+                "Soumet un rapport de bug ou de faille sur Trimtab (audité, vérifié, documenté)",
+            ),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports/{report_id}/published",
+        &[(
+            "post",
+            "Enregistre l'URL GitHub publiée (issue pour un bug, advisory privé pour une faille)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/projects",
         &[(
             "post",

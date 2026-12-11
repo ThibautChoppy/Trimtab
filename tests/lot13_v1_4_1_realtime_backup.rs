@@ -271,6 +271,8 @@ async fn sse_enforces_oidc_bearer_and_query_access_token() {
         role_claim: "roles".to_string(),
         human_role_value: "human".to_string(),
         agent_role_value: "agent".to_string(),
+        groups_claim: "groups".to_string(),
+        admin_group: "administrateur".to_string(),
     };
     let state = setup_state_in(dir.path(), oidc).expect("setup oidc");
     let app = router(state);

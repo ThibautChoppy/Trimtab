@@ -11,6 +11,7 @@ pub mod memory_handlers;
 pub mod metrics_handlers;
 pub mod openapi;
 pub mod radar_handlers;
+pub mod system_handlers;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -30,14 +31,16 @@ use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
 use crate::exec::{ExecEngine, ExecHealthSummary};
 use crate::forge::ForgeEngine;
+use crate::licensing::{license_from_env, LicenseInfo, LicensingEngine, LicensingHealth};
 use crate::mcp::handle_mcp_http;
 use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
+use crate::reporting::ReportingEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
 use crate::ui::{
-    app_js, components_css, graph_explorer_js, index_html, math_viz_js, render_engine_js,
-    tokens_css, vector_map_js,
+    app_js, components_css, experience_css, experience_js, graph_explorer_js, index_html,
+    math_viz_js, render_engine_js, tokens_css, vector_map_js,
 };
 use tokio::sync::broadcast;
 
@@ -56,6 +59,8 @@ pub struct AppState {
     pub design: DesignEngine,
     pub exec: ExecEngine,
     pub oidc: OidcVerifier,
+    pub licensing: LicensingEngine,
+    pub reporting: ReportingEngine,
     pub events: broadcast::Sender<LiveEvent>,
     pub started_at: Instant,
 }
@@ -97,6 +102,13 @@ impl AppState {
         );
         let oidc = OidcVerifier::new(config.oidc.clone())
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+        let licensing = LicensingEngine::new(
+            db.clone(),
+            license_from_env(),
+            config.oidc.enabled,
+            config.oidc.admin_group.clone(),
+        );
+        let reporting = ReportingEngine::new(db.clone(), licensing.clone());
         let (events, _) = broadcast::channel(LIVE_BUS_CAPACITY);
         Ok(Self {
             config,
@@ -111,9 +123,23 @@ impl AppState {
             design,
             exec,
             oidc,
+            licensing,
+            reporting,
             events,
             started_at: Instant::now(),
         })
+    }
+
+    /// Remplace la licence effective (tests, futur fournisseur de licences signées).
+    pub fn with_license(mut self, license: LicenseInfo) -> Self {
+        self.licensing = LicensingEngine::new(
+            self.db.clone(),
+            license,
+            self.config.oidc.enabled,
+            self.config.oidc.admin_group.clone(),
+        );
+        self.reporting = ReportingEngine::new(self.db.clone(), self.licensing.clone());
+        self
     }
 
     /// Remplace le transport d'exécution distante (utile pour les tests ou un futur agent mTLS).
@@ -165,6 +191,7 @@ pub struct HealthResponse {
     pub onnx_feature_enabled: bool,
     pub design: DesignHealthSummary,
     pub exec: ExecHealthSummary,
+    pub licensing: LicensingHealth,
 }
 
 #[derive(Debug, Serialize)]
@@ -193,6 +220,8 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/render-engine.js", get(render_engine_js))
         .route("/assets/graph-explorer.js", get(graph_explorer_js))
         .route("/assets/vector-map.js", get(vector_map_js))
+        .route("/assets/experience.css", get(experience_css))
+        .route("/assets/experience.js", get(experience_js))
         .route("/auth/callback", get(index_html))
         .route("/auth/config", get(auth_config))
         .route("/healthz", get(healthz))
@@ -470,6 +499,27 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/exec/{run_id}/reject",
             post(exec_handlers::reject_exec_run),
         )
+        // Licence, feature flags, onboarding et rapports automatiques (V1.8.1)
+        .route(
+            "/v1/system/licence",
+            get(system_handlers::licence_overview),
+        )
+        .route(
+            "/v1/system/onboarding/accept",
+            post(system_handlers::accept_onboarding),
+        )
+        .route(
+            "/v1/system/flags/{flag_key}",
+            put(system_handlers::set_flag),
+        )
+        .route(
+            "/v1/system/reports",
+            get(system_handlers::list_reports).post(system_handlers::submit_report),
+        )
+        .route(
+            "/v1/system/reports/{report_id}/published",
+            post(system_handlers::confirm_report_published),
+        )
         .route("/v1/admin/overview", get(admin_handlers::admin_overview))
         .route(
             "/v1/admin/projects",
@@ -581,5 +631,6 @@ async fn healthz(State(state): State<AppState>) -> Result<Json<HealthResponse>, 
         onnx_feature_enabled: AppConfig::onnx_feature_enabled(),
         design: state.design.health_summary(),
         exec: state.exec.health_summary(),
+        licensing: state.licensing.health(),
     }))
 }

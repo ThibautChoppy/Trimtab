@@ -59,6 +59,7 @@ pub async fn extract_actor(
             actor: verified.actor,
             role: verified.role,
             session_id: verified.session_id.or(header_session),
+            groups: verified.groups,
         });
     }
 
@@ -88,6 +89,7 @@ pub async fn extract_actor(
         actor,
         role,
         session_id,
+        groups: Vec::new(),
     })
 }
 

@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.0-0EA5E9?style=flat-square" alt="Version v1.8.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.1-8B5CF6?style=flat-square" alt="Version v1.8.1"></a>
   <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/Rust-unsafe%20forbid-F97316?style=flat-square&logo=rust&logoColor=white" alt="Rust unsafe forbid">
-  <img src="https://img.shields.io/badge/MCP-41%20outils-6366F1?style=flat-square" alt="MCP 41 outils">
+  <img src="https://img.shields.io/badge/MCP-44%20outils-6366F1?style=flat-square" alt="MCP 44 outils">
   <img src="https://img.shields.io/badge/Docker-100%25%20reproductible-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-10B981?style=flat-square" alt="PolyForm Noncommercial 1.0.0"></a>
   <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-Licence%20dédiée-8B5CF6?style=flat-square" alt="Licence commerciale"></a>
@@ -233,7 +233,7 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (41 outils agents IA)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (44 outils agents IA)** : `http://127.0.0.1:7420/mcp`
 
 ### Étape 4 — Créer votre premier projet en 10 secondes (UI Web ou CLI + Vault Obsidian)
 - **Depuis l'UI Web (sans éditer de YAML)** : ouvrez `http://127.0.0.1:7420/`, cliquez sur **+ Projet** (**Projets & Setup**), suivez le parcours guidé en 6 étapes (gouvernance, règles sécurité, dépôts Git, vaults Obsidian, catalogue de ressources, inférence LM Studio/Ollama/OpenAI) avec validation live et rechargement à chaud, puis copiez en 1 clic `AGENTS.md` / `CLAUDE.md` et le snippet MCP.
@@ -371,6 +371,22 @@ Désactivée par défaut (*fail-closed*, modèle : `packs/default/exec.example.y
 ```
 
 </details>
+
+### H. Édition, feature flags & rapport automatique (V1.8.1)
+
+Au premier lancement, l'interface présente un **onboarding** : édition, conditions d'usage et rapport automatique. Un humain l'accepte une fois (`POST /v1/system/onboarding/accept`).
+
+| Édition (`TRIMTAB_EDITION`) | Rapport automatique des bugs de Trimtab | Signalement des failles |
+|---|---|---|
+| `personal` (défaut, gratuit) | **Obligatoire**, verrouillé | **Obligatoire**, en privé |
+| `commercial` | Coupé par défaut, activable par le groupe `administrateur` | Idem, réglage séparé |
+
+- **Audité, vérifié, documenté** : l'agent appelle l'outil MCP `report_trimtab_issue`. Trimtab masque les secrets, exige une reproduction et la version en service, écarte les doublons (empreinte SHA-256) et rédige l'issue. L'agent la publie avec **sa propre identité GitHub** (`gh issue create …` fourni), puis appelle `confirm_trimtab_report`. L'instance ne détient aucun jeton.
+- **Faille de sécurité** : `kind=security` part **uniquement** en GitHub Security Advisory privé ; une URL d'issue publique est refusée.
+- **Obligation visible par l'agent** : `instructions` du handshake MCP et règles `trimtab.self_report.*` (niveau `must`) dans chaque paquet `get_task_context`.
+- **Feature flags** (`GET /v1/system/licence`, `PUT /v1/system/flags/{clé}`) : catalogue statique évalué selon l'édition, les droits de licence (`TRIMTAB_LICENSE_ENTITLEMENTS`, `*` par défaut) et les surcharges du groupe administrateur. Les modules `module.exec`, `module.design`, `module.forge`, `module.radar` portent déjà un droit de licence pour la future licence signée.
+- **Groupe administrateur** : `TRIMTAB_ADMIN_GROUP` (défaut `administrateur`), lu dans le claim `TRIMTAB_OIDC_GROUPS_CLAIM` (défaut `groups`) ou dans les rôles OIDC. Sans OIDC (poste local), tout humain est administrateur.
+- Licence déclarée (`TRIMTAB_LICENSEE`, `TRIMTAB_LICENSE_ID`, `TRIMTAB_LICENSE_EXPIRES_AT`) : non vérifiée cryptographiquement en V1.8.1 (`verification: declared`).
 
 ---
 

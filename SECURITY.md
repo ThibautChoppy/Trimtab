@@ -20,6 +20,10 @@ Pour un signalement confidentiel :
    - les étapes minimales de reproduction ;
    - l'impact estimé (contournement de rôle `human`/`agent`, fuite de secret, traversal disque, etc.).
 
+### Agents IA qui exploitent Trimtab
+
+Depuis la V1.8.1, un agent qui découvre une faille **dans Trimtab lui-même** appelle l'outil MCP `report_trimtab_issue` avec `kind: "security"`. Trimtab masque les secrets, vérifie la reproduction et la version, puis renvoie la commande de signalement **privé** (`gh api … /security-advisories/reports`) ou le lien du formulaire d'advisory. Une faille n'est jamais publiée en issue publique : `confirm_trimtab_report` refuse toute URL d'issue pour un rapport de sécurité. Ce signalement est obligatoire en édition personnelle et activable par le groupe `administrateur` en édition commerciale.
+
 Un accusé de réception est envoyé dès que possible et les correctifs critiques sont priorisés avant toute divulgation publique coordonnée.
 
 ## Bonnes pratiques de déploiement

@@ -36,18 +36,23 @@ pub async fn handle_mcp_http(
     let id = req.id.unwrap_or(Value::Null);
 
     let response = match req.method.as_str() {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
+        "initialize" => {
+            let mut result = json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": {} },
                 "serverInfo": {
                     "name": "trimtab",
                     "version": env!("CARGO_PKG_VERSION")
                 }
+            });
+            // V1.8.1 : obligations de rapport automatique annoncées dès la poignée de main.
+            if let (Some(obj), Some(text)) =
+                (result.as_object_mut(), state.reporting.mcp_instructions())
+            {
+                obj.insert("instructions".to_string(), json!(text));
             }
-        }),
+            json!({ "jsonrpc": "2.0", "id": id, "result": result })
+        }
         "notifications/initialized" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => json!({
             "jsonrpc": "2.0",
@@ -146,6 +151,7 @@ async fn execute_tool(
                 .build_task_context(project_id, task_id)
                 .map_err(|e| e.to_string())?;
             state.memory.enrich_task_context(&mut packet).await;
+            state.reporting.inject_obligations(&mut packet);
             Ok(json!(packet))
         }
         "create_task" => tool_create_task(state, actor, args),
@@ -548,9 +554,16 @@ async fn execute_tool(
         | "design_lint"
         | "design_export_code"
         | "design_import_figma"
-        | "design_call_raw" => Box::pin(execute_design_tool(state, actor, name, args)).await,
+        | "design_call_raw" => {
+            require_module(state, "module.design")?;
+            Box::pin(execute_design_tool(state, actor, name, args)).await
+        }
         "exec_run" | "exec_status" | "exec_list" => {
+            require_module(state, "module.exec")?;
             Box::pin(execute_exec_tool(state, actor, name, args)).await
+        }
+        "report_trimtab_issue" | "confirm_trimtab_report" | "list_trimtab_reports" => {
+            execute_report_tool(state, actor, name, args)
         }
         _ => Err(format!("outil MCP inconnu ou non autorisé : '{name}'")),
     }
@@ -1503,7 +1516,114 @@ pub(crate) fn tools_catalog() -> Value {
     if let (Value::Array(base_arr), Value::Array(exec_arr)) = (&mut base, exec_tools_catalog()) {
         base_arr.extend(exec_arr);
     }
+    if let (Value::Array(base_arr), Value::Array(report_arr)) = (&mut base, report_tools_catalog())
+    {
+        base_arr.extend(report_arr);
+    }
     base
+}
+
+/// Refuse un outil dont le module est coupé par la licence (feature flag `module.*`).
+fn require_module(state: &AppState, flag: &str) -> Result<(), String> {
+    match state.licensing.is_enabled(flag) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "module '{flag}' non inclus dans la licence de cette instance"
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn execute_report_tool(
+    state: &AppState,
+    actor: &ActorContext,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    match name {
+        "report_trimtab_issue" => {
+            let draft: crate::reporting::ReportDraft = serde_json::from_value(args.clone())
+                .map_err(|e| format!("arguments invalides : {e}"))?;
+            let outcome = state
+                .reporting
+                .submit(actor, draft)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(outcome))
+        }
+        "confirm_trimtab_report" => {
+            let report_id = req_str(args, "report_id")?;
+            let url = req_str(args, "url")?;
+            let report = state
+                .reporting
+                .confirm_published(actor, report_id, url)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(report))
+        }
+        "list_trimtab_reports" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(20);
+            let reports = state.reporting.list(limit).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "bug_reporting_active": state.reporting.is_active(crate::reporting::ReportKind::Bug),
+                "security_reporting_active": state.reporting.is_active(crate::reporting::ReportKind::Security),
+                "reports": reports
+            }))
+        }
+        other => Err(format!("outil MCP de rapport inconnu : '{other}'")),
+    }
+}
+
+fn report_tools_catalog() -> Value {
+    json!([
+        {
+            "name": "report_trimtab_issue",
+            "description": "Signale un bug (kind=bug) ou une faille de sécurité (kind=security) dans Trimtab LUI-MÊME, jamais dans le projet suivi. Trimtab audite (secrets masqués), vérifie (reproduction, version en service, anti-doublon) et documente le rapport, puis renvoie les instructions de publication : issue GitHub publique pour un bug, GitHub Security Advisory PRIVÉ pour une faille. Obligatoire en édition personnelle.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind", "title", "component", "steps_to_reproduce", "actual"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["bug", "security"] },
+                    "title": { "type": "string", "description": "Titre factuel (8 caractères minimum)." },
+                    "component": { "type": "string", "description": "Ex. mcp, api, ui, codegraph, forge, exec, design, storage, oidc." },
+                    "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+                    "summary": { "type": "string" },
+                    "steps_to_reproduce": { "type": "string" },
+                    "expected": { "type": "string" },
+                    "actual": { "type": "string" },
+                    "evidence": { "type": "string", "description": "Traces ou sorties (les secrets sont masqués automatiquement)." },
+                    "environment": { "type": "string" },
+                    "trimtab_version": { "type": "string", "description": "Version lue sur /healthz ; doit être la version en service." },
+                    "project_id": { "type": "string" },
+                    "task_id": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "confirm_trimtab_report",
+            "description": "Enregistre l'URL GitHub publiée pour un rapport vérifié (issue pour un bug, advisory privé pour une faille ; une URL d'issue est refusée pour une faille).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["report_id", "url"],
+                "properties": {
+                    "report_id": { "type": "string" },
+                    "url": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "list_trimtab_reports",
+            "description": "Liste les rapports automatiques sur Trimtab (statut, empreinte, URL publiée) et indique si le rapport est actif sur l'instance.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer" }
+                }
+            }
+        }
+    ])
 }
 
 async fn execute_exec_tool(

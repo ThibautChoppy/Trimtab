@@ -26,6 +26,12 @@ x-trimtab-common: &trimtab-common
     TRIMTAB_OIDC_ROLE_CLAIM: "${TRIMTAB_OIDC_ROLE_CLAIM:-roles}"
     TRIMTAB_OIDC_HUMAN_ROLE: "${TRIMTAB_OIDC_HUMAN_ROLE:-human}"
     TRIMTAB_OIDC_AGENT_ROLE: "${TRIMTAB_OIDC_AGENT_ROLE:-agent}"
+    TRIMTAB_OIDC_GROUPS_CLAIM: "${TRIMTAB_OIDC_GROUPS_CLAIM:-groups}"
+    # V1.8.1 : édition (personal | commercial), licence déclarée et groupe administrateur
+    TRIMTAB_EDITION: "${TRIMTAB_EDITION:-personal}"
+    TRIMTAB_LICENSEE: "${TRIMTAB_LICENSEE:-}"
+    TRIMTAB_LICENSE_ID: "${TRIMTAB_LICENSE_ID:-}"
+    TRIMTAB_ADMIN_GROUP: "${TRIMTAB_ADMIN_GROUP:-administrateur}"
     RUST_LOG: "${RUST_LOG:-trimtab=info}"
   volumes:
     - trimtab_data:/data

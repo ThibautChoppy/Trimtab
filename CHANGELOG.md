@@ -2,6 +2,28 @@
 
 Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
+## [1.8.1] — 2026-12-11
+
+### Ajouté
+- **Édition de licence et feature flags** (`src/licensing/`, migration `0005_licensing_reports.sql`) :
+  - Éditions `personal` (défaut, gratuite) et `commercial` via `TRIMTAB_EDITION` ; licence déclarée (`TRIMTAB_LICENSEE`, `TRIMTAB_LICENSE_ID`, `TRIMTAB_LICENSE_EXPIRES_AT`, `TRIMTAB_LICENSE_ENTITLEMENTS`) derrière un trait `LicenseProvider` prêt pour une licence signée.
+  - Catalogue statique de flags (`self_report.bugs`, `self_report.security`, `module.exec`, `module.design`, `module.forge`, `module.radar`) évalué selon l'édition, les droits de licence et les surcharges du groupe administrateur (`feature_flag_overrides`). Les outils MCP `design_*` et `exec_*` respectent déjà leur flag de module.
+  - Groupe administrateur `TRIMTAB_ADMIN_GROUP` (défaut `administrateur`) lu dans `TRIMTAB_OIDC_GROUPS_CLAIM` (défaut `groups`) et dans les rôles OIDC ; sans OIDC, tout humain est administrateur.
+  - Routes `GET /v1/system/licence`, `PUT /v1/system/flags/{flag_key}` (409 si verrouillé, 403 hors groupe), `licensing` dans `/healthz`.
+- **Rapport automatique sur Trimtab lui-même** (`src/reporting/`) : audité (filtre anti-fuite `exec::redact`, champs bornés), vérifié (reproduction, version en service, empreinte SHA-256 anti-doublon), documenté (corps Markdown prêt). Publication par l'agent avec sa propre identité GitHub : issue publique pour un bug, **GitHub Security Advisory privé** pour une faille (URL d'issue refusée).
+  - Obligatoire et verrouillé en édition personnelle ; coupé par défaut en édition commerciale, activable par le groupe administrateur.
+  - 3 outils MCP (`report_trimtab_issue`, `confirm_trimtab_report`, `list_trimtab_reports`, **44 outils** au total), routes `/v1/system/reports`, `instructions` au handshake MCP et règles JIT `trimtab.self_report.*` (`must`) dans chaque `get_task_context`.
+- **Onboarding du premier lancement** : 4 étapes (bienvenue, édition, rapport automatique, acceptation) ; acceptation par un humain uniquement, version des conditions `1.8.1` (`POST /v1/system/onboarding/accept`).
+- **Vue « Licence & confiance »** : édition, flags avec interrupteurs (verrouillés en or), modules, historique des rapports ; puce d'édition dans la barre latérale et bandeau « Rapport automatique actif » sur la vue d'ensemble.
+- Essais : lot `tests/lot17_v1_8_1_licence_reports.rs` et essais unitaires `licensing` / `reporting`.
+
+### Modifié
+- **Refonte visuelle Noir, Blanc, Or, Violet** (`tokens.css` réécrit, nouvelle couche `@layer experience`) : violet pour l'action et le focus, or pour la signature et les états de confiance, dégradé de marque or → violet, fond noir absolu ou blanc papier, contrastes AA, transitions de vues respectant `prefers-reduced-motion`.
+- `ActorContext` porte les groupes OIDC vérifiés.
+
+### Non inclus
+- Les tables `instance_settings`, `feature_flag_overrides` et `trimtab_reports` sont sauvegardées par le snapshot SQLite mais pas encore par l'export JSON portable.
+
 ## [1.8.0] — 2026-12-11
 
 ### Ajouté

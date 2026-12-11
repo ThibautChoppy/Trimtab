@@ -1,5 +1,5 @@
 /* ============================================================================
-   Trimtab V1.5.2 — Application Web Modulaire (ES Module, zéro CDN)
+   Trimtab V1.8.1 — Application Web Modulaire (ES Module, zéro CDN)
    Top Layer natif (<dialog> + [popover]), Responsive fluide & OIDC profils
    ============================================================================ */
 import { ObsidianGraphExplorer } from "/assets/graph-explorer.js";
@@ -65,6 +65,7 @@ const VIEW_TITLES = {
   advisor: "Conseiller IA",
   radar: "Veille & Outils",
   projects: "Projets & Setup",
+  licence: "Licence & confiance",
   audit: "Journal d'audit",
   admin: "Système"
 };
@@ -867,6 +868,7 @@ function setView(viewName) {
     graphExplorer?.stopLoop();
     vectorMap?.stopLoop();
   }
+  window.dispatchEvent(new CustomEvent("trimtab:view", { detail: viewName }));
   if (viewName === "admin") loadAdminData().catch(e => toast(e.message, "err"));
   if (viewName === "graph") setGraphSubTab(state.graphSubTab || "network");
   if (viewName === "radar") loadRadarAndResources().catch(e => toast(e.message, "err"));
@@ -3318,9 +3320,14 @@ async function bootstrapAuthenticatedApp() {
     await refreshAll();
     updateOidcUiState();
     connectLiveEvents();
+    window.trimtab.ready = true;
+    window.dispatchEvent(new CustomEvent("trimtab:ready"));
   } catch (err) {
     if (!(err instanceof OidcUnauthorizedError)) toast(`Erreur initialisation : ${err.message}`, "err");
   }
 }
+
+// Points d'accroche V1.8.1 pour les modules d'expérience (onboarding, licence & confiance).
+window.trimtab = { api, toast, setView, ready: false };
 
 init();

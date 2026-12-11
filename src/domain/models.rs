@@ -13,6 +13,8 @@ pub struct ActorContext {
     pub actor: String,
     pub role: ActorRole,
     pub session_id: Option<String>,
+    /// Groupes vérifiés (OIDC uniquement ; vide en mode local, V1.8.1).
+    pub groups: Vec<String>,
 }
 
 impl ActorContext {
@@ -21,6 +23,7 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::Human,
             session_id: None,
+            groups: Vec::new(),
         }
     }
 
@@ -29,6 +32,7 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::Agent,
             session_id: Some(session_id.into()),
+            groups: Vec::new(),
         }
     }
 
@@ -37,6 +41,7 @@ impl ActorContext {
             actor: actor.into(),
             role: ActorRole::System,
             session_id: None,
+            groups: Vec::new(),
         }
     }
 }
