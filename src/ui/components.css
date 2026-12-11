@@ -28,8 +28,14 @@
   ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--soft); }
 
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
+  a { color: var(--accent); text-decoration: none; border-radius: 4px; }
+  a:hover { text-decoration: underline; text-underline-offset: 2px; }
+  /* Focus clavier visible sur tout élément interactif (liens, résumés, zones à tabindex). */
+  a:focus-visible, summary:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  ::selection { background: var(--selection); }
 
   select, input, textarea, button {
     font-family: inherit;
@@ -39,7 +45,9 @@
     background: var(--bg2);
     color: var(--text);
     padding: 7px 11px;
-    outline: none;
+    /* Contour transparent (et non `none`) : reste visible en mode Contraste élevé (forced-colors). */
+    outline: 2px solid transparent;
+    outline-offset: 1px;
     transition: border-color .15s var(--ease), background .15s var(--ease), box-shadow .15s var(--ease), transform .12s var(--ease), opacity .15s;
   }
   select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible {
@@ -365,7 +373,7 @@
     letter-spacing: .01em;
     white-space: nowrap;
   }
-  .badge.accent { background: var(--accent-bg); color: var(--accent); border-color: rgba(10, 132, 255, .26); }
+  .badge.accent { background: var(--accent-bg); color: var(--accent); border-color: color-mix(in oklab, var(--accent) 26%, transparent); }
   .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(48, 209, 88, .26); }
   .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(255, 159, 10, .30); }
   .badge.danger { background: var(--danger-bg); color: var(--danger); border-color: rgba(255, 69, 58, .30); }
@@ -509,14 +517,16 @@
     font-size: 11px; padding: 1px 7px; border-radius: var(--r-pill);
     background: var(--panel2); color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums;
   }
-  .nav-item.active .nav-pill { background: rgba(10, 132, 255, .18); color: var(--accent); }
+  .nav-item.active .nav-pill { background: var(--accent-bg); color: var(--accent); }
   .nav-pill.warn { background: var(--warn-bg); color: var(--warn); }
 
   .sidebar-foot {
     padding: 11px 14px; border-top: 1px solid var(--line);
     font-size: 11.5px; color: var(--muted);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px;
   }
+  .foot-brand { flex: 1 0 100%; color: var(--gold); font-weight: 600; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+  .foot-brand:hover { color: var(--text); text-decoration: none; }
   .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 7px; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
   .dot.off { background: var(--soft); box-shadow: none; }
   .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); }
@@ -836,7 +846,7 @@
   .filter-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .filter-pill { padding: 5px 11px; border-radius: var(--r-pill); font-size: 12px; font-weight: 550; background: transparent; border: 1px solid transparent; color: var(--muted); }
   .filter-pill:hover { background: var(--panel2); color: var(--text); }
-  .filter-pill.active { background: var(--accent-bg); color: var(--accent); border-color: rgba(10, 132, 255, .25); }
+  .filter-pill.active { background: var(--accent-bg); color: var(--accent); border-color: color-mix(in oklab, var(--accent) 25%, transparent); }
 
   .kanban {
     display: grid;
@@ -1030,7 +1040,9 @@
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .empty { color: var(--soft); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
+  .empty { color: var(--soft); font-size: 13px; line-height: 1.5; display: flex; flex-direction: column; gap: 8px; }
+  /* Texte simple avec code ou lien en ligne : flux normal (pas un élément flex par fragment). */
+  .empty:not(td):not(:has(> div, > p, > button, > ul, > ol, > table)) { display: block; }
   .mono { font-family: var(--mono); font-size: 12px; }
   .sr-only-select { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   .menu-btn { display: none; }
@@ -1162,5 +1174,12 @@
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+
+  /* Contraste élevé Windows (forced-colors) : états actifs et focus lisibles sans couleurs de marque. */
+  @media (forced-colors: active) {
+    .nav-item.active, .tab.active, .filter-pill.active { outline: 2px solid Highlight; outline-offset: -2px; }
+    select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible { outline-color: Highlight; }
+    .badge, .nav-pill { border: 1px solid CanvasText; }
   }
 }
