@@ -552,7 +552,7 @@ pub fn openapi_document() -> Value {
         "/v1/admin/backup/export",
         &[(
             "get",
-            "Export JSON portable complet (tâches, preuves, attentes, inbox, audit, radar + /data/packs, rôle human requis)",
+            "Export JSON portable complet (tâches, preuves, attentes, inbox, audit, radar, exec + /data/packs, rôle human requis ; état d'instance — conditions, flags, rapports — pour le groupe administrateur uniquement)",
         )],
     );
     add_ops(
@@ -568,7 +568,7 @@ pub fn openapi_document() -> Value {
         "/v1/admin/backup/restore",
         &[(
             "post",
-            "Restauration atomique depuis un snapshot JSON portable + /data/packs (rôle human requis)",
+            "Restauration atomique depuis un snapshot JSON portable + /data/packs (rôle human requis ; 403 hors groupe administrateur si le snapshot contient l'état d'instance)",
         )],
     );
     add_ops(

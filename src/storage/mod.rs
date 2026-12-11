@@ -213,6 +213,9 @@ impl Database {
             "graph_analytics_cache",
             "community_labels_cache",
             "exec_runs",
+            "instance_settings",
+            "feature_flag_overrides",
+            "trimtab_reports",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {

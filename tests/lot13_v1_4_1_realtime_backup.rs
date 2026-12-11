@@ -539,7 +539,7 @@ async fn full_backup_and_restore_cycle_proves_100_percent_integrity() {
             &agent,
             CreateTaskCmd {
                 project_id: "trimtab".to_string(),
-                title: "Tâche principale Kanban D389".to_string(),
+                title: "Tâche principale du Kanban".to_string(),
                 description: "Validation intégrité complète".to_string(),
                 profile: RigourProfile::Standard,
                 domains: vec!["rust".to_string(), "storage".to_string()],
@@ -571,7 +571,7 @@ async fn full_backup_and_restore_cycle_proves_100_percent_integrity() {
                 gate_id: "plan_valide".to_string(),
                 kind: EvidenceKind::Manual,
                 status: EvidenceStatus::Passed,
-                summary: "Plan D389 validé".to_string(),
+                summary: "Plan validé".to_string(),
                 payload_json: "{\"ok\":true}".to_string(),
                 source: EvidenceSource::Mcp,
             },

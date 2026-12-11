@@ -6,6 +6,7 @@
 //! - Édition commerciale : rapport coupé par défaut (403), activable par un administrateur.
 //! - Modules sous licence : 402 sur l'API et refus sur le MCP sans le droit correspondant.
 //! - OIDC : qui peut accepter les conditions, modifier un flag, lire une faille, la confirmer.
+//! - Sauvegarde JSON : l'état d'instance est exporté et restauré, pour les administrateurs.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -24,6 +25,7 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
@@ -33,6 +35,7 @@ use trimtab::config::AppConfig;
 use trimtab::licensing::LicenseInfo;
 use trimtab::pack::PackRegistry;
 use trimtab::security::OidcConfig;
+use trimtab::storage::backup::BackupSnapshot;
 use trimtab::storage::Database;
 
 const ISSUE_42: &str = "https://github.com/ThibautChoppy/Trimtab/issues/42";
@@ -761,6 +764,179 @@ async fn licensed_modules_are_refused_without_their_entitlement() {
     assert_eq!(st, StatusCode::CREATED, "{out}");
 }
 
+/// Instance commerciale locale où un humain a accepté les conditions et activé les deux
+/// rapports, puis où un agent a soumis un bug et une faille.
+async fn instance_with_state(root: &Path) -> Router {
+    let app = router(build_state(root, LicenseInfo::commercial("ACME")));
+    let (_, overview) = send(&app, Method::GET, "/v1/system/licence", HUMAN, None).await;
+    let terms = json!({ "terms_version": overview["onboarding"]["terms_version"] });
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/v1/system/onboarding/accept",
+        HUMAN,
+        Some(terms),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    for flag in ["self_report.bugs", "self_report.security"] {
+        let (st, _) = send(
+            &app,
+            Method::PUT,
+            &format!("/v1/system/flags/{flag}"),
+            HUMAN,
+            Some(json!({ "enabled": true, "reason": "essai de sauvegarde" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for kind in ["bug", "security"] {
+        let (st, out) = send(
+            &app,
+            Method::POST,
+            "/v1/system/reports",
+            AGENT,
+            Some(report_args(kind)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{out}");
+    }
+    app
+}
+
+/// Empreinte telle que la calculaient les versions antérieures à la V1.7.0 (sans `exec_runs`).
+fn pre_1_7_checksum(snapshot: &Value) -> String {
+    let canonical = json!({
+        "schema_version": snapshot["schema_version"],
+        "projects": snapshot["projects"],
+        "tasks": snapshot["tasks"],
+        "task_evidences": snapshot["task_evidences"],
+        "user_waits": snapshot["user_waits"],
+        "inbox_items": snapshot["inbox_items"],
+        "audit_events": snapshot["audit_events"],
+        "radar_findings": snapshot["radar_findings"],
+        "data_packs": snapshot["data_packs"],
+    });
+    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+#[tokio::test]
+async fn json_backup_round_trips_the_instance_state() {
+    let source_dir = tempdir().expect("tmp");
+    let source = instance_with_state(source_dir.path()).await;
+    let (st, snapshot) = send(&source, Method::GET, "/v1/admin/backup/export", HUMAN, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(snapshot["counts"]["instance_settings"], 1);
+    assert_eq!(snapshot["counts"]["feature_flag_overrides"], 2);
+    assert_eq!(snapshot["counts"]["trimtab_reports"], 2);
+    assert_eq!(
+        snapshot["instance"]["reports"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // Restauration dans une instance vierge : conditions, flags et rapports reviennent.
+    let target_dir = tempdir().expect("tmp");
+    let target = router(build_state(
+        target_dir.path(),
+        LicenseInfo::commercial("ACME"),
+    ));
+    let (_, before) = send(&target, Method::GET, "/v1/system/licence", HUMAN, None).await;
+    assert_eq!(before["onboarding"]["completed"], false);
+    let (st, restored) = send(
+        &target,
+        Method::POST,
+        "/v1/admin/backup/restore",
+        HUMAN,
+        Some(json!({ "snapshot": snapshot, "replace": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(restored["summary"]["counts"]["trimtab_reports"], 2);
+    let assert_instance_state = |overview: &Value, reports: &Value| {
+        assert_eq!(overview["onboarding"]["completed"], true);
+        assert_eq!(overview["onboarding"]["accepted_by"], "test-human");
+        let bugs = overview["flags"]
+            .as_array()
+            .expect("flags")
+            .iter()
+            .find(|f| f["key"] == "self_report.bugs")
+            .expect("flag");
+        assert_eq!(bugs["enabled"], true);
+        assert_eq!(bugs["source"], "admin_override");
+        assert_eq!(reports["reports"].as_array().map(Vec::len), Some(2));
+    };
+    let (_, overview) = send(&target, Method::GET, "/v1/system/licence", HUMAN, None).await;
+    let (_, reports) = send(&target, Method::GET, "/v1/system/reports", HUMAN, None).await;
+    assert_instance_state(&overview, &reports);
+    let (_, again) = send(&target, Method::GET, "/v1/admin/backup/export", HUMAN, None).await;
+    assert_eq!(again["payload_sha256"], snapshot["payload_sha256"]);
+
+    // Un instantané sans état d'instance (export ancien ou non-administrateur) n'y touche pas,
+    // même en remplacement complet.
+    let typed: BackupSnapshot = serde_json::from_value(snapshot.clone()).expect("typage");
+    let without = typed.without_instance_state().expect("sans instance");
+    assert!(without.instance.is_none());
+    let without = serde_json::to_value(&without).expect("JSON");
+    assert!(without.get("instance").is_none());
+    let (st, out) = send(
+        &target,
+        Method::POST,
+        "/v1/admin/backup/restore",
+        HUMAN,
+        Some(json!({ "snapshot": without, "replace": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let (_, overview) = send(&target, Method::GET, "/v1/system/licence", HUMAN, None).await;
+    let (_, reports) = send(&target, Method::GET, "/v1/system/reports", HUMAN, None).await;
+    assert_instance_state(&overview, &reports);
+
+    // Un export antérieur à la V1.7.0 (empreinte calculée sans exec_runs) reste restaurable.
+    let mut legacy = without.clone();
+    legacy["payload_sha256"] = json!(pre_1_7_checksum(&without));
+    assert_ne!(legacy["payload_sha256"], without["payload_sha256"]);
+    let (st, out) = send(
+        &target,
+        Method::POST,
+        "/v1/admin/backup/restore",
+        HUMAN,
+        Some(json!({ "snapshot": legacy, "replace": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+
+    // Toute altération du contenu, état d'instance compris, est détectée.
+    let mut tampered = snapshot.clone();
+    tampered["instance"]["feature_flag_overrides"][0]["enabled"] = json!(0);
+    let mut stripped = snapshot.clone();
+    stripped.as_object_mut().expect("objet").remove("instance");
+    let mut invalid = snapshot.clone();
+    invalid["instance"]["reports"][0]["status"] = json!("inconnu");
+    invalid["payload_sha256"] = json!("");
+    for (label, body) in [
+        ("altéré", tampered),
+        ("amputé", stripped),
+        ("hors domaine", invalid),
+    ] {
+        let (st, out) = send(
+            &target,
+            Method::POST,
+            "/v1/admin/backup/restore",
+            HUMAN,
+            Some(json!({ "snapshot": body, "replace": true })),
+        )
+        .await;
+        assert!(
+            st.is_client_error() || st.is_server_error(),
+            "{label} : {st} {out}"
+        );
+    }
+    // Un import refusé n'a rien modifié.
+    let (_, overview) = send(&target, Method::GET, "/v1/system/licence", HUMAN, None).await;
+    let (_, reports) = send(&target, Method::GET, "/v1/system/reports", HUMAN, None).await;
+    assert_instance_state(&overview, &reports);
+}
+
 // --- OIDC ------------------------------------------------------------------------------------
 
 struct KeyMaterial {
@@ -1073,4 +1249,57 @@ async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
     .await;
     assert_eq!(st, StatusCode::OK, "{done}");
     assert_eq!(done["published_by"], "alice");
+
+    // Sauvegarde JSON : l'état d'instance (dont le texte de la faille) ne sort que pour un
+    // administrateur, et lui seul peut le restaurer.
+    let (st, as_human) = send(
+        &app,
+        Method::GET,
+        "/v1/admin/backup/export",
+        Caller::Bearer(&human),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(as_human.get("instance").is_none(), "{as_human}");
+    assert_eq!(as_human["counts"]["trimtab_reports"], 0);
+    assert!(!as_human.to_string().contains("Signalement privé"));
+    let (st, as_admin) = send(
+        &app,
+        Method::GET,
+        "/v1/admin/backup/export",
+        Caller::Bearer(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        as_admin["instance"]["reports"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/v1/admin/backup/export",
+        Caller::Bearer(&agent),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    for (token, snapshot, expected) in [
+        (&human, &as_admin, StatusCode::FORBIDDEN),
+        (&agent, &as_human, StatusCode::FORBIDDEN),
+        (&human, &as_human, StatusCode::OK),
+        (&admin, &as_admin, StatusCode::OK),
+    ] {
+        let (st, out) = send(
+            &app,
+            Method::POST,
+            "/v1/admin/backup/restore",
+            Caller::Bearer(token),
+            Some(json!({ "snapshot": snapshot, "replace": false })),
+        )
+        .await;
+        assert_eq!(st, expected, "{out}");
+    }
 }

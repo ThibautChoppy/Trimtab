@@ -485,7 +485,8 @@ const fn default_replace_true() -> bool {
 }
 
 /// `GET /v1/admin/backup/export` : exporte un instantané JSON complet (tâches, preuves, attentes,
-/// inbox, audit, radar + `/data/packs`) avec empreinte SHA-256 (rôle `human` requis, D010).
+/// inbox, audit, radar, exec + `/data/packs`) avec empreinte SHA-256 (rôle `human` requis, D010).
+/// L'état d'instance (conditions, flags, rapports) n'est joint que pour un administrateur.
 pub async fn export_backup_json(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -498,6 +499,15 @@ pub async fn export_backup_json(
         .db
         .export_json_snapshot(Some(&data_packs))
         .map_err(map_storage_error)?;
+    // L'état d'instance contient le texte des signalements de sécurité : il ne sort que pour
+    // un administrateur d'instance.
+    let snapshot = if state.licensing.is_admin(&actor) {
+        snapshot
+    } else {
+        snapshot
+            .without_instance_state()
+            .map_err(map_storage_error)?
+    };
 
     Ok(Json(json!(snapshot)))
 }
@@ -555,6 +565,20 @@ pub async fn restore_backup_json(
 ) -> Result<Json<Value>, ApiErrorResponse> {
     let actor = extract_actor(&headers, &state.oidc).await?;
     require_human_admin(&actor)?;
+    // Restaurer l'état d'instance réécrit les surcharges de feature flags et l'acceptation des
+    // conditions : même exigence que pour les modifier directement.
+    if body.snapshot.instance.is_some() && !state.licensing.is_admin(&actor) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": format!(
+                    "cette sauvegarde contient l'état d'instance (flags, conditions, rapports) : sa restauration est réservée au groupe administrateur '{}'",
+                    state.licensing.admin_group()
+                )
+            })),
+        ));
+    }
 
     let data_packs = state.config.data_packs_dir();
     let summary = state
