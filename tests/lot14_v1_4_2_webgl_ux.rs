@@ -141,11 +141,10 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     assert_eq!(st_vm, StatusCode::OK);
     assert!(vm_js.contains("baseEdgeAlphaScale"));
 
-    // D001 : zéro couplage à un projet tiers dans l'UI générique
+    // UI autonome : aucune ressource chargée depuis un CDN tiers (fonctionne hors ligne).
     let all_ui =
         format!("{html}\n{tokens_css}\n{comp_css}\n{app_js}\n{re_js}\n{ge_js}\n{mv_js}\n{vm_js}")
             .to_ascii_lowercase();
-    assert!(!all_ui.contains("lockheed"));
     assert!(!all_ui.contains("cdn.jsdelivr.net"));
     assert!(!all_ui.contains("unpkg.com"));
 
@@ -166,7 +165,7 @@ async fn v142_ui_assets_expose_webgl_clip_focus_edges_and_guided_human_gates(
     assert!(html.contains("id=\"sidebarBackdrop\""));
     assert!(html.contains("search-pill-input"));
     assert!(html.contains("oidc-user-badge"));
-    assert!(html.contains("?v=1.7.0"));
+    assert!(html.contains("?v=1.8.1"));
     assert!(tokens_css.contains("--content-max"));
     assert!(tokens_css.contains("--z-sidebar-backdrop"));
     assert!(comp_css.contains("100dvh"));

@@ -31,6 +31,8 @@ pub struct VerifiedOidcIdentity {
     pub role: ActorRole,
     pub session_id: Option<String>,
     pub subject: Option<String>,
+    /// Groupes et rôles déclarés par le fournisseur (claim `groups_claim` + `role_claim`, V1.8.1).
+    pub groups: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -489,6 +491,7 @@ fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedO
     let actor = extract_preferred_actor(claims, subject.as_deref())
         .or_else(|| subject.clone())
         .unwrap_or_else(|| "oidc-user".to_string());
+    let groups = extract_groups_from_claims(claims, config);
     let session_id = claim_non_empty_str(claims, "sid");
 
     VerifiedOidcIdentity {
@@ -496,6 +499,7 @@ fn build_identity(claims: &Map<String, Value>, config: &OidcConfig) -> VerifiedO
         role,
         session_id,
         subject,
+        groups,
     }
 }
 
@@ -563,6 +567,37 @@ pub fn extract_role_from_claims(claims: &Map<String, Value>, config: &OidcConfig
     } else {
         ActorRole::Agent
     }
+}
+
+/// Collecte les groupes (claim `groups_claim`) et les rôles (claim `role_claim`) en liste
+/// normalisée et dédoublonnée (V1.8.1, groupe `administrateur`). Accepte chaînes, tableaux
+/// et objets Zitadel (`{"administrateur": {...}}`).
+pub fn extract_groups_from_claims(claims: &Map<String, Value>, config: &OidcConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for path in [config.groups_claim.as_str(), config.role_claim.as_str()] {
+        if path.trim().is_empty() {
+            continue;
+        }
+        let Some(value) = lookup_claim_value(claims, path) else {
+            continue;
+        };
+        let names: Vec<String> = match value {
+            Value::String(s) => vec![s.trim().to_string()],
+            Value::Array(items) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .collect(),
+            Value::Object(map) => map.keys().map(|k| k.trim().to_string()).collect(),
+            _ => Vec::new(),
+        };
+        for name in names {
+            if !name.is_empty() && !out.iter().any(|g| g.eq_ignore_ascii_case(&name)) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }
 
 fn lookup_claim_value<'a>(claims: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {

@@ -154,7 +154,7 @@ pub fn openapi_document() -> Value {
         "/v1/projects/{project_id}/audit",
         &[(
             "get",
-            "Consulte le journal d'audit immuable (?entity_id=&limit=)",
+            "Consulte le journal d'audit immuable : événements les plus récents d'abord, ou historique chronologique d'une entité (?entity_id=&limit=)",
         )],
     );
 
@@ -423,6 +423,60 @@ pub fn openapi_document() -> Value {
     );
     add_ops(
         &mut paths,
+        "/v1/system/licence",
+        &[(
+            "get",
+            "Édition, licence et son statut, mode d'authentification, feature flags effectifs, onboarding et droits du lecteur (V1.8.1 ; identifiant de licence réservé au groupe administrateur)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/onboarding/accept",
+        &[(
+            "post",
+            "Accepte les conditions d'usage de l'onboarding (rôle human, version exacte exigée ; la première acceptation fait foi)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/flags/{flag_key}",
+        &[(
+            "put",
+            "Active ou coupe un feature flag (groupe administrateur ; 409 si verrouillé par l'édition, 402 sans le droit de licence)",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports",
+        &[
+            (
+                "get",
+                "Liste les rapports automatiques sur Trimtab, sans leur corps (?limit= ; contenu d'une faille réservé à son auteur et au groupe administrateur)",
+            ),
+            (
+                "post",
+                "Soumet un rapport de bug ou de faille sur Trimtab : audité (secrets et détails d'installation masqués), vérifié, documenté, puis publié par l'instance si l'utilisateur lui a confié son jeton GitHub (403 si désactivé, 429 au-delà du quota)",
+            ),
+        ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports/{report_id}",
+        &[(
+            "get",
+            "Rapport complet et, s'il reste à publier, ses instructions de publication",
+        )],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports/{report_id}/published",
+        &[(
+            "post",
+            "Enregistre l'URL GitHub publiée, par l'auteur du rapport ou un administrateur (issue du dépôt pour un bug, advisory privé GHSA pour une faille ; 409 si une autre URL est déjà enregistrée)",
+        )],
+    );
+    add_ops(
+        &mut paths,
         "/v1/admin/projects",
         &[(
             "post",
@@ -498,7 +552,7 @@ pub fn openapi_document() -> Value {
         "/v1/admin/backup/export",
         &[(
             "get",
-            "Export JSON portable complet (tâches, preuves, attentes, inbox, audit, radar + /data/packs, rôle human requis)",
+            "Export JSON portable complet (tâches, preuves, attentes, inbox, audit, radar, exec + /data/packs, rôle human requis ; état d'instance — conditions, flags, rapports — pour le groupe administrateur uniquement)",
         )],
     );
     add_ops(
@@ -514,7 +568,7 @@ pub fn openapi_document() -> Value {
         "/v1/admin/backup/restore",
         &[(
             "post",
-            "Restauration atomique depuis un snapshot JSON portable + /data/packs (rôle human requis)",
+            "Restauration atomique depuis un snapshot JSON portable + /data/packs (rôle human requis ; 403 hors groupe administrateur si le snapshot contient l'état d'instance)",
         )],
     );
     add_ops(

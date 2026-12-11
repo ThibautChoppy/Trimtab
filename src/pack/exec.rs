@@ -433,7 +433,7 @@ mod tests {
         RawExecTargetDef {
             id: "mgmt-bastion".to_string(),
             transport: super::ExecTransportKind::Ssh,
-            host: "10.0.0.10".to_string(),
+            host: "192.0.2.10".to_string(),
             port: 22,
             user: "trimtab-exec".to_string(),
             known_host_fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"

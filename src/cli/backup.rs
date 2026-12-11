@@ -1,4 +1,4 @@
-//! Commandes CLI `trimtab backup` et `trimtab restore` (D389).
+//! Commandes CLI `trimtab backup` et `trimtab restore`.
 //! Garantissent une sauvegarde atomique à chaud (`VACUUM INTO`), des packs `/data/packs`
 //! et un export/import JSON portable vérifié par SHA-256 + `PRAGMA integrity_check`.
 

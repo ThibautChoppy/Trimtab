@@ -1,5 +1,10 @@
 //! Sauvegarde atomique à chaud SQLite WAL (`VACUUM INTO`), export/import JSON portable
-//! et sauvegarde/restauration complète des packs `/data/packs` (prérequis Kanban unique D389).
+//! et sauvegarde/restauration complète des packs `/data/packs`.
+//!
+//! L'export JSON porte l'état de pilotage des projets et, depuis la V1.8.1, l'état propre à
+//! l'instance ([`InstanceState`] : conditions acceptées, surcharges de feature flags, rapports
+//! automatiques). Cette section est facultative : absente d'un export plus ancien ou destiné à
+//! un non-administrateur, elle laisse l'état d'instance intact à la restauration.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -26,6 +31,12 @@ pub struct BackupCounts {
     pub radar_findings: usize,
     #[serde(default)]
     pub exec_runs: usize,
+    #[serde(default)]
+    pub instance_settings: usize,
+    #[serde(default)]
+    pub feature_flag_overrides: usize,
+    #[serde(default)]
+    pub trimtab_reports: usize,
     pub data_pack_files: usize,
 }
 
@@ -176,6 +187,62 @@ pub struct ExecRunRow {
     pub expires_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstanceSettingRow {
+    pub key: String,
+    pub value: String,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeatureFlagOverrideRow {
+    pub flag_key: String,
+    pub enabled: i64,
+    pub updated_by: String,
+    pub updated_by_role: String,
+    pub reason: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrimtabReportRow {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub fingerprint: String,
+    pub title: String,
+    pub component: String,
+    pub severity: String,
+    pub trimtab_version: String,
+    pub edition: String,
+    pub body_markdown: String,
+    pub redactions: i64,
+    pub audit_json: String,
+    pub project_id: Option<String>,
+    pub task_id: Option<String>,
+    pub duplicate_of: Option<String>,
+    pub created_by: String,
+    pub created_by_role: String,
+    pub published_url: Option<String>,
+    pub published_by: Option<String>,
+    pub published_at: Option<String>,
+    pub created_at: String,
+}
+
+/// État propre à l'instance, hors projets (V1.8.1) : conditions d'usage acceptées, surcharges
+/// de feature flags et rapports automatiques. Il contient le texte des signalements de
+/// sécurité : son export et sa restauration sont réservés à un administrateur d'instance.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstanceState {
+    #[serde(default)]
+    pub settings: Vec<InstanceSettingRow>,
+    #[serde(default)]
+    pub feature_flag_overrides: Vec<FeatureFlagOverrideRow>,
+    #[serde(default)]
+    pub reports: Vec<TrimtabReportRow>,
+}
+
 /// Instantané JSON portable et vérifiable de l'intégralité de l'état de pilotage Trimtab + `/data/packs`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BackupSnapshot {
@@ -196,7 +263,23 @@ pub struct BackupSnapshot {
     pub exec_runs: Vec<ExecRunRow>,
     #[serde(default)]
     pub data_packs: BTreeMap<String, String>,
+    /// État d'instance (V1.8.1). `None` : la restauration n'y touche pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<InstanceState>,
     pub payload_sha256: String,
+}
+
+impl BackupSnapshot {
+    /// Même instantané sans l'état d'instance, empreinte recalculée : forme remise à un
+    /// appelant qui n'est pas administrateur d'instance.
+    pub fn without_instance_state(mut self) -> Result<Self, StorageError> {
+        self.instance = None;
+        self.counts.instance_settings = 0;
+        self.counts.feature_flag_overrides = 0;
+        self.counts.trimtab_reports = 0;
+        self.payload_sha256 = compute_snapshot_checksum(&self)?;
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,7 +374,8 @@ impl Database {
         })
     }
 
-    /// Exporte un instantané JSON complet (tâches, preuves, attentes, inbox, audit, radar + `/data/packs`).
+    /// Exporte un instantané JSON complet (tâches, preuves, attentes, inbox, audit, radar, exec,
+    /// état d'instance + `/data/packs`).
     pub fn export_json_snapshot(
         &self,
         data_packs_dir: Option<&Path>,
@@ -530,6 +614,7 @@ impl Database {
             collect_rows(rows)?
         };
 
+        let instance = read_instance_state(&conn)?;
         drop(conn);
 
         let data_packs = match data_packs_dir {
@@ -546,6 +631,9 @@ impl Database {
             audit_events: audit_events.len(),
             radar_findings: radar_findings.len(),
             exec_runs: exec_runs.len(),
+            instance_settings: instance.settings.len(),
+            feature_flag_overrides: instance.feature_flag_overrides.len(),
+            trimtab_reports: instance.reports.len(),
             data_pack_files: data_packs.len(),
         };
 
@@ -564,6 +652,7 @@ impl Database {
             radar_findings,
             exec_runs,
             data_packs,
+            instance: Some(instance),
             payload_sha256: String::new(),
         };
         snapshot.payload_sha256 = compute_snapshot_checksum(&snapshot)?;
@@ -584,14 +673,11 @@ impl Database {
                 snapshot.schema_version, BACKUP_SCHEMA_VERSION
             )));
         }
-        if !snapshot.payload_sha256.is_empty() {
-            let expected = compute_snapshot_checksum(snapshot)?;
-            if expected != snapshot.payload_sha256 {
-                return Err(StorageError::Backup(
-                    "checksum SHA-256 du snapshot JSON invalide (archive corrompue ou altérée)"
-                        .to_string(),
-                ));
-            }
+        if !snapshot.payload_sha256.is_empty() && !snapshot_checksum_matches(snapshot)? {
+            return Err(StorageError::Backup(
+                "checksum SHA-256 du snapshot JSON invalide (archive corrompue ou altérée)"
+                    .to_string(),
+            ));
         }
 
         // Validation stricte des chemins de packs avant toute écriture disque (anti-path-traversal).
@@ -830,6 +916,10 @@ impl Database {
                 )?;
             }
 
+            if let Some(instance) = &snapshot.instance {
+                import_instance_state(&tx, instance, replace)?;
+            }
+
             sync_autoincrement_sequence(&tx, "task_evidences")?;
             sync_autoincrement_sequence(&tx, "audit_events")?;
 
@@ -881,6 +971,11 @@ impl Database {
                 audit_events: snapshot.audit_events.len(),
                 radar_findings: snapshot.radar_findings.len(),
                 exec_runs: snapshot.exec_runs.len(),
+                instance_settings: instance_count(snapshot, |i| i.settings.len()),
+                feature_flag_overrides: instance_count(snapshot, |i| {
+                    i.feature_flag_overrides.len()
+                }),
+                trimtab_reports: instance_count(snapshot, |i| i.reports.len()),
                 data_pack_files: data_packs_restored,
             },
             integrity_ok: true,
@@ -1072,19 +1167,213 @@ fn sync_autoincrement_sequence(
     Ok(())
 }
 
+fn instance_count(snapshot: &BackupSnapshot, count: impl Fn(&InstanceState) -> usize) -> usize {
+    snapshot.instance.as_ref().map_or(0, count)
+}
+
+/// Lit l'état d'instance. Les trois tables sont bornées par construction : une ligne par
+/// réglage, une par flag du catalogue, et des rapports soumis à quota et purgés.
+fn read_instance_state(conn: &Connection) -> Result<InstanceState, StorageError> {
+    let settings = {
+        let mut stmt = conn.prepare(
+            "SELECT key, value, updated_by, updated_at FROM instance_settings ORDER BY key",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(InstanceSettingRow {
+                key: r.get(0)?,
+                value: r.get(1)?,
+                updated_by: r.get(2)?,
+                updated_at: r.get(3)?,
+            })
+        })?;
+        collect_rows(rows)?
+    };
+    let feature_flag_overrides = {
+        let mut stmt = conn.prepare(
+            "SELECT flag_key, enabled, updated_by, updated_by_role, reason, updated_at
+             FROM feature_flag_overrides ORDER BY flag_key",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(FeatureFlagOverrideRow {
+                flag_key: r.get(0)?,
+                enabled: r.get(1)?,
+                updated_by: r.get(2)?,
+                updated_by_role: r.get(3)?,
+                reason: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        collect_rows(rows)?
+    };
+    let reports = {
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, status, fingerprint, title, component, severity, trimtab_version,
+                    edition, body_markdown, redactions, audit_json, project_id, task_id,
+                    duplicate_of, created_by, created_by_role, published_url, published_by,
+                    published_at, created_at
+             FROM trimtab_reports ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TrimtabReportRow {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                status: r.get(2)?,
+                fingerprint: r.get(3)?,
+                title: r.get(4)?,
+                component: r.get(5)?,
+                severity: r.get(6)?,
+                trimtab_version: r.get(7)?,
+                edition: r.get(8)?,
+                body_markdown: r.get(9)?,
+                redactions: r.get(10)?,
+                audit_json: r.get(11)?,
+                project_id: r.get(12)?,
+                task_id: r.get(13)?,
+                duplicate_of: r.get(14)?,
+                created_by: r.get(15)?,
+                created_by_role: r.get(16)?,
+                published_url: r.get(17)?,
+                published_by: r.get(18)?,
+                published_at: r.get(19)?,
+                created_at: r.get(20)?,
+            })
+        })?;
+        collect_rows(rows)?
+    };
+    Ok(InstanceState {
+        settings,
+        feature_flag_overrides,
+        reports,
+    })
+}
+
+/// Restaure l'état d'instance dans la transaction d'import. Les contraintes `CHECK` du schéma
+/// refusent toute valeur hors domaine (type, statut, sévérité, booléen), ce qui annule l'import.
+fn import_instance_state(
+    tx: &rusqlite::Transaction<'_>,
+    instance: &InstanceState,
+    replace: bool,
+) -> Result<(), StorageError> {
+    if replace {
+        tx.execute("DELETE FROM trimtab_reports", [])?;
+        tx.execute("DELETE FROM feature_flag_overrides", [])?;
+        tx.execute("DELETE FROM instance_settings", [])?;
+    }
+    for setting in &instance.settings {
+        tx.execute(
+            "INSERT OR REPLACE INTO instance_settings (key, value, updated_by, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                setting.key,
+                setting.value,
+                setting.updated_by,
+                setting.updated_at
+            ],
+        )?;
+    }
+    for flag in &instance.feature_flag_overrides {
+        tx.execute(
+            "INSERT OR REPLACE INTO feature_flag_overrides
+                (flag_key, enabled, updated_by, updated_by_role, reason, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                flag.flag_key,
+                flag.enabled,
+                flag.updated_by,
+                flag.updated_by_role,
+                flag.reason,
+                flag.updated_at,
+            ],
+        )?;
+    }
+    for report in &instance.reports {
+        tx.execute(
+            "INSERT OR REPLACE INTO trimtab_reports
+                (id, kind, status, fingerprint, title, component, severity, trimtab_version,
+                 edition, body_markdown, redactions, audit_json, project_id, task_id,
+                 duplicate_of, created_by, created_by_role, published_url, published_by,
+                 published_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19, ?20, ?21)",
+            params![
+                report.id,
+                report.kind,
+                report.status,
+                report.fingerprint,
+                report.title,
+                report.component,
+                report.severity,
+                report.trimtab_version,
+                report.edition,
+                report.body_markdown,
+                report.redactions,
+                report.audit_json,
+                report.project_id,
+                report.task_id,
+                report.duplicate_of,
+                report.created_by,
+                report.created_by_role,
+                report.published_url,
+                report.published_by,
+                report.published_at,
+                report.created_at,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Empreinte du contenu d'un instantané. L'état d'instance n'y entre que s'il est présent :
+/// un export antérieur à la V1.8.1 garde donc la même empreinte.
 fn compute_snapshot_checksum(snapshot: &BackupSnapshot) -> Result<String, StorageError> {
-    let canonical = serde_json::json!({
-        "schema_version": snapshot.schema_version,
-        "projects": snapshot.projects,
-        "tasks": snapshot.tasks,
-        "task_evidences": snapshot.task_evidences,
-        "user_waits": snapshot.user_waits,
-        "inbox_items": snapshot.inbox_items,
-        "audit_events": snapshot.audit_events,
-        "radar_findings": snapshot.radar_findings,
-        "exec_runs": snapshot.exec_runs,
-        "data_packs": snapshot.data_packs,
-    });
+    checksum_of(snapshot, true)
+}
+
+/// Vérifie l'empreinte portée par l'instantané, en acceptant aussi la forme des exports
+/// antérieurs à la V1.7.0, calculée sans `exec_runs`.
+fn snapshot_checksum_matches(snapshot: &BackupSnapshot) -> Result<bool, StorageError> {
+    if checksum_of(snapshot, true)? == snapshot.payload_sha256 {
+        return Ok(true);
+    }
+    let legacy_shape = snapshot.exec_runs.is_empty() && snapshot.instance.is_none();
+    Ok(legacy_shape && checksum_of(snapshot, false)? == snapshot.payload_sha256)
+}
+
+fn checksum_of(snapshot: &BackupSnapshot, with_exec_runs: bool) -> Result<String, StorageError> {
+    // Ordre d'insertion identique à celui des versions précédentes : l'empreinte ne dépend pas
+    // de la façon dont serde_json ordonne les clés.
+    let mut canonical = serde_json::Map::new();
+    let mut put = |name: &str, value: serde_json::Result<serde_json::Value>| {
+        let value = value.map_err(|e| {
+            StorageError::Backup(format!("calcul checksum snapshot ({name}) : {e}"))
+        })?;
+        canonical.insert(name.to_string(), value);
+        Ok::<(), StorageError>(())
+    };
+    put(
+        "schema_version",
+        serde_json::to_value(snapshot.schema_version),
+    )?;
+    put("projects", serde_json::to_value(&snapshot.projects))?;
+    put("tasks", serde_json::to_value(&snapshot.tasks))?;
+    put(
+        "task_evidences",
+        serde_json::to_value(&snapshot.task_evidences),
+    )?;
+    put("user_waits", serde_json::to_value(&snapshot.user_waits))?;
+    put("inbox_items", serde_json::to_value(&snapshot.inbox_items))?;
+    put("audit_events", serde_json::to_value(&snapshot.audit_events))?;
+    put(
+        "radar_findings",
+        serde_json::to_value(&snapshot.radar_findings),
+    )?;
+    if with_exec_runs {
+        put("exec_runs", serde_json::to_value(&snapshot.exec_runs))?;
+    }
+    put("data_packs", serde_json::to_value(&snapshot.data_packs))?;
+    if let Some(instance) = &snapshot.instance {
+        put("instance", serde_json::to_value(instance))?;
+    }
     let bytes = serde_json::to_vec(&canonical)
         .map_err(|e| StorageError::Backup(format!("calcul checksum snapshot : {e}")))?;
     let mut hasher = Sha256::new();

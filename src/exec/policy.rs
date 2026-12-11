@@ -255,7 +255,7 @@ mod tests {
         ExecTargetDef {
             id: "node-1".to_string(),
             transport: ExecTransportKind::Ssh,
-            host: "10.0.0.10".to_string(),
+            host: "192.0.2.10".to_string(),
             port: 22,
             user: "ops".to_string(),
             known_host_fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"

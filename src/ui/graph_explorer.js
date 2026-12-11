@@ -3,14 +3,20 @@ import {
   KIND_COLORS,
   LANG_COLORS,
   LabelCollisionGrid,
+  PinchTracker,
+  clip,
   computeClusterWaypoints3d,
   computeLodLevel,
   computeSmoothHull,
   deterministicColor,
   escHtml,
+  fitOrbitCamera,
+  fmtNum,
+  fmtScore,
   hashString,
   isLightTheme,
   parseColorToRgba,
+  plural,
   resolveLensNodeStyle,
 } from "/assets/math-viz.js";
 import { UnifiedVizRenderer } from "/assets/render-engine.js";
@@ -34,7 +40,8 @@ const DEFAULT_SETTINGS = {
   centerForce: 0.22,
   repulsion: 1.15,
   linkDistance: 68,
-  settingsOpen: true,
+  // Tiroir de réglages ouvert d'office sur grand écran seulement : ailleurs il s'empile sous la scène.
+  settingsOpen: typeof window === "undefined" || window.innerWidth > 1024,
 };
 
 const LENS_LABELS = {
@@ -103,6 +110,7 @@ export class ObsidianGraphExplorer {
     this.hoveredId = null;
     this.selectedId = null;
     this.draggingNode = null;
+    this.pinch = new PinchTracker();
     this.pointerDown = false;
     this.pointerMode = null;
     this.lastPtr = { x: 0, y: 0 };
@@ -363,14 +371,15 @@ export class ObsidianGraphExplorer {
       }
     });
 
-    // Souris attachée au conteneur `.gx-canvas-wrap` (survit à l'upgrade WebGL2 -> WebGPU)
+    // Pointeur (souris, stylet, doigt) attaché au conteneur `.gx-canvas-wrap` (survit à l'upgrade WebGL2 -> WebGPU)
     this.canvasWrap.addEventListener("contextmenu", (e) => e.preventDefault());
-    this.canvasWrap.addEventListener("mousedown", (e) => {
+    this.canvasWrap.addEventListener("pointerdown", (e) => {
       if (e.target.closest(".gx-detail-drawer, .gx-overlay-foot")) return;
-      this.onMouseDown(e);
+      this.onPointerDown(e);
     });
-    window.addEventListener("mousemove", (e) => this.onMouseMove(e));
-    window.addEventListener("mouseup", () => this.onMouseUp());
+    window.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    window.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    window.addEventListener("pointercancel", (e) => this.onPointerUp(e));
     this.canvasWrap.addEventListener("dblclick", (e) => {
       if (e.target.closest(".gx-detail-drawer")) return;
       this.onDoubleClick(e);
@@ -438,10 +447,17 @@ export class ObsidianGraphExplorer {
     if (b3) b3.classList.toggle("primary", this.settings.mode === "3d");
     const hint = document.getElementById("gxModeHint");
     if (hint) {
-      hint.textContent =
-        this.settings.mode === "3d"
-          ? "3D Orbital : glisser = orbite • Maj+glisser / clic droit = pan • molette = zoom • glisser nœud = fixer"
-          : "2D : glisser fond = pan • molette = zoom • glisser nœud = fixer • double-clic = libérer";
+      const touch = window.matchMedia?.("(pointer: coarse)").matches;
+      const is3d = this.settings.mode === "3d";
+      if (touch) {
+        hint.textContent = is3d
+          ? "3D : un doigt = orbite • deux doigts = zoom et déplacement • toucher un nœud = fiche"
+          : "2D : un doigt = déplacer • deux doigts = zoom • glisser un nœud = fixer • toucher un nœud = fiche";
+      } else {
+        hint.textContent = is3d
+          ? "3D : glisser = orbite • Maj + glisser ou clic droit = déplacer • molette = zoom • glisser un nœud = fixer"
+          : "2D : glisser le fond = déplacer • molette = zoom • glisser un nœud = fixer • double-clic = libérer";
+      }
     }
   }
 
@@ -760,7 +776,7 @@ export class ObsidianGraphExplorer {
     const crossCnt = (this.data.bridges || []).reduce((acc, b) => acc + (b.edge_count || 0), 0);
     const engine = this.renderer ? this.renderer.backend.toUpperCase() : "2D";
     const trunc = this.data.truncated ? " • échantillon priorisé" : "";
-    badge.textContent = `${visCount} / ${prov.total_symbols ?? visCount} nœuds • ${this.edges.length} arêtes • ${crossCnt} ponts • ${engine}${trunc}`;
+    badge.textContent = `${fmtNum(visCount)} / ${fmtNum(prov.total_symbols ?? visCount)} nœuds • ${plural(this.edges.length, "arête", "arêtes")} • ${plural(crossCnt, "pont", "ponts")} • ${engine}${trunc}`;
     badge.className = this.data.truncated ? "badge warn" : "badge accent";
   }
 
@@ -777,7 +793,7 @@ export class ObsidianGraphExplorer {
             .map((r) => {
               const checked = !this.enabledRepos || this.enabledRepos.has(r.id);
               const col = this.repoColor(r.id);
-              return `<label class="gx-chip"><input type="checkbox" data-gx-repo="${escHtml(r.id)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(r.id)}</span><span class="gx-cnt">${r.nodes_count}</span></label>`;
+              return `<label class="gx-chip"><input type="checkbox" data-gx-repo="${escHtml(r.id)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(r.id)}</span><span class="gx-cnt">${fmtNum(r.nodes_count)}</span></label>`;
             })
             .join("")
         : '<span class="empty">Aucun dépôt indexé</span>';
@@ -801,7 +817,7 @@ export class ObsidianGraphExplorer {
             .map(([k, cnt]) => {
               const checked = !this.enabledKinds || this.enabledKinds.has(k);
               const col = KIND_COLORS[k] || "#94a3b8";
-              return `<label class="gx-chip"><input type="checkbox" data-gx-kind="${escHtml(k)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(k)}</span><span class="gx-cnt">${cnt}</span></label>`;
+              return `<label class="gx-chip"><input type="checkbox" data-gx-kind="${escHtml(k)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(k)}</span><span class="gx-cnt">${fmtNum(cnt)}</span></label>`;
             })
             .join("")
         : '<span class="empty">—</span>';
@@ -825,7 +841,7 @@ export class ObsidianGraphExplorer {
             .map(([l, cnt]) => {
               const checked = !this.enabledLangs || this.enabledLangs.has(l);
               const col = LANG_COLORS[l] || deterministicColor(`lang:${l}`, isLightTheme());
-              return `<label class="gx-chip"><input type="checkbox" data-gx-lang="${escHtml(l)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(l)}</span><span class="gx-cnt">${cnt}</span></label>`;
+              return `<label class="gx-chip"><input type="checkbox" data-gx-lang="${escHtml(l)}" ${checked ? "checked" : ""}><span class="gx-swatch" style="background:${col}"></span><span>${escHtml(l)}</span><span class="gx-cnt">${fmtNum(cnt)}</span></label>`;
             })
             .join("")
         : '<span class="empty">—</span>';
@@ -887,7 +903,7 @@ export class ObsidianGraphExplorer {
       .slice(0, 10)
       .map(
         (it) =>
-          `<span class="gx-leg-item"><span class="gx-swatch" style="background:${it.color}"></span>${escHtml(it.label)}${it.count !== "" ? ` <span class="gx-cnt">${it.count}</span>` : ""}</span>`
+          `<span class="gx-leg-item"><span class="gx-swatch" style="background:${it.color}"></span>${escHtml(it.label)}${it.count !== "" ? ` <span class="gx-cnt">${fmtNum(it.count)}</span>` : ""}</span>`
       )
       .join("");
   }
@@ -900,9 +916,9 @@ export class ObsidianGraphExplorer {
     if (metaEl) {
       metaEl.innerHTML = `
         <span class="badge accent">Modèle : ${escHtml(p.model || "off")}</span>
-        <span class="badge">Dims : ${p.dimensions ?? "—"}</span>
+        <span class="badge">Dimensions : ${p.dimensions != null ? fmtNum(p.dimensions) : "—"}</span>
         <span class="badge mono">Collection : ${escHtml(p.active_collection || p.collection_alias || "—")}</span>
-        <span class="badge">${p.total_files ?? 0} fichiers • ${p.total_symbols ?? 0} symboles • ${p.total_edges ?? 0} arêtes</span>`;
+        <span class="badge">${plural(p.total_files ?? 0, "fichier", "fichiers")} • ${plural(p.total_symbols ?? 0, "symbole", "symboles")} • ${plural(p.total_edges ?? 0, "arête", "arêtes")}</span>`;
     }
     if (reposEl) {
       const repos = this.data.repos || [];
@@ -913,7 +929,7 @@ export class ObsidianGraphExplorer {
               const sha = r.last_commit ? r.last_commit.slice(0, 10) : "non indexé";
               return `<div class="gx-repo-card">
                 <div class="row"><span class="gx-swatch" style="background:${col}"></span><strong class="mono">${escHtml(r.id)}</strong></div>
-                <div class="meta"><span>${r.files_count} fichiers</span><span>${r.nodes_count} symboles</span><span class="mono">commit: ${escHtml(sha)}</span></div>
+                <div class="meta"><span>${plural(r.files_count ?? 0, "fichier", "fichiers")}</span><span>${plural(r.nodes_count ?? 0, "symbole", "symboles")}</span><span class="mono">commit : ${escHtml(sha)}</span></div>
                 <button class="sm" data-gx-reindex-repo="${escHtml(r.id)}">↻ Réindexer ce dépôt</button>
               </div>`;
             })
@@ -941,10 +957,10 @@ export class ObsidianGraphExplorer {
         <div class="between" style="margin-bottom:6px">
           <div class="row">
             <span class="badge accent">${srcTag}</span>
-            <span class="badge ok">Code documenté : ${dr.code_documented_pct}%</span>
-            <span class="badge ok">Docs liées : ${dr.docs_linked_pct}%</span>
+            <span class="badge ok">Code documenté : ${fmtNum(dr.code_documented_pct, 1)} %</span>
+            <span class="badge ok">Docs liées : ${fmtNum(dr.docs_linked_pct, 1)} %</span>
           </div>
-          <span class="meta">${dr.total_code_sampled} symboles • ${dr.total_docs_sampled} notes</span>
+          <span class="meta">${plural(dr.total_code_sampled ?? 0, "symbole", "symboles")} • ${plural(dr.total_docs_sampled ?? 0, "note", "notes")}</span>
         </div>
         <div class="grid-2" style="gap:8px">
           <div>
@@ -955,7 +971,7 @@ export class ObsidianGraphExplorer {
                     .slice(0, 12)
                     .map(
                       (t) => `<div class="gx-mini-item" data-gx-jump-name="${escHtml(t.qualified_name)}" data-gx-jump-repo="${escHtml(t.repo_id)}">
-                        <span class="badge ok">${t.similarity.toFixed(2)}</span>
+                        <span class="badge ok">${fmtScore(t.similarity)}</span>
                         <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(t.qualified_name)}</span>
                         <span class="meta">${escHtml(t.note_path.split("/").pop())}</span>
                       </div>`
@@ -1005,7 +1021,7 @@ export class ObsidianGraphExplorer {
             (b) => `<div class="gx-repo-card" style="cursor:pointer" data-gx-focus-bridge="1" data-gx-bridge-src="${escHtml(b.src_repo)}" data-gx-bridge-dst="${escHtml(b.dst_repo)}">
               <div class="between">
                 <strong class="mono">${escHtml(b.src_repo)} → ${escHtml(b.dst_repo)}</strong>
-                <span class="badge accent">${b.edge_count} liens</span>
+                <span class="badge accent">${plural(b.edge_count ?? 0, "lien", "liens")}</span>
               </div>
               <div class="meta"><span>Contrats partagés : ${b.contract_count}</span></div>
             </div>`
@@ -1028,7 +1044,7 @@ export class ObsidianGraphExplorer {
         this.toast("Conseiller LLM en mode off : étiquettes TF-IDF déterministes actives.", "info");
       } else {
         this.toast(
-          `Territoires nommés (${res.model}) : ${res.enriched_count} communauté(s) enrichie(s).`,
+          `Territoires nommés (${res.model}) : ${plural(res.enriched_count, "communauté enrichie", "communautés enrichies")}.`,
           "ok"
         );
       }
@@ -1089,11 +1105,11 @@ export class ObsidianGraphExplorer {
       const srcLabel = res.source === "qdrant_semantic" ? "Qdrant" : "Repli SQLite";
       if (box) {
         box.innerHTML = this.semanticHits.length
-          ? `<div class="meta" style="margin-bottom:4px">Source : <span class="badge ok">${srcLabel}</span> (${this.semanticHits.length} hits)</div>` +
+          ? `<div class="meta" style="margin-bottom:4px">Source : <span class="badge ok">${srcLabel}</span> (${plural(this.semanticHits.length, "résultat", "résultats")})</div>` +
             this.semanticHits
               .map(
                 (h, idx) => `<div class="gx-mini-item" data-gx-sem-idx="${idx}">
-                  <span class="badge ok">${h.score.toFixed(2)}</span>
+                  <span class="badge ok">${fmtScore(h.score)}</span>
                   <span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(h.symbol.qualified_name)}">${escHtml(h.symbol.name)}</span>
                   <span class="badge">${escHtml(h.symbol.repo_id)}</span>
                 </div>`
@@ -1254,7 +1270,7 @@ export class ObsidianGraphExplorer {
       const rootNode = this.nodeById.get(rep.root.id);
       if (rootNode) this.renderDetailDrawer(rootNode);
       this.toast(
-        `Onde d'impact : ${(rep.upstream || []).length} appelant(s), ${(rep.downstream || []).length} dépendance(s), ${(rep.tests || []).length} test(s)`,
+        `Onde d'impact : ${plural((rep.upstream || []).length, "appelant", "appelants")}, ${plural((rep.downstream || []).length, "dépendance", "dépendances")}, ${plural((rep.tests || []).length, "test", "tests")}`,
         "ok"
       );
     } catch (err) {
@@ -1266,6 +1282,8 @@ export class ObsidianGraphExplorer {
     const drawer = document.getElementById("gxDetailDrawer");
     const body = document.getElementById("gxDetailBody");
     if (!drawer || !body) return;
+    // Fiche ouverte : la légende de la scène se décale pour ne pas passer dessous.
+    drawer.closest(".gx-canvas-wrap")?.classList.toggle("drawer-open", Boolean(node));
     if (!node) {
       drawer.style.display = "none";
       return;
@@ -1282,12 +1300,12 @@ export class ObsidianGraphExplorer {
         <span class="badge accent">${escHtml(node.repo_id)}</span>
         <span class="badge">${escHtml(node.kind)}</span>
         <span class="badge">${escHtml(node.language)}</span>
-        <span class="badge">deg ${node.degree} (in:${node.fan_in} out:${node.fan_out})</span>
+        <span class="badge" title="Degré du symbole dans le graphe">${plural(node.degree, "lien", "liens")} (${fmtNum(node.fan_in)} entrants, ${fmtNum(node.fan_out)} sortants)</span>
         ${node.bridge_score > 0 ? `<span class="badge warn">pont ×${node.bridge_score}</span>` : ""}
       </div>
       <div class="meta">Territoire : <strong>${escHtml(commTitle)}</strong></div>
       <div class="row">
-        <button class="sm primary" data-gx-blast-id="${node.id}">💥 Onde d'impact</button>
+        <button class="sm primary" data-gx-blast-id="${node.id}">◎ Onde d'impact</button>
         <button class="sm ok" data-gx-teleport-vec="${node.id}">✦ Carte Vectorielle</button>
         ${hasWave ? `<button class="sm ghost" data-gx-clear-wave="1">Effacer onde</button>` : ""}
         ${node.fx != null ? `<button class="sm" data-gx-unpin="${node.id}">Libérer</button>` : ""}
@@ -1357,23 +1375,23 @@ export class ObsidianGraphExplorer {
     const repos = (rep.summary_by_repo || [])
       .map(
         (r) =>
-          `<span class="badge">${escHtml(r.repo_id)} ↑${r.upstream_count} ↓${r.downstream_count} ✓${r.test_count}</span>`
+          `<span class="badge" title="Appelants ↑ • dépendances ↓ • tests ✓">${escHtml(r.repo_id)} ↑${r.upstream_count} ↓${r.downstream_count} ✓${r.test_count}</span>`
       )
       .join(" ");
     const hopGroups = [1, 2, 3].map((h) => {
       const items = (rep.upstream || []).filter((u) => u.hop === h);
       if (!items.length) return "";
-      return `<div class="meta" style="margin-top:3px"><strong>Hop ${h}</strong> (${items.length}) : ${items
+      return `<p class="xp-note" style="margin-top:4px"><strong>Niveau ${h}</strong> (${items.length}) : ${items
         .slice(0, 6)
         .map((x) => `<a href="#" data-gx-jump-id="${x.symbol.id}" style="color:var(--accent)">${escHtml(x.symbol.name)}</a>`)
-        .join(", ")}</div>`;
+        .join(", ")}${items.length > 6 ? "…" : ""}</p>`;
     }).join("");
 
     box.innerHTML = `
       <div class="item-card" style="padding:8px;margin-top:4px;border-color:var(--accent)">
         <div class="between">
-          <strong style="font-size:11.5px">Onde d'impact (prof. ${rep.max_depth})</strong>
-          <span class="badge ok">${(rep.tests || []).length} test(s)</span>
+          <strong style="font-size:11.5px">Onde d'impact (profondeur ${rep.max_depth})</strong>
+          <span class="badge ok">${plural((rep.tests || []).length, "test", "tests")}</span>
         </div>
         <div class="row" style="margin-top:4px">${repos}</div>
         ${hopGroups}
@@ -1413,7 +1431,7 @@ export class ObsidianGraphExplorer {
         method: "POST",
         body: JSON.stringify({ repo_id: repoId }),
       });
-      this.toast(`Dépôt « ${repoId} » ré-indexé (${rep.symbols_indexed} symboles)`, "ok");
+      this.toast(`Dépôt « ${repoId} » ré-indexé (${plural(rep.symbols_indexed ?? 0, "symbole", "symboles")})`, "ok");
       await this.load(true);
       this.onReindexed();
     } catch (err) {
@@ -1434,7 +1452,7 @@ export class ObsidianGraphExplorer {
         method: "POST",
         body: JSON.stringify({ all: true }),
       });
-      this.toast(`Ré-indexation terminée : ${batch.succeeded}/${batch.total_repos} dépôt(s) OK`, "ok");
+      this.toast(`Ré-indexation terminée : ${batch.succeeded}/${batch.total_repos} ${batch.total_repos > 1 ? "dépôts" : "dépôt"} OK`, "ok");
       await this.load(true);
       this.onReindexed();
     } catch (err) {
@@ -1467,7 +1485,7 @@ export class ObsidianGraphExplorer {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    this.toast(`Graphe exporté (${visNodes.length} nœuds, ${visEdges.length} arêtes)`, "ok");
+    this.toast(`Graphe exporté (${plural(visNodes.length, "nœud", "nœuds")}, ${plural(visEdges.length, "arête", "arêtes")})`, "ok");
   }
 
   zoomToFit() {
@@ -1481,35 +1499,45 @@ export class ObsidianGraphExplorer {
       this.cam3d.flying = true;
       return;
     }
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const n of vis) {
       if (n.x < minX) minX = n.x;
       if (n.x > maxX) maxX = n.x;
       if (n.y < minY) minY = n.y;
       if (n.y > maxY) maxY = n.y;
-      if (n.z < minZ) minZ = n.z;
-      if (n.z > maxZ) maxZ = n.z;
     }
-    const cx = (minX + maxX) * 0.5;
-    const cy = (minY + maxY) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
-    const spanX = Math.max(80, maxX - minX + 120);
-    const spanY = Math.max(80, maxY - minY + 120);
     const w = this.width || 800;
     const h = this.height || 520;
+    // La légende et l'aide posées au bas de la scène restent libres.
+    const foot = Math.min(h * 0.3, document.querySelector("#gxRoot .gx-overlay-foot")?.offsetHeight || 0);
 
     if (this.settings.mode === "2d") {
-      const z = Math.min(2.2, Math.max(0.12, Math.min(w / spanX, h / spanY) * 0.88));
-      this.cam2d.tx = cx;
-      this.cam2d.ty = cy;
+      const spanX = Math.max(80, maxX - minX + 120);
+      const spanY = Math.max(80, maxY - minY + 120);
+      // Plancher égal à celui de la molette : sur un petit écran, tout le graphe doit tenir dans la scène.
+      const z = Math.min(2.2, Math.max(0.06, Math.min(w / spanX, (h - foot) / spanY) * 0.88));
+      this.cam2d.tx = (minX + maxX) * 0.5;
+      this.cam2d.ty = (minY + maxY) * 0.5 + foot / (2 * z);
       this.cam2d.tzoom = z;
       this.cam2d.flying = true;
     } else {
-      const span = Math.max(spanX, spanY, maxZ - minZ + 120);
-      this.cam3d.tcx = cx;
-      this.cam3d.tcy = cy;
-      this.cam3d.tcz = cz;
-      this.cam3d.tdist = Math.min(2600, Math.max(260, span * 1.45));
+      // 3D : silhouette vue sous l'angle courant, ajustée au rectangle resté libre.
+      const flat = new Float32Array(vis.length * 3);
+      vis.forEach((n, i) => {
+        flat[i * 3] = n.x;
+        flat[i * 3 + 1] = n.y;
+        flat[i * 3 + 2] = n.z || 0;
+      });
+      const fit = fitOrbitCamera(flat, this.cam3d.yaw, this.cam3d.pitch, Math.min(w, h) * 0.95, {
+        cx: 0,
+        cy: -foot * 0.5,
+        halfW: w * 0.5 - 56,
+        halfH: (h - foot) * 0.5 - 44,
+      });
+      this.cam3d.tcx = fit.cx;
+      this.cam3d.tcy = fit.cy;
+      this.cam3d.tcz = fit.cz;
+      this.cam3d.tdist = Math.min(2600, Math.max(260, fit.dist));
       this.cam3d.flying = true;
     }
   }
@@ -1550,7 +1578,9 @@ export class ObsidianGraphExplorer {
       if (bucket.length < 32) bucket.push(n);
     }
 
-    const maxCellDistSq = (cellSize * 1.8) * (cellSize * 1.8);
+    // Portée de répulsion = une cellule, soit la distance que le voisinage 3 × 3 couvre dans toutes les
+    // directions. Plus loin, des voisins manqueraient selon l'axe et les nœuds s'aligneraient en quadrillage.
+    const maxCellDistSq = cellSize * cellSize;
     for (let i = 0; i < nLen; i++) {
       const a = nodes[i];
       if (!this.isNodeVisible(a) || a.fx != null) continue;
@@ -2269,7 +2299,7 @@ export class ObsidianGraphExplorer {
     if (focusNode && this.isNodeVisible(focusNode)) {
       const fp = projNode(focusNode);
       if (fp && fp.sx > -20 && fp.sx < this.width + 20 && fp.sy > -20 && fp.sy < this.height + 20) {
-        drawNodePill(fp, focusNode.name.slice(0, 34), this.nodeStyle(focusNode).color, true);
+        drawNodePill(fp, clip(focusNode.name, 34), this.nodeStyle(focusNode).color, true);
       }
       const nbSet = this.adj.get(focusId);
       if (nbSet && nbSet.size > 0) {
@@ -2282,7 +2312,7 @@ export class ObsidianGraphExplorer {
         for (const nb of neighbors.slice(0, 14)) {
           const np = projNode(nb);
           if (!np || np.sx < 10 || np.sx > this.width - 30 || np.sy < 14 || np.sy > this.height - 14) continue;
-          drawNodePill(np, nb.name.slice(0, 26), this.nodeStyle(nb).color, false);
+          drawNodePill(np, clip(nb.name, 26), this.nodeStyle(nb).color, false);
         }
       }
     }
@@ -2299,7 +2329,9 @@ export class ObsidianGraphExplorer {
         if (cx < 24 || cx > this.width - 24 || cy < 20 || cy > this.height - 20) continue;
         const txt = `${cc.label} (${cc.count})`;
         const tw = ctx.measureText(txt).width + 16;
-        if (!grid.tryPlace(cx - tw * 0.5, cy, tw, 22, 6)) continue;
+        // La pastille reste entière dans la scène quand son territoire touche un bord.
+        const lx = Math.min(Math.max(cx, tw * 0.5 + 6), this.width - tw * 0.5 - 6);
+        if (!grid.tryPlace(lx - tw * 0.5, cy, tw, 22, 6)) continue;
         const col = deterministicColor(cc.colorKey, light);
         ctx.save();
         ctx.globalAlpha = badgeAlpha;
@@ -2307,12 +2339,12 @@ export class ObsidianGraphExplorer {
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.roundRect(cx - tw * 0.5, cy - 11, tw, 20, 9);
+        ctx.roundRect(lx - tw * 0.5, cy - 11, tw, 20, 9);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = fg;
         ctx.textAlign = "center";
-        ctx.fillText(txt, cx, cy + 3);
+        ctx.fillText(txt, lx, cy + 3);
         ctx.restore();
       }
     }
@@ -2344,7 +2376,7 @@ export class ObsidianGraphExplorer {
       for (const n of priorityNodes.slice(0, 42)) {
         const p = projNode(n);
         if (!p || p.sx < 10 || p.sx > this.width - 40 || p.sy < 14 || p.sy > this.height - 14) continue;
-        const lbl = n.name.slice(0, 26);
+        const lbl = clip(n.name, 26);
         const tw = ctx.measureText(lbl).width + 8;
         const lx = p.sx + 8;
         const ly = p.sy + 3;
@@ -2387,8 +2419,17 @@ export class ObsidianGraphExplorer {
     return idx >= 0 ? this.nodes[idx] || null : null;
   }
 
-  onMouseDown(e) {
+  onPointerDown(e) {
     const pos = this.canvasCoords(e);
+    if (e.pointerType === "touch" && this.pinch.down(e.pointerId, pos)) {
+      // Deuxième doigt : le glisser en cours laisse la place au pincement.
+      this.pointerDown = false;
+      this.draggingNode = null;
+      this.pointerMode = null;
+      this.cam2d.flying = false;
+      this.cam3d.flying = false;
+      return;
+    }
     this.pointerDown = true;
     this.movedSinceDown = false;
     this.lastPtr = pos;
@@ -2410,7 +2451,7 @@ export class ObsidianGraphExplorer {
     }
   }
 
-  onMouseMove(e) {
+  onPointerMove(e) {
     if (!this.canvasWrap) return;
     const rect = this.canvasWrap.getBoundingClientRect();
     const inside =
@@ -2420,8 +2461,20 @@ export class ObsidianGraphExplorer {
       e.clientY <= rect.bottom;
     const pos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
 
+    if (e.pointerType === "touch") {
+      const gesture = this.pinch.move(e.pointerId, pos);
+      if (gesture) {
+        // Le milieu des doigts entraîne la vue, leur écartement zoome autour de ce milieu.
+        this.panBy(gesture.dx, gesture.dy);
+        this.zoomAt(gesture, gesture.scale);
+        return;
+      }
+      // Pas de survol au doigt : seul un glisser en cours est suivi.
+      if (this.pinch.active || !this.pointerDown) return;
+    }
+
     if (!this.pointerDown) {
-      if (!inside || e.target.closest(".gx-detail-drawer")) {
+      if (!inside || e.target.closest?.(".gx-detail-drawer")) {
         if (this.hoveredId != null) {
           this.hoveredId = null;
           this.focusDirty = true;
@@ -2443,7 +2496,9 @@ export class ObsidianGraphExplorer {
 
     const dx = pos.x - this.lastPtr.x;
     const dy = pos.y - this.lastPtr.y;
-    if (Math.hypot(pos.x - this.downPtr.x, pos.y - this.downPtr.y) > 4) {
+    // Un doigt tremble plus qu'une souris : le seuil qui distingue un toucher d'un glisser s'élargit.
+    const slop = e.pointerType === "touch" ? 10 : 4;
+    if (Math.hypot(pos.x - this.downPtr.x, pos.y - this.downPtr.y) > slop) {
       this.movedSinceDown = true;
     }
     this.lastPtr = pos;
@@ -2469,23 +2524,31 @@ export class ObsidianGraphExplorer {
       }
       this.alpha = Math.max(this.alpha, 0.28);
       this.syncGpuPositions();
-    } else if (this.pointerMode === "pan2d") {
-      this.cam2d.x -= dx / this.cam2d.zoom;
-      this.cam2d.y -= dy / this.cam2d.zoom;
+    } else if (this.pointerMode === "pan2d" || this.pointerMode === "pan3d") {
+      this.panBy(dx, dy);
     } else if (this.pointerMode === "orbit") {
       this.cam3d.yaw += dx * 0.0075;
       this.cam3d.pitch = Math.max(-1.45, Math.min(1.45, this.cam3d.pitch + dy * 0.0075));
-    } else if (this.pointerMode === "pan3d") {
-      const k = this.cam3d.dist * 0.0014;
-      const cy = Math.cos(this.cam3d.yaw);
-      const sy = Math.sin(this.cam3d.yaw);
-      this.cam3d.cx -= dx * k * cy;
-      this.cam3d.cz += dx * k * sy;
-      this.cam3d.cy -= dy * k;
     }
   }
 
-  onMouseUp() {
+  /** Déplace la vue de (dx, dy) pixels d'écran, en 2D comme en 3D. */
+  panBy(dx, dy) {
+    if (this.settings.mode === "2d") {
+      this.cam2d.x -= dx / this.cam2d.zoom;
+      this.cam2d.y -= dy / this.cam2d.zoom;
+      return;
+    }
+    const k = this.cam3d.dist * 0.0014;
+    const cy = Math.cos(this.cam3d.yaw);
+    const sy = Math.sin(this.cam3d.yaw);
+    this.cam3d.cx -= dx * k * cy;
+    this.cam3d.cz += dx * k * sy;
+    this.cam3d.cy -= dy * k;
+  }
+
+  onPointerUp(e) {
+    if (e.pointerType === "touch") this.pinch.up(e.pointerId);
     if (!this.pointerDown) return;
     if (this.pointerMode === "node" && this.draggingNode && !this.movedSinceDown) {
       this.focusNodeById(this.draggingNode.id);
@@ -2510,9 +2573,12 @@ export class ObsidianGraphExplorer {
 
   onWheel(e) {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.13 : 0.885;
+    this.zoomAt(this.canvasCoords(e), e.deltaY < 0 ? 1.13 : 0.885);
+  }
+
+  /** Zoom d'un facteur donné autour d'un point de la scène (molette, ou pincement à deux doigts). */
+  zoomAt(pos, factor) {
     if (this.settings.mode === "2d") {
-      const pos = this.canvasCoords(e);
       const before = this.screenToWorld2d(pos.x, pos.y);
       this.cam2d.zoom = Math.max(0.06, Math.min(10.0, this.cam2d.zoom * factor));
       const after = this.screenToWorld2d(pos.x, pos.y);
@@ -2535,7 +2601,7 @@ export class ObsidianGraphExplorer {
     const incCount = (this.incidentEdgesByNode.get(n.id) || []).length;
     this.tooltip.innerHTML = `
       <div class="mono"><strong>${escHtml(n.name)}</strong></div>
-      <div class="meta">${escHtml(n.repo_id)} • ${escHtml(n.kind)} • ${escHtml(n.language)} • deg ${n.degree}${incCount ? ` (${incCount} liens affichés)` : ""}</div>
+      <div class="meta">${escHtml(n.repo_id)} • ${escHtml(n.kind)} • ${escHtml(n.language)} • ${plural(n.degree, "lien", "liens")}${incCount ? ` (${fmtNum(incCount)} affichés)` : ""}</div>
       <div class="meta">${escHtml(this.communityLabel(n.community_id))}</div>
       <div class="meta mono">${escHtml(n.file_path)}:${n.start_line}</div>`;
   }

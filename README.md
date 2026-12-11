@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="docs/assets/hero-banner.jpg" alt="Trimtab — Deterministic AI Agent Governance & Code Graph Engine" width="100%">
-</p>
-
-<h1 align="center">Trimtab</h1>
+<h1 align="center">
+  <img src="docs/assets/hero-banner.webp" alt="Trimtab — gardez le cap de vos agents IA" width="100%">
+</h1>
 
 <p align="center">
   <strong>Trimtab garde vos agents IA (Claude, Cursor, Codex, Antigravity…) dans un flux déterministe : tâches, portes de preuve et validations humaines non contournables.</strong><br>
@@ -10,20 +8,20 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.0-0EA5E9?style=flat-square" alt="Version v1.8.0"></a>
-  <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/Rust-unsafe%20forbid-F97316?style=flat-square&logo=rust&logoColor=white" alt="Rust unsafe forbid">
-  <img src="https://img.shields.io/badge/MCP-41%20outils-6366F1?style=flat-square" alt="MCP 41 outils">
-  <img src="https://img.shields.io/badge/Docker-100%25%20reproductible-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-10B981?style=flat-square" alt="PolyForm Noncommercial 1.0.0"></a>
-  <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-Licence%20dédiée-8B5CF6?style=flat-square" alt="Licence commerciale"></a>
-  <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/by-CloudToDoor.fr-0B0E14?style=flat-square&logo=cloudflare&logoColor=22D3EE" alt="CloudToDoor"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.8.1-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Version v1.8.1"></a>
+  <a href="https://github.com/ThibautChoppy/Trimtab/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ThibautChoppy/Trimtab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B0B0D" alt="État de la CI"></a>
+  <img src="https://img.shields.io/badge/Rust-unsafe%20interdit-E2BC63?style=flat-square&logo=rust&logoColor=white&labelColor=0B0B0D" alt="Rust, unsafe interdit">
+  <img src="https://img.shields.io/badge/MCP-44%20outils-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="MCP, 44 outils">
+  <img src="https://img.shields.io/badge/Docker-image%20non--root-E2BC63?style=flat-square&logo=docker&logoColor=white&labelColor=0B0B0D" alt="Image Docker non-root">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-E2BC63?style=flat-square&labelColor=0B0B0D" alt="PolyForm Noncommercial 1.0.0"></a>
+  <a href="COMMERCIAL-LICENSE.md"><img src="https://img.shields.io/badge/usage%20commercial-licence%20dédiée-8B5CF6?style=flat-square&labelColor=0B0B0D" alt="Licence commerciale dédiée"></a>
+  <a href="https://cloudtodoor.fr"><img src="https://img.shields.io/badge/par-CloudToDoor.fr-FFFFFF?style=flat-square&labelColor=0B0B0D" alt="Par CloudToDoor"></a>
 </p>
 
 <p align="center">
   <a href="#galerie">Galerie</a> ·
   <a href="#demarrage-rapide">Démarrage rapide</a> ·
-  <a href="#apercu-de-linterface">Aperçu UI</a> ·
+  <a href="#apercu-de-linterface">Aperçu de l'interface</a> ·
   <a href="#architecture--fonctionnement">Architecture</a> ·
   <a href="#guide-5-minutes">Guide 5 minutes</a> ·
   <a href="#recettes-pretes-a-copier">Recettes</a> ·
@@ -33,24 +31,24 @@
 
 <a id="galerie"></a>
 <p align="center">
-  <img src="docs/captures/graphe-code-2d.png" alt="Trimtab — Graphe de code 2D multi-dépôts : 30 660 nœuds rendus en WebGL2, lentille Dépôts et halos par dépôt" width="100%">
+  <img src="docs/captures/graphe-communautes.webp" alt="Graphe de code de Trimtab : 3 000 nœuds répartis en communautés nommées, rendus en WebGPU" width="100%">
   <br>
-  <sub><em>Graphe de code vivant : 30 660 nœuds multi-dépôts rendus en WebGL2, sans CDN — lentille « Dépôts » et halos par dépôt.</em></sub>
+  <sub><em>Graphe de code vivant : 18 224 symboles extraits de quatre dépôts publics, 3 000 nœuds priorisés rendus en WebGPU, communautés Louvain nommées hors ligne.</em></sub>
 </p>
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <img src="docs/captures/carte-vectorielle-3d.png" alt="Nuage vectoriel du code projeté en UMAP 3D" width="100%">
-      <br><sub><strong>Nuage 3D</strong> — embeddings 4096D du code en UMAP 3D, communautés Louvain nommées.</sub>
+      <img src="docs/captures/carte-vectorielle-code.webp" alt="Carte vectorielle du code projetée en UMAP 2D, territoires nommés et légende" width="100%">
+      <br><sub><strong>Carte vectorielle</strong> — les embeddings du code projetés en UMAP 2D, voisinage k-NN et territoires nommés.</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/captures/carte-vectorielle-bi-espace.png" alt="Carte vectorielle Bi-Espace : code et vaults Obsidian dans le même espace UMAP 2D" width="100%">
-      <br><sub><strong>Bi-Espace</strong> — code et vaults Obsidian dans un même nuage : dérive code ↔ doc visible d'un coup d'œil.</sub>
+      <img src="docs/captures/carte-vectorielle-bi-espace.webp" alt="Carte vectorielle Bi-Espace : code et notes Obsidian dans le même nuage" width="100%">
+      <br><sub><strong>Bi-Espace</strong> — code et vaults Obsidian dans un même nuage : la dérive code ↔ doc se voit d'un coup d'œil.</sub>
     </td>
     <td width="33%" valign="top">
-      <img src="docs/captures/carte-vectorielle-vaults.png" alt="Carte vectorielle de l'espace Vaults : notes Obsidian regroupées par communautés" width="100%">
-      <br><sub><strong>Vaults</strong> — la mémoire documentaire, regroupée en communautés thématiques.</sub>
+      <img src="docs/captures/carte-vectorielle-3d.webp" alt="Nuage vectoriel du code en UMAP 3D" width="100%">
+      <br><sub><strong>Nuage 3D</strong> — la même carte en volume, navigable à la souris.</sub>
     </td>
   </tr>
 </table>
@@ -81,61 +79,101 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 | Capacité | Détails clés |
 |---|---|
 | **1. Noyau Protocole Déterministe** | Machine à états (`triage → plan → execution → verification → clos`), portes vérifiées (`record_evidence`), boîte d'attentes humaine non contournable (`human` vs `agent`), Inbox, interruptions Push/Pop, contexte JSON *Just-In-Time* (JIT). |
-| **2. Graphe AST & Mémoire Sémantique** | Indexation incrémentale **Tree-sitter 9 langages** (Rust, TS, JS, Python, Go, C, C++, Java, C#) sans bind-mount de dépôt, **Qdrant** scopé par projet, pont **multi-vaults Obsidian**, visualiseur **WebGPU / WebGL2** 2D/3D (UMAP/PCA, communautés Louvain, blast radius, dérive Code ↔ Doc). |
+| **2. Graphe AST & Mémoire Sémantique** | Indexation incrémentale **Tree-sitter 9 langages** (Rust, TS, JS, Python, Go, C, C++, Java, C#) sans bind-mount de dépôt, **Qdrant** scopé par projet, pont **multi-vaults Obsidian**, visualiseur **WebGPU / WebGL2** 2D/3D (UMAP/PCA, communautés Louvain, onde d'impact, dérive Code ↔ Doc). |
 | **3. Conseiller Cognitif & Tech Radar** | Strictement en lecture seule (`advisory_only: true`) : *Catching JiT Tests*, revue avocat du diable, triage Inbox, Catalogue de Ressources approuvées, veille technologique et gestion VRAM **LM Studio / Ollama**. |
 | **4. Réplication Multi-Forges (9 providers)** | Forgejo, GitHub, GitLab, Gitea, Codeberg, Bitbucket, Azure DevOps, Gogs, Generic Git — webhooks HMAC, clones éphémères `tmpfs`, garde-fou anti-force-push sur divergence. |
 | **5. Studio Design Local-First (V1.6.0)** | Façade MCP compacte de **9 outils `design_*`** vers [`ZSeven-W/openpencil`](https://github.com/ZSeven-W/openpencil) (100 % Rust, `wgpu`, fichiers `.op` Git-first), double transport Live HTTP + Headless 0 Mo RAM, `read_only` par défaut. |
-| **6. Exécution Distante Zero Trust (V1.7.0)** | Transport SSH Ed25519 durci (`*_FILE` uniquement, empreinte `known_host_fingerprint` épinglée), 3 classes (`read_only` / `write` / `privileged` `BECOME`), approbation humaine obligatoire avec `command_sha256`, TTL anti-rejeu et redaction anti-fuite de secrets. |
+| **6. Exécution Distante Zero Trust (V1.7.0)** | Transport SSH Ed25519 durci (`*_FILE` uniquement, empreinte `known_host_fingerprint` épinglée), 3 classes (`read_only` / `write` / `privileged` `BECOME`), approbation humaine obligatoire avec `command_sha256`, TTL anti-rejeu et masquage anti-fuite des secrets. |
+| **7. Édition, licence & rapport automatique (V1.8.1)** | Éditions `personal` (gratuite) et `commercial`, feature flags liés aux droits de licence, accueil en 4 étapes accepté par un humain, rapport de bug audité (secrets et données d'infrastructure masqués), vérifié et publié avec l'identité GitHub de l'utilisateur ; une faille part uniquement en *Security Advisory* privé. |
 
 ---
 
 <a id="apercu-de-linterface"></a>
-## Aperçu de l'interface embarquée (0 CDN · Temps réel SSE)
+## Aperçu de l'interface embarquée (0 CDN · temps réel SSE)
 
-### Poste de pilotage, Kanban & Boîte d'attentes Zero Trust
-*Interface inspirée Apple HIG (thèmes **Obsidian Pro** & **Porcelain**), palette Spotlight `⌘K`, suivi SSE temps réel (« En direct »), KPI instantanés et validation humaine 1-clic.*
+Toutes les captures viennent d'une instance de démonstration locale : tâches fictives, dépôts publics (axum, rusqlite, le SDK MCP Rust et Trimtab lui-même) et documentation de ce dépôt en guise de vault.
+
+### Poste de pilotage, tâches et validations humaines
+*Interface inspirée des Human Interface Guidelines d'Apple, en noir, blanc, or et violet : palette de commandes `⌘K`, suivi temps réel (« En direct »), indicateurs instantanés, thème sombre et thème clair.*
 
 <p align="center">
-  <img src="docs/assets/screenshot-cockpit.png" alt="Trimtab — Poste de pilotage, tâches et boîte d'attentes bloquantes" width="100%">
+  <img src="docs/captures/cockpit.webp" alt="Poste de pilotage de Trimtab : indicateurs, validations à traiter en priorité et activité récente" width="100%">
 </p>
-
-### Graphe de code vectoriel — 2D, 3D & recherche instantanée
-*Rendu instancié WebGPU / WebGL2 jusqu'à 35 000+ nœuds à 60 fps, sans CDN externe : communautés Louvain, enveloppes convexes, nommage TF-IDF hors-ligne, lentilles d'architecture et onde d'impact.*
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/captures/graphe-code-reglages.png" alt="Graphe de code avec le panneau Réglages : recherche instantanée, recherche sémantique, filtres par dépôt et par type de symbole" width="100%">
-      <br><sub><strong>Réglages &amp; filtres</strong> — recherche instantanée ou sémantique, filtres par dépôt et par type de symbole.</sub>
+      <img src="docs/captures/taches.webp" alt="Tableau des tâches par état, de triage à clos" width="100%">
+      <br><sub><strong>Tâches</strong> — un tableau par état, de <code>triage</code> à <code>clos</code>, avec profil et session propriétaire.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/captures/graphe-code-3d.png" alt="Vue orbitale 3D du graphe de code" width="100%">
-      <br><sub><strong>Vue orbitale 3D</strong> — le même graphe en volume, navigable à la souris.</sub>
+      <img src="docs/captures/fiche-tache.webp" alt="Fiche d'une tâche : portes de preuve, règles actives et paquet de contexte" width="100%">
+      <br><sub><strong>Fiche de tâche</strong> — portes de preuve, règles actives et contexte servi à l'agent, étape par étape.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/attentes-inbox.webp" alt="Boîte d'attentes bloquantes et boîte de capture" width="100%">
+      <br><sub><strong>Attentes &amp; Inbox</strong> — seul un humain résout une attente bloquante ; les demandes annexes sont capturées sans casser le flux.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/executions.webp" alt="Exécutions distantes : approbation humaine d'une commande privilégiée avec son empreinte SHA-256" width="100%">
+      <br><sub><strong>Exécutions distantes</strong> — une commande privilégiée attend l'approbation d'un humain, liée à son empreinte SHA-256.</sub>
     </td>
   </tr>
 </table>
 
-### Carte vectorielle & Télescope sémantique
-*Embeddings 4096D projetés en UMAP 2D/3D, communautés Louvain nommées, voisinage k-NN : le Télescope projette une requête en langage naturel et révèle ses plus proches voisins, code **et** documentation (nuages 3D, Bi-Espace et Vaults : voir [la galerie en tête](#galerie)).*
-
-<p align="center">
-  <img src="docs/captures/carte-vectorielle-telescope.png" alt="Carte vectorielle UMAP 2D : le Télescope sémantique projette « authentification OIDC » et affiche ses plus proches voisins code et doc" width="100%">
-  <br>
-  <sub><em>Requête « authentification OIDC » : le code et la documentation qui en parlent s'allument ensemble.</em></sub>
-</p>
-
-### Conseiller IA & Veille Tech Radar
-*Deux piliers strictement en lecture seule (`advisory_only: true`) : l'IA suggère, l'humain décide.*
+### Graphe de code — lentilles, onde d'impact et recherche sémantique
+*Rendu instancié WebGPU avec repli WebGL2, sans CDN, plafond réglable de 400 à 35 000 nœuds : communautés Louvain, enveloppes convexes, nommage TF-IDF hors ligne, six lentilles d'architecture et onde d'impact. À la souris comme au doigt : un doigt déplace ou fait tourner la vue, deux doigts zooment.*
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/captures/conseiller-ia.png" alt="Bandeau Conseiller IA : JiT Catching Tests, Avocat du diable, Contradictions Vault, Brief de reprise, Triage Inbox" width="100%">
-      <br><sub><strong>Conseiller IA</strong> — JiT Catching Tests, avocat du diable, contradictions du vault, brief de reprise et triage de l'Inbox.</sub>
+      <img src="docs/captures/graphe-recherche-semantique.webp" alt="Graphe de code avec le panneau Réglages : recherche sémantique, filtres par dépôt, type de symbole et langage" width="100%">
+      <br><sub><strong>Recherche &amp; filtres</strong> — recherche instantanée ou sémantique, filtres par dépôt, type de symbole et langage.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/captures/veille-tech-radar.png" alt="Veille et Outils : catalogue de ressources approuvées et découvertes Tech Radar à trier" width="100%">
-      <br><sub><strong>Veille &amp; Tech Radar</strong> — catalogue approuvé et découvertes à trier en un clic : ressource, tâche ou ignorer.</sub>
+      <img src="docs/captures/graphe-onde-impact.webp" alt="Onde d'impact d'un symbole : appelants, dépendances et tests touchés" width="100%">
+      <br><sub><strong>Onde d'impact</strong> — appelants, dépendances et tests touchés par un symbole, avant de modifier le code.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/graphe-couverture.webp" alt="Lentille Couverture du graphe : symboles documentés, testés ou non couverts" width="100%">
+      <br><sub><strong>Lentille « Couverture »</strong> — ce qui est documenté, testé, ou ni l'un ni l'autre.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/graphe-3d.webp" alt="Vue orbitale 3D du graphe de code" width="100%">
+      <br><sub><strong>Vue orbitale 3D</strong> — le même graphe en volume.</sub>
+    </td>
+  </tr>
+</table>
+
+### Carte vectorielle & télescope sémantique
+*Les embeddings du modèle de votre choix (4 096 dimensions ici) projetés en UMAP ou PCA, en 2D comme en 3D. Le télescope projette une requête en langage naturel et allume ses plus proches voisins, code **et** documentation.*
+
+<p align="center">
+  <img src="docs/captures/carte-vectorielle-telescope.webp" alt="Télescope sémantique : la requête « masquer les secrets dans la sortie des commandes » et ses plus proches voisins, code et documentation" width="100%">
+  <br>
+  <sub><em>Requête « masquer les secrets dans la sortie des commandes » : le code et la documentation qui en parlent s'allument ensemble.</em></sub>
+</p>
+
+### Mémoire hybride, conseiller et veille
+*Trois aides strictement en lecture seule (`advisory_only: true`) : l'IA suggère, l'humain décide. Sans modèle configuré, le conseiller reste déterministe.*
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/captures/memoire-vaults.webp" alt="Mémoire hybride : question posée aux notes du vault et au code, avec extraits et scores" width="100%">
+      <br><sub><strong>Mémoire &amp; vaults</strong> — une question, des extraits du vault et du code classés par similarité.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/captures/conseiller-tests-jit.webp" alt="Conseiller : plan de tests juste-à-temps pour une tâche" width="100%">
+      <br><sub><strong>Conseiller</strong> — tests juste-à-temps, avocat du diable, contradictions du vault, brief de reprise, triage de l'Inbox.</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/captures/veille-tech.webp" alt="Veille : catalogue de ressources approuvées et découvertes à trier" width="100%">
+      <br><sub><strong>Veille &amp; Tech Radar</strong> — catalogue approuvé et découvertes à trier : ressource, tâche ou ignorer.</sub>
     </td>
   </tr>
 </table>
@@ -143,9 +181,61 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 ### Studio Design OpenPencil headless
 *OpenPencil v0.9.1 embarqué dans l'image Docker : mode headless, lecture seule par défaut, aucun port ouvert (voir la recette F dans [Recettes prêtes à copier](#recettes-pretes-a-copier)).*
 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/cockpit-studio-design.webp" alt="Carte Studio Design du poste de pilotage en mode headless : OpenPencil 0.9.1, lecture seule" width="100%">
+      <br><sub><strong>État du studio</strong> — mode, version détectée et fichiers du projet, sans ouvrir de port.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/studio-design-rendu.png" alt="Rendu d'un fichier .op produit par l'outil design_screenshot, sans écran ni carte graphique" width="100%">
+      <br><sub><strong>Rendu réel</strong> — un fichier <code>.op</code> rendu par <code>design_screenshot</code> dans le conteneur, sans écran ni carte graphique.</sub>
+    </td>
+  </tr>
+</table>
+
+### Licence & confiance (V1.8.1)
+*L'édition, les feature flags et les rapports automatiques sont visibles au même endroit. En édition personnelle, les interrupteurs du rapport automatique sont verrouillés.*
+
 <p align="center">
-  <img src="docs/captures/studio-design-headless.png" alt="Carte Studio Design en mode headless : OpenPencil v0.9.1, lecture seule, aucun port ouvert" width="80%">
+  <img src="docs/captures/licence-confiance.webp" alt="Vue Licence et confiance : édition personnelle, feature flags verrouillés, modules et rapports automatiques" width="100%">
 </p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/accueil-rapport-automatique.webp" alt="Accueil du premier lancement, étape 3 sur 4 : le rapport automatique et ses garanties" width="100%">
+      <br><sub><strong>Accueil du premier lancement</strong> — quatre étapes qui annoncent la condition de l'édition personnelle. Seul un humain peut accepter.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/rapport-detail.webp" alt="Détail d'un rapport automatique : contrôles d'audit, corps de l'issue et publication" width="100%">
+      <br><sub><strong>Rapport audité</strong> — contrôles passés, corps de l'issue tel qu'il sera publié, puis confirmation de l'URL.</sub>
+    </td>
+  </tr>
+</table>
+
+### Thème clair et téléphone
+*Le thème clair repose sur les mêmes jetons de design que le thème sombre. Sur téléphone, le menu passe en tiroir et le graphe se manipule au doigt.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/captures/cockpit-clair.webp" alt="Poste de pilotage en thème clair" width="100%">
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/captures/graphe-communautes-clair.webp" alt="Graphe de code en thème clair" width="100%">
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="25%" valign="top"><img src="docs/captures/mobile-cockpit.webp" alt="Poste de pilotage sur téléphone" width="100%"></td>
+    <td width="25%" valign="top"><img src="docs/captures/mobile-graphe.webp" alt="Graphe de code sur téléphone, lentille Communautés" width="100%"></td>
+    <td width="25%" valign="top"><img src="docs/captures/mobile-taches.webp" alt="Tâches sur téléphone" width="100%"></td>
+    <td width="25%" valign="top"><img src="docs/captures/mobile-licence.webp" alt="Licence et confiance sur téléphone" width="100%"></td>
+  </tr>
+</table>
 
 ---
 
@@ -153,7 +243,7 @@ Puis ouvrez `http://127.0.0.1:7420/` (interface) et branchez vos agents sur `htt
 ## Architecture & fonctionnement
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="Architecture globale Trimtab — Moteur Rust déterministe, 4 piliers, MCP et Zero Trust" width="100%">
+  <img src="docs/assets/architecture.svg" alt="Architecture globale de Trimtab : moteur Rust déterministe, quatre piliers, MCP et Zero Trust" width="100%">
 </p>
 
 ### Cycle de vie déterministe & portes humaines non contournables
@@ -171,8 +261,8 @@ flowchart LR
     E -. "write / BECOME / décision" .-> W["en_attente_utilisateur"]
     W -->|"approbation rôle human uniquement (OIDC/JWKS)"| E
 
-    style W fill:#451A03,stroke:#F59E0B,color:#FEF3C7
-    style C fill:#052E16,stroke:#10B981,color:#D1FAE5
+    style W fill:#1A1400,stroke:#E2BC63,color:#F6E3A8
+    style C fill:#150F2E,stroke:#8B5CF6,color:#E9E3FF
 ```
 
 ### Séquence Agent IA ↔ Trimtab MCP ↔ Opérateur Humain
@@ -198,7 +288,7 @@ sequenceDiagram
 
     Human->>MCP: Approbation cryptographique (rôle human)
     MCP->>DB: Vérifie SHA-256 + TTL + usage unique atomique
-    MCP-->>Agent: Résultat vérifié et redacté (zéro fuite de secret)
+    MCP-->>Agent: Résultat vérifié, secrets masqués
 ```
 
 ---
@@ -233,7 +323,9 @@ Points d'accès immédiats :
 - **Santé JSON** : `http://127.0.0.1:7420/healthz`
 - **Métriques Prometheus / VictoriaMetrics** : `http://127.0.0.1:7420/metrics`
 - **Contrat OpenAPI 3.1** : `http://127.0.0.1:7420/openapi.json`
-- **Endpoint MCP HTTP (41 outils agents IA)** : `http://127.0.0.1:7420/mcp`
+- **Endpoint MCP HTTP (44 outils agents IA)** : `http://127.0.0.1:7420/mcp`
+
+Au premier lancement, l'interface affiche l'accueil en 4 étapes (édition, conditions d'usage, rapport automatique). Un humain l'accepte une fois ; il se relit ensuite depuis la vue **Licence & confiance**.
 
 ### Étape 4 — Créer votre premier projet en 10 secondes (UI Web ou CLI + Vault Obsidian)
 - **Depuis l'UI Web (sans éditer de YAML)** : ouvrez `http://127.0.0.1:7420/`, cliquez sur **+ Projet** (**Projets & Setup**), suivez le parcours guidé en 6 étapes (gouvernance, règles sécurité, dépôts Git, vaults Obsidian, catalogue de ressources, inférence LM Studio/Ollama/OpenAI) avec validation live et rechargement à chaud, puis copiez en 1 clic `AGENTS.md` / `CLAUDE.md` et le snippet MCP.
@@ -277,7 +369,11 @@ Ouvrez ensuite `./mon-vault-obsidian` dans Obsidian (*Ouvrir un dossier comme co
   TRIMTAB_QDRANT_URL=http://qdrant-externe:6333 \
     docker compose --profile external-qdrant up -d trimtab-external-qdrant
   ```
-- **Instances isolées sur la même machine** : aucun `container_name` figé ; utilisez `docker compose -p trimtab-test -e TRIMTAB_PORT=7421 up -d`.
+- **Instances isolées sur la même machine** : aucun `container_name` figé. Donnez un nom de projet Compose et un port à chaque instance :
+  ```bash
+  TRIMTAB_PORT=7421 docker compose -p trimtab-test up -d
+  ```
+  Sous PowerShell : `$env:TRIMTAB_PORT = "7421"; docker compose -p trimtab-test up -d`.
 
 ### C. Graphe AST + Qdrant, Catalogue de Ressources & Tech Radar
 ```bash
@@ -303,7 +399,7 @@ flash_attention: true      # LM Studio v1
 
 ### E. Temps réel SSE, Sauvegarde atomique & Monitoring Prometheus
 - **SSE temps réel** : `GET /v1/projects/{project_id}/events` (heartbeat 25 s, reconnexion auto, compatible OIDC).
-- **Sauvegarde à chaud** : `VACUUM INTO` + `PRAGMA integrity_check` + SHA-256 + instantané JSON portable (`trimtab backup` / `trimtab restore` ou `/v1/admin/backup/*`).
+- **Sauvegarde à chaud** : `VACUUM INTO` + `PRAGMA integrity_check` + SHA-256 + instantané JSON portable (`trimtab backup` / `trimtab restore` ou `/v1/admin/backup/*`). Depuis la V1.8.1, l'instantané JSON porte aussi l'état d'instance (conditions acceptées, feature flags, rapports) ; cette section est réservée au groupe administrateur.
 - **Prometheus / VictoriaMetrics** : scrapez `GET /metrics` (`trimtab_up`, `trimtab_tasks_total`, `trimtab_waits_open`, `trimtab_code_symbols`, `trimtab_exec_runs_total`, `trimtab_sqlite_db_bytes`, etc.).
 
 ### F. Studio Design local-first OpenPencil (`ZSeven-W/openpencil` v0.9.x, MIT — V1.6.0)
@@ -332,7 +428,24 @@ L'image embarque **OpenPencil v0.9.1** (`/usr/local/bin/openpencil-desktop` et `
 ### G. Exécution de commandes distantes Zero Trust (`exec.yaml` — V1.7.0)
 Désactivée par défaut (*fail-closed*, modèle : `packs/default/exec.example.yaml`) :
 - Clé SSH Ed25519 chargée exclusivement via `<VAR>_FILE` en fichier éphémère `0600` (`tmpfs`), `StrictHostKeyChecking=yes` + empreinte `known_host_fingerprint` épinglée ;
-- Politique à 3 classes (`read_only`, `write`, `privileged` `BECOME / sudo -n`) avec approbation humaine obligatoire, `command_sha256`, TTL anti-rejeu et redaction automatique des secrets sur `stdout`/`stderr`.
+- Politique à 3 classes (`read_only`, `write`, `privileged` `BECOME / sudo -n`) avec approbation humaine obligatoire, `command_sha256`, TTL anti-rejeu et masquage automatique des secrets sur `stdout`/`stderr`.
+
+### H. Édition, feature flags & rapport automatique (V1.8.1)
+
+Au premier lancement, l'interface présente un **accueil en 4 étapes** : bienvenue, édition, rapport automatique, acceptation. Seul un humain peut l'accepter (`POST /v1/system/onboarding/accept`) ; un agent reçoit un refus.
+
+| Édition (`TRIMTAB_EDITION`) | Rapport automatique des bugs de Trimtab | Signalement des failles |
+|---|---|---|
+| `personal` (défaut, gratuit) | **Obligatoire**, verrouillé | **Obligatoire**, en privé |
+| `commercial` | Coupé par défaut, activable par le groupe `administrateur` | Idem, réglage séparé |
+
+- **Audité, vérifié, documenté** : l'agent appelle l'outil MCP `report_trimtab_issue`. Trimtab masque les secrets puis retire les données d'infrastructure (adresses IP et MAC, noms d'hôte, e-mails, noms de compte), exige une reproduction et la version en service, écarte les doublons (empreinte SHA-256), applique des quotas et rédige l'issue. Ce filtre est une défense en profondeur, pas une garantie : un détail privé sans forme reconnaissable (un nom propre dans une phrase) peut lui échapper. Dans le mode par défaut, l'agent reçoit le rapport masqué et le relit avant de le publier.
+- **Publié avec l'identité GitHub de l'utilisateur** : par défaut, l'agent publie lui-même avec la commande `gh` fournie, puis appelle `confirm_trimtab_report` ; l'instance ne détient alors aucun jeton. Si vous confiez votre propre jeton à l'instance (`TRIMTAB_GITHUB_TOKEN_FILE`), elle publie à la place de l'agent. Aucun jeton du mainteneur n'existe nulle part.
+- **Faille de sécurité** : `kind=security` part **uniquement** en GitHub Security Advisory privé ; une URL d'issue publique est refusée, et une faille déclarée comme bug est requalifiée vers le canal privé.
+- **Obligation visible par l'agent** : `instructions` du handshake MCP et règles `trimtab.self_report.*` (niveau `must`) dans chaque paquet `get_task_context`.
+- **Feature flags** (`GET /v1/system/licence`, `PUT /v1/system/flags/{clé}`) : catalogue statique évalué selon l'édition, les droits de licence (`TRIMTAB_LICENSE_ENTITLEMENTS`, `*` par défaut) et les surcharges du groupe administrateur. Les modules `module.exec`, `module.design`, `module.forge` et `module.radar` portent un droit de licence : hors licence, l'API répond `402`, le MCP et la CLI refusent.
+- **Groupe administrateur** : `TRIMTAB_ADMIN_GROUP` (défaut `administrateur`), lu dans le claim `TRIMTAB_OIDC_GROUPS_CLAIM` (défaut `groups`) ou dans les rôles OIDC. Sans OIDC (poste local), tout humain est administrateur et le rôle (humain ou agent) est déclaré par l'appelant, sans preuve : ce mode convient à un poste mono-utilisateur. La garantie « un humain seulement » (acceptation de l'accueil, feature flags) ne vaut qu'avec OIDC (recette A).
+- **Licence déclarée** (`TRIMTAB_LICENSEE`, `TRIMTAB_LICENSE_ID`, `TRIMTAB_LICENSE_EXPIRES_AT`) : validée au démarrage (une valeur inconnue arrête le serveur, l'échéance est appliquée), mais non vérifiée cryptographiquement en V1.8.1 (`verification: declared`). La licence signée viendra se brancher sur le même trait `LicenseProvider`.
 
 <details>
 <summary><strong>Référence rapide CLI (cliquez pour dérouler)</strong></summary>
@@ -377,13 +490,14 @@ Désactivée par défaut (*fail-closed*, modèle : `packs/default/exec.example.y
 ## Développement, qualité & tests (100 % Docker)
 
 ```powershell
-# Vérification complète sans Rust local
-docker compose --profile dev run --rm trimtab-dev bash -c \
-  "cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test"
+# Vérification complète sans Rust local (une seule ligne, valable sous PowerShell comme sous bash)
+docker compose --profile dev run --rm trimtab-dev bash -c "cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked"
 
 # Arrêt propre
 docker compose down
 ```
+
+La CI GitHub Actions rejoue ces contrôles, audite les dépendances (`cargo audit`) et construit l'image.
 
 ---
 

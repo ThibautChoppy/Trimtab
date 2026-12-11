@@ -125,7 +125,7 @@ max_output_bytes: 65536
 targets:
   - id: node-mgmt
     transport: ssh
-    host: "10.0.0.10"
+    host: "192.0.2.10"
     port: 22
     user: "trimtab-exec"
     known_host_fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"

@@ -1,11 +1,14 @@
 /* ============================================================================
-   Trimtab V1.8.0 — Design Tokens Apple HIG (Obsidian Pro & Porcelain)
-   Zéro CDN • @layer canonique • @supports oklch • Échelle --z-* unique
+   Trimtab V1.8.1 — Design Tokens « Noir, Blanc, Or, Violet »
+   Apple • fluide • pro • sobre • contrasté — Zéro CDN • @layer canonique
+   Violet = action et focus • Or = signature, état premium et confiance
    ============================================================================ */
-@layer reset, tokens, base, components, views, utilities;
+@layer reset, tokens, base, components, views, experience, utilities;
 
 @layer tokens {
   :root {
+    color-scheme: dark;
+
     /* Échelle z-index unique (modales, Spotlight, tiroir & popover utilisent le Top Layer natif) */
     --z-base: 1;
     --z-canvas-overlay: 3;
@@ -19,143 +22,184 @@
     --z-toast: 60;
 
     /* Gabarits responsive fluides (mobile -> ultrawide) */
-    --sidebar-w: 254px;
-    --content-max: 1760px;
+    --sidebar-w: 264px;
+    --content-max: 1680px;
 
-    /* Surfaces Sombre — Obsidian Pro */
+    /* Palette de marque (valeurs brutes) */
+    --ink: #000000;
+    --paper: #ffffff;
+    --gold-200: #f6e3a8;
+    --gold-300: #ecd08a;
+    --gold-400: #e2bc63;
+    --gold-500: #c9a043;
+    --gold-700: #7d5f17;
+    --violet-200: #ddd6fe;
+    --violet-300: #c4b5fd;
+    --violet-400: #a78bfa;
+    --violet-500: #8b5cf6;
+    --violet-600: #7044ec;
+    --violet-700: #5b2fd6;
+
+    /* Surfaces Sombre — Noir absolu */
     --bg: #000000;
-    --bg-ambient: radial-gradient(ellipse 75% 45% at 55% -12%, rgba(10, 132, 255, .09), transparent 68%);
-    --bg2: #0d0d10;
-    --sidebar-bg: rgba(18, 18, 22, .84);
-    --topbar-bg: rgba(10, 10, 13, .76);
-    --panel: rgba(24, 24, 29, .80);
-    --panel-solid: #16161b;
-    --panel2: #202026;
-    --panel-hover: #26262e;
-    --line: rgba(255, 255, 255, .085);
-    --line2: rgba(255, 255, 255, .16);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, .06);
+    --bg-ambient:
+      radial-gradient(60% 40% at 12% -8%, rgba(226, 188, 99, .085), transparent 70%),
+      radial-gradient(55% 42% at 92% -10%, rgba(139, 92, 246, .14), transparent 72%);
+    --bg2: #0a0a0c;
+    --sidebar-bg: rgba(10, 10, 12, .82);
+    --topbar-bg: rgba(0, 0, 0, .68);
+    --panel: rgba(18, 18, 21, .78);
+    --panel-solid: #111114;
+    --panel2: #1a1a1e;
+    --panel-hover: #222227;
+    --line: rgba(255, 255, 255, .075);
+    --line2: rgba(255, 255, 255, .15);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, .055);
 
-    /* Texte */
-    --text: #f5f5f7;
-    --muted: #9898a0;
-    --soft: #8a8a92;        /* WCAG AA : ≥ 4,5:1 sur --panel-solid (v1.8.0) */
+    /* Texte (AA ≥ 4,5:1 sur --panel-solid) */
+    --text: #fafafa;
+    --muted: #a3a3ab;
+    --soft: #8f8f98;
 
-    /* Couleurs sémantiques système (repli sRGB) */
-    --accent: #0a84ff;
-    --accent-hover: #389cff;
-    --accent2: #5e5ce6;
-    --accent-bg: rgba(10, 132, 255, .14);
-    --focus-ring: rgba(10, 132, 255, .36);
+    /* Accent violet : --accent pour le texte/icônes lisibles, --accent-fill pour les aplats */
+    --accent: #b49cff;
+    --accent-hover: #c8b6ff;
+    --accent-fill: #6d4aff;
+    --accent-fill-hover: #7c5cff;
+    --on-accent: #ffffff;
+    --accent2: var(--gold-400);
+    --accent-bg: rgba(139, 92, 246, .16);
+    /* Anneau de focus clavier : trait plein, ≥ 3:1 sur toutes les surfaces et sur l'aplat violet. */
+    --focus: var(--violet-200);
+    /* Halo décoratif (étape courante) : jamais le seul indicateur d'un état. */
+    --accent-halo: rgba(139, 92, 246, .45);
 
-    /* Accent signature « or » (clin d’œil CloudToDoor) : sélection et marque discrète */
-    --gold: #e5c382;
-    --selection: rgba(229, 195, 130, .30);
+    /* Signature or */
+    --gold: var(--gold-400);
+    --gold-bg: rgba(226, 188, 99, .12);
+    --gold-line: rgba(226, 188, 99, .34);
+    --selection: rgba(226, 188, 99, .30);
 
-    --ok: #30d158;
-    --ok-bg: rgba(48, 209, 88, .13);
-    --warn: #ff9f0a;
-    --warn-bg: rgba(255, 159, 10, .14);
-    --danger: #ff453a;
-    --danger-bg: rgba(255, 69, 58, .14);
-    --purple: #bf5af2;
-    --purple-bg: rgba(191, 90, 242, .14);
+    /* Dégradés de marque */
+    --brand-gradient: linear-gradient(135deg, var(--gold-200) 0%, var(--gold-400) 34%, var(--violet-500) 100%);
+    /* Dégradé réservé au texte : chaque arrêt reste lisible (≥ 4,5:1) sur les panneaux du thème. */
+    --brand-gradient-text: linear-gradient(135deg, var(--gold-200) 0%, var(--gold-400) 38%, var(--violet-400) 100%);
+    --brand-gradient-soft: linear-gradient(135deg, rgba(226, 188, 99, .16), rgba(139, 92, 246, .16));
+    --hairline-gradient: linear-gradient(90deg, transparent, rgba(226, 188, 99, .55), rgba(139, 92, 246, .55), transparent);
 
-    /* Ombres */
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
-    --shadow: 0 8px 30px rgba(0, 0, 0, .42), 0 1px 2px rgba(0, 0, 0, .28);
-    --shadow-lg: 0 24px 64px rgba(0, 0, 0, .64), 0 4px 16px rgba(0, 0, 0, .40);
+    --ok: #32d74b;
+    --ok-bg: rgba(50, 215, 75, .13);
+    --warn: #ffb340;
+    --warn-bg: rgba(255, 179, 64, .14);
+    --danger: #ff5c55;
+    --danger-bg: rgba(255, 92, 85, .14);
+    --purple: var(--violet-400);
+    --purple-bg: rgba(167, 139, 250, .15);
+
+    /* Ombres & élévations */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .5);
+    --shadow: 0 10px 30px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
+    --shadow-lg: 0 30px 80px rgba(0, 0, 0, .72), 0 6px 18px rgba(0, 0, 0, .45);
+    --glow-accent: 0 8px 28px rgba(109, 74, 255, .38);
+    --glow-gold: 0 8px 30px rgba(226, 188, 99, .22);
 
     /* Géométrie & dynamique */
-    --r-xl: 20px;
+    --r-xl: 22px;
     --r-lg: 16px;
     --r: 12px;
     --r-sm: 9px;
     --r-pill: 999px;
     --ease: cubic-bezier(.22, 1, .36, 1);
+    --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
+    --dur-fast: .14s;
+    --dur: .24s;
+    --dur-slow: .42s;
 
     /* Typographie native Apple */
-    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
-    --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
-    --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI Variable Display", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, SFMono-Regular, "Cascadia Code", Menlo, Consolas, monospace;
+    --fs-hero: clamp(26px, 2.4vw, 36px);
+    --fs-title: 17px;
   }
 
   [data-theme="light"] {
-    /* Surfaces Clair — Porcelain */
-    --bg: #f5f5f7;
-    --bg-ambient: radial-gradient(ellipse 80% 45% at 55% -15%, rgba(0, 113, 227, .07), transparent 68%);
-    --bg2: #ececf1;
-    --sidebar-bg: rgba(242, 242, 247, .84);
-    --topbar-bg: rgba(245, 245, 247, .78);
-    --panel: rgba(255, 255, 255, .92);
+    color-scheme: light;
+
+    /* Surfaces Clair — Blanc papier */
+    --bg: #f7f7f8;
+    --bg-ambient:
+      radial-gradient(60% 40% at 10% -10%, rgba(201, 160, 67, .10), transparent 70%),
+      radial-gradient(55% 40% at 92% -12%, rgba(109, 74, 255, .09), transparent 72%);
+    --bg2: #f0f0f3;
+    --sidebar-bg: rgba(255, 255, 255, .82);
+    --topbar-bg: rgba(255, 255, 255, .74);
+    --panel: rgba(255, 255, 255, .94);
     --panel-solid: #ffffff;
-    --panel2: #f2f2f7;
-    --panel-hover: #e8e8ee;
-    --line: rgba(0, 0, 0, .075);
-    --line2: rgba(0, 0, 0, .15);
-    --specular: inset 0 1px 0 rgba(255, 255, 255, .9);
+    --panel2: #f3f3f6;
+    --panel-hover: #ebebef;
+    --line: rgba(0, 0, 0, .08);
+    --line2: rgba(0, 0, 0, .16);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, .95);
 
-    --text: #1d1d1f;
-    --muted: #5f5f64;
-    --soft: #6e6e73;        /* WCAG AA : ≥ 4,5:1 sur --panel2 (v1.8.0) */
+    --text: #0a0a0b;
+    --muted: #55555c;
+    --soft: #6a6a72;
 
-    --accent: #0071e3;
-    --accent-hover: #0077ed;
-    --accent2: #5856d6;
-    --accent-bg: rgba(0, 113, 227, .10);
-    --focus-ring: rgba(0, 113, 227, .28);
+    --accent: #5b2fd6;
+    --accent-hover: #4a22bd;
+    --accent-fill: #5b2fd6;
+    --accent-fill-hover: #4a22bd;
+    --accent-bg: rgba(91, 47, 214, .09);
+    --focus: var(--violet-700);
+    --accent-halo: rgba(91, 47, 214, .30);
 
-    --gold: #8a6a1f;
-    --selection: rgba(184, 140, 50, .24);
+    --gold: var(--gold-700);
+    --gold-bg: rgba(201, 160, 67, .13);
+    --gold-line: rgba(160, 122, 30, .38);
+    --selection: rgba(201, 160, 67, .26);
+    --brand-gradient-text: linear-gradient(135deg, var(--gold-700) 0%, var(--violet-700) 100%);
+    --hairline-gradient: linear-gradient(90deg, transparent, rgba(160, 122, 30, .5), rgba(91, 47, 214, .45), transparent);
 
-    --ok: #248a3d;
+    --ok: #1f7a35;
     --ok-bg: rgba(52, 199, 89, .13);
-    --warn: #b25000;
+    --warn: #a14a00;
     --warn-bg: rgba(255, 149, 0, .13);
-    --danger: #d70015;
-    --danger-bg: rgba(255, 59, 48, .11);
-    --purple: #8944ab;
-    --purple-bg: rgba(175, 82, 222, .11);
+    --danger: #c8001a;
+    --danger-bg: rgba(255, 59, 48, .10);
+    --purple: #6b3fd9;
+    --purple-bg: rgba(109, 74, 255, .10);
 
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .04);
-    --shadow: 0 2px 12px rgba(0, 0, 0, .045), 0 1px 2px rgba(0, 0, 0, .03);
-    --shadow-lg: 0 24px 60px rgba(0, 0, 0, .16), 0 4px 16px rgba(0, 0, 0, .06);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .05);
+    --shadow: 0 2px 14px rgba(0, 0, 0, .05), 0 1px 2px rgba(0, 0, 0, .04);
+    --shadow-lg: 0 28px 70px rgba(0, 0, 0, .16), 0 6px 18px rgba(0, 0, 0, .07);
+    --glow-accent: 0 8px 24px rgba(91, 47, 214, .26);
+    --glow-gold: 0 8px 24px rgba(160, 122, 30, .16);
   }
 
-  /* Amélioration progressive : couleurs sémantiques perceptuellement uniformes en OKLCH */
-  @supports (color: oklch(0.65 0.2 255)) {
+  /* Amélioration progressive : teintes perceptuellement uniformes en OKLCH */
+  @supports (color: oklch(0.65 0.2 295)) {
     :root {
-      --accent: oklch(0.63 0.21 255);
-      --accent-hover: oklch(0.70 0.19 255);
-      --accent2: oklch(0.56 0.22 276);
-      --accent-bg: oklch(0.63 0.21 255 / 0.15);
-      --focus-ring: oklch(0.63 0.21 255 / 0.36);
-
-      --ok: oklch(0.74 0.20 148);
-      --ok-bg: oklch(0.74 0.20 148 / 0.14);
-      --warn: oklch(0.78 0.17 70);
-      --warn-bg: oklch(0.78 0.17 70 / 0.15);
-      --danger: oklch(0.65 0.22 27);
-      --danger-bg: oklch(0.65 0.22 27 / 0.15);
-      --purple: oklch(0.68 0.22 310);
-      --purple-bg: oklch(0.68 0.22 310 / 0.15);
+      --accent: oklch(0.76 0.13 295);
+      --accent-hover: oklch(0.82 0.11 295);
+      --accent-fill: oklch(0.55 0.24 288);
+      --accent-fill-hover: oklch(0.60 0.23 288);
+      --ok: oklch(0.78 0.20 145);
+      --warn: oklch(0.82 0.15 70);
+      --danger: oklch(0.68 0.20 27);
     }
-
     [data-theme="light"] {
-      --accent: oklch(0.54 0.20 255);
-      --accent-hover: oklch(0.58 0.20 255);
-      --accent2: oklch(0.51 0.21 276);
-      --accent-bg: oklch(0.54 0.20 255 / 0.10);
-      --focus-ring: oklch(0.54 0.20 255 / 0.28);
-
-      --ok: oklch(0.54 0.16 148);
-      --ok-bg: oklch(0.68 0.19 148 / 0.13);
-      --warn: oklch(0.56 0.16 55);
-      --warn-bg: oklch(0.74 0.17 70 / 0.13);
-      --danger: oklch(0.53 0.22 25);
-      --danger-bg: oklch(0.62 0.22 26 / 0.11);
-      --purple: oklch(0.51 0.18 310);
-      --purple-bg: oklch(0.64 0.20 310 / 0.11);
+      --accent: oklch(0.46 0.22 288);
+      --accent-hover: oklch(0.41 0.22 288);
+      --accent-fill: oklch(0.46 0.22 288);
+      --accent-fill-hover: oklch(0.41 0.22 288);
+      --ok: oklch(0.50 0.14 148);
+      --warn: oklch(0.52 0.15 55);
+      --danger: oklch(0.52 0.22 25);
     }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root { --dur-fast: 0s; --dur: 0s; --dur-slow: 0s; }
   }
 }

@@ -468,7 +468,7 @@ async fn spawn_mock_radar_apis() -> SocketAddr {
                     "tag_name": "v2.4.0",
                     "html_url": format!("https://github.com/{owner}/{repo}/releases/tag/v2.4.0"),
                     "published_at": "2026-12-01T10:00:00Z",
-                    "body": "Optimisation mémoire et support hybride."
+                    "body": "<!-- gabarit -->\n### Nouveautés\n\n- **Optimisation** mémoire ([#12](https://example.org/pull/12))\n- support `hybride`."
                 }))
             }),
         )
@@ -650,6 +650,24 @@ resources:
         .expect("emerging finding");
     assert_eq!(emerging["title"], "indie-org/tiny-vector-rs");
     let emerging_id = emerging["id"].as_str().expect("id").to_string();
+
+    // Sans modèle, résumé et synthèse restent du texte courant : ni balisage Markdown des
+    // notes de version, ni champs bruts.
+    let release = findings
+        .iter()
+        .find(|f| f["kind"] == "release_update")
+        .expect("release finding");
+    assert_eq!(
+        release["summary"],
+        "Version v2.4.0 : Nouveautés : Optimisation mémoire (#12) · support hybride."
+    );
+    let synthesis = release["advisor_synthesis"].as_str().expect("synthesis");
+    assert!(synthesis.starts_with("Nouvelle version v2.4.0 d'une brique du catalogue"));
+    assert!(!synthesis.contains('|') && !synthesis.contains("n/a"));
+    assert!(emerging["summary"]
+        .as_str()
+        .expect("summary")
+        .starts_with("Dépôt émergent (320 étoiles, requête « "));
 
     // 4. Second scan identique -> 0 création, 2 doublons ignorés
     let scan2_resp = app

@@ -15,6 +15,7 @@ const MIGRATION_0001: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../../migrations/0002_radar.sql");
 const MIGRATION_0003: &str = include_str!("../../migrations/0003_visualizer_v14.sql");
 const MIGRATION_0004: &str = include_str!("../../migrations/0004_exec_runs.sql");
+const MIGRATION_0005: &str = include_str!("../../migrations/0005_licensing_reports.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -212,6 +213,9 @@ impl Database {
             "graph_analytics_cache",
             "community_labels_cache",
             "exec_runs",
+            "instance_settings",
+            "feature_flag_overrides",
+            "trimtab_reports",
         ];
         let mut table_counts = BTreeMap::new();
         for tbl in KNOWN_TABLES {
@@ -548,6 +552,7 @@ fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ("0002_radar", MIGRATION_0002),
         ("0003_visualizer_v14", MIGRATION_0003),
         ("0004_exec_runs", MIGRATION_0004),
+        ("0005_licensing_reports", MIGRATION_0005),
     ];
     for (version, sql) in migrations {
         let exists: i64 = conn.query_row(
@@ -655,6 +660,7 @@ mod tests {
                 "0002_radar".to_string(),
                 "0003_visualizer_v14".to_string(),
                 "0004_exec_runs".to_string(),
+                "0005_licensing_reports".to_string(),
             ]
         );
     }

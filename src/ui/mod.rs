@@ -12,6 +12,8 @@ const MATH_VIZ_JS: &str = include_str!("math_viz.js");
 const RENDER_ENGINE_JS: &str = include_str!("render_engine.js");
 const GRAPH_EXPLORER_JS: &str = include_str!("graph_explorer.js");
 const VECTOR_MAP_JS: &str = include_str!("vector_map.js");
+const EXPERIENCE_CSS: &str = include_str!("experience.css");
+const EXPERIENCE_JS: &str = include_str!("experience.js");
 
 pub async fn index_html() -> Html<&'static str> {
     Html(INDEX_HTML)
@@ -43,6 +45,14 @@ pub async fn graph_explorer_js() -> impl IntoResponse {
 
 pub async fn vector_map_js() -> impl IntoResponse {
     js_asset(VECTOR_MAP_JS)
+}
+
+pub async fn experience_css() -> impl IntoResponse {
+    css_asset(EXPERIENCE_CSS)
+}
+
+pub async fn experience_js() -> impl IntoResponse {
+    js_asset(EXPERIENCE_JS)
 }
 
 fn css_asset(body: &'static str) -> impl IntoResponse {

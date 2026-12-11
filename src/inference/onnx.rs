@@ -135,7 +135,10 @@ fn extract_and_normalize_vectors(
     attention_mask: &[i64],
 ) -> Result<Vec<Vec<f32>>, InferenceError> {
     let shape = output.shape();
-    let data = output
+    let view = output.try_as_plain_ram().map_err(|e| {
+        InferenceError::InvalidResponse(format!("tenseur en mémoire attendu : {e}"))
+    })?;
+    let data = view
         .as_slice::<f32>()
         .map_err(|e| InferenceError::InvalidResponse(format!("tenseur f32 attendu : {e}")))?;
 
@@ -280,8 +283,41 @@ impl SimpleWordPieceTokenizer {
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
+    use tract_onnx::prelude::{tract_ndarray, TValue, Tensor};
 
-    use super::{l2_normalize, SimpleWordPieceTokenizer};
+    use super::{extract_and_normalize_vectors, l2_normalize, SimpleWordPieceTokenizer};
+
+    fn close(actual: &[f32], expected: &[f32]) -> bool {
+        actual.len() == expected.len()
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(a, e)| (a - e).abs() < 1e-5)
+    }
+
+    #[test]
+    fn reads_sentence_and_token_level_outputs() {
+        // Sortie [B, D] : un vecteur par texte, seulement normalisé.
+        let sentences: Tensor = tract_ndarray::arr2(&[[3.0_f32, 4.0], [0.0, 2.0]]).into();
+        let sentences: TValue = sentences.into();
+        let vectors = extract_and_normalize_vectors(&sentences, 2, 3, &[1; 6]).expect("[B, D]");
+        assert!(close(&vectors[0], &[0.6, 0.8]));
+        assert!(close(&vectors[1], &[0.0, 1.0]));
+
+        // Sortie [B, S, D] : moyenne des seuls jetons actifs du masque, puis normalisation.
+        let tokens: Tensor =
+            tract_ndarray::arr3(&[[[2.0_f32, 0.0], [0.0, 2.0], [50.0, 50.0]]]).into();
+        let tokens: TValue = tokens.into();
+        let pooled = extract_and_normalize_vectors(&tokens, 1, 3, &[1, 1, 0]).expect("[B, S, D]");
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(close(&pooled[0], &[half, half]));
+
+        // Type ou forme inattendus : une erreur, jamais un vecteur faux.
+        let integers: Tensor = tract_ndarray::arr2(&[[1_i64, 2]]).into();
+        let integers: TValue = integers.into();
+        assert!(extract_and_normalize_vectors(&integers, 1, 2, &[1, 1]).is_err());
+        assert!(extract_and_normalize_vectors(&sentences, 5, 3, &[1; 15]).is_err());
+    }
 
     #[test]
     fn normalizes_vectors_and_tokenizes_vocab_txt() {

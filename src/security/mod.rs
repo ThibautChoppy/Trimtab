@@ -61,6 +61,10 @@ pub struct OidcConfig {
     pub role_claim: String,
     pub human_role_value: String,
     pub agent_role_value: String,
+    /// Claim OIDC portant les groupes (V1.8.1, ex. `groups`).
+    pub groups_claim: String,
+    /// Groupe d'administrateurs d'instance (V1.8.1, défaut `administrateur`).
+    pub admin_group: String,
 }
 
 impl OidcConfig {
@@ -99,6 +103,8 @@ impl Default for OidcConfig {
             role_claim: "roles".to_string(),
             human_role_value: "human".to_string(),
             agent_role_value: "agent".to_string(),
+            groups_claim: "groups".to_string(),
+            admin_group: "administrateur".to_string(),
         }
     }
 }

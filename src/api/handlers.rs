@@ -312,6 +312,7 @@ pub async fn get_task_context(
         .build_task_context(&project_id, &task_id)
         .map_err(map_domain_error)?;
     state.memory.enrich_task_context(&mut packet).await;
+    state.reporting.inject_obligations(&mut packet);
     if q.include_advisor {
         let report = if packet.task.state == TaskState::Suspendue
             || packet.task.state == TaskState::EnAttenteUtilisateur

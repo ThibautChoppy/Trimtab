@@ -399,7 +399,7 @@ impl MemoryEngine {
                             "vault_role": vault.role,
                             "path": chunk.rel_path,
                             "heading": chunk.heading,
-                            "excerpt": truncate_chars(&chunk.body, 360),
+                            "excerpt": excerpt_chars(&chunk.body, 360),
                         }),
                     });
                 }
@@ -1484,5 +1484,37 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         s.to_string()
     } else {
         s.chars().take(max_chars).collect()
+    }
+}
+
+/// Extrait affichable d'un passage : coupé au dernier mot entier avant `max_chars` caractères et
+/// suivi de points de suspension, pour qu'une coupure se voie.
+fn excerpt_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max_chars).collect();
+    let whole_words = head
+        .rfind(char::is_whitespace)
+        .and_then(|cut| head.get(..cut))
+        .map(str::trim_end)
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or(&head);
+    format!("{whole_words}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::excerpt_chars;
+
+    #[test]
+    fn excerpt_is_cut_on_a_whole_word() {
+        assert_eq!(excerpt_chars("court", 20), "court");
+        assert_eq!(
+            excerpt_chars("établissements d'enseignement publics", 22),
+            "établissements…"
+        );
+        // Aucun espace avant la limite : coupe nette, toujours signalée.
+        assert_eq!(excerpt_chars("anticonstitutionnellement", 6), "antico…");
     }
 }

@@ -98,9 +98,10 @@ async fn healthz_returns_ok_with_wal_and_multi_project_registry() {
             .and_then(Value::as_str),
         Some("trimtab_trimtab")
     );
+    // Reflète la compilation : faux dans l'image par défaut, vrai avec `--features onnx-embed`.
     assert_eq!(
         json.get("onnx_feature_enabled").and_then(Value::as_bool),
-        Some(false)
+        Some(cfg!(feature = "onnx-embed"))
     );
 }
 

@@ -22,16 +22,16 @@ ENV CARGO_TERM_COLOR=always
 
 FROM dev AS builder
 ARG CARGO_FEATURES
-COPY Cargo.toml Cargo.lock* ./
+COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY packs ./packs
 COPY templates ./templates
 COPY src ./src
 COPY tests ./tests
 RUN if [ -n "${CARGO_FEATURES}" ]; then \
-      cargo build --release --features "${CARGO_FEATURES}"; \
+      cargo build --release --locked --features "${CARGO_FEATURES}"; \
     else \
-      cargo build --release; \
+      cargo build --release --locked; \
     fi
 
 # Téléchargement vérifié d'OpenPencil : le build échoue si une empreinte SHA-256 diverge.
@@ -118,7 +118,7 @@ CMD ["serve"]
 # `docker build --target openpencil-check .` exécute le lot 16 avec le vrai binaire et Mesa,
 # sous l'utilisateur trimtab (uid 10001).
 FROM builder AS openpencil-test-build
-RUN cargo test --release --test lot16_v1_8_openpencil_headless --no-run \
+RUN cargo test --release --locked --test lot16_v1_8_openpencil_headless --no-run \
     && find target/release -type f -executable \
          -name 'lot16_v1_8_openpencil_headless-*' -exec cp {} /lot16 \; \
     && test -x /lot16
