@@ -34,7 +34,7 @@ use crate::pack::RuleLevel;
 use crate::storage::{Database, StorageError};
 
 use github::GithubPublisher;
-use privacy::scrub_private_details;
+use privacy::{mask_known_accounts, remember_account, scrub_private_details};
 
 const MAX_TITLE_BYTES: usize = 120;
 const MIN_TITLE_CHARS: usize = 8;
@@ -906,10 +906,23 @@ struct Auditor {
     secrets: u32,
     private: u32,
     truncated: Vec<&'static str>,
+    /// Comptes reconnus au fil des champs (répertoire personnel, variable d'identité).
+    accounts: Vec<String>,
+}
+
+/// Champ sorti du premier passage de l'audit, en attente du second.
+struct FirstPass {
+    name: &'static str,
+    text: String,
+    max: usize,
+    /// Entrée coupée avant l'audit, à `RAW_INPUT_FACTOR` fois la borne du champ.
+    pre_cut: bool,
 }
 
 impl Auditor {
-    fn clean(&mut self, name: &'static str, raw: &str, max: usize) -> String {
+    /// Premier passage, champ par champ : entrée bornée, caractères dangereux retirés, secrets
+    /// puis détails d'installation masqués. Les comptes reconnus sont retenus pour le second.
+    fn scrub(&mut self, name: &'static str, raw: &str, max: usize) -> FirstPass {
         let (bounded, pre_cut) = truncate_utf8_bytes(raw, max.saturating_mul(RAW_INPUT_FACTOR));
         let sanitized: String = bounded.chars().filter(|c| !is_unsafe_char(*c)).collect();
         let trimmed = sanitized.trim();
@@ -923,34 +936,52 @@ impl Auditor {
             .saturating_add(u32::try_from(added).unwrap_or(u32::MAX));
         let scrubbed = scrub_private_details(&redacted);
         self.private = self.private.saturating_add(scrubbed.masked);
-        let (value, cut) = truncate_utf8_bytes(&scrubbed.text, max);
-        if cut || pre_cut {
-            self.mark_truncated(name);
+        for account in &scrubbed.accounts {
+            remember_account(&mut self.accounts, account);
+        }
+        FirstPass {
+            name,
+            text: scrubbed.text,
+            max,
+            pre_cut,
+        }
+    }
+
+    /// Second passage, une fois tous les champs lus : un compte reconnu dans l'un d'eux (chemin,
+    /// variable d'identité) est masqué dans les autres, où il n'apparaît que comme un mot.
+    fn hide_accounts(&mut self, text: String) -> String {
+        let pass = mask_known_accounts(&text, &self.accounts);
+        if pass.masked == 0 {
+            return text;
+        }
+        self.private = self.private.saturating_add(pass.masked);
+        pass.text
+    }
+
+    /// Fin de l'audit d'un champ : comptes connus masqués, puis borne du champ.
+    fn finish(&mut self, field: FirstPass) -> String {
+        let hidden = self.hide_accounts(field.text);
+        let (value, cut) = truncate_utf8_bytes(&hidden, field.max);
+        if cut || field.pre_cut {
+            self.mark_truncated(field.name);
         }
         value
     }
 
-    fn mark_truncated(&mut self, name: &'static str) {
-        if !self.truncated.contains(&name) {
-            self.truncated.push(name);
-        }
-    }
-
-    /// Titre sur une seule ligne, sans préfixe `[auto]` répété, coupé proprement.
-    fn clean_title(&mut self, raw: &str) -> String {
-        let cleaned = self.clean(
-            "title",
-            raw,
-            MAX_TITLE_BYTES.saturating_mul(RAW_INPUT_FACTOR),
-        );
-        let mut title = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    /// Fin de l'audit du titre : comptes connus masqués, une seule ligne, sans préfixe `[auto]`
+    /// répété, coupé proprement.
+    fn finish_title(&mut self, field: FirstPass) -> String {
+        let hidden = self.hide_accounts(field.text);
+        let mut title = hidden.split_whitespace().collect::<Vec<_>>().join(" ");
         while let Some(rest) = strip_auto_prefix(&title) {
             title = rest.to_string();
+        }
+        if field.pre_cut || title.len() > MAX_TITLE_BYTES {
+            self.mark_truncated(field.name);
         }
         if title.len() <= MAX_TITLE_BYTES {
             return title;
         }
-        self.mark_truncated("title");
         let budget = MAX_TITLE_BYTES.saturating_sub('…'.len_utf8());
         let end = title
             .char_indices()
@@ -959,6 +990,12 @@ impl Auditor {
             .last()
             .unwrap_or(0);
         format!("{}…", title.get(..end).unwrap_or_default().trim_end())
+    }
+
+    fn mark_truncated(&mut self, name: &'static str) {
+        if !self.truncated.contains(&name) {
+            self.truncated.push(name);
+        }
     }
 }
 
@@ -1027,19 +1064,33 @@ struct AuditedFields {
 
 impl AuditedFields {
     fn from_draft(auditor: &mut Auditor, draft: &ReportDraft) -> Self {
+        // Premier passage sur tous les champs avant d'en finir un seul : c'est lui qui apprend
+        // les comptes à masquer partout. Le titre est audité sur une fenêtre plus large que sa
+        // borne, puis ramené à une ligne.
+        let title = auditor.scrub(
+            "title",
+            &draft.title,
+            MAX_TITLE_BYTES.saturating_mul(RAW_INPUT_FACTOR),
+        );
+        let summary = auditor.scrub("summary", &draft.summary, MAX_SUMMARY_BYTES);
+        let steps = auditor.scrub(
+            "steps_to_reproduce",
+            &draft.steps_to_reproduce,
+            MAX_STEPS_BYTES,
+        );
+        let expected = auditor.scrub("expected", &draft.expected, MAX_EXPECTED_BYTES);
+        let actual = auditor.scrub("actual", &draft.actual, MAX_ACTUAL_BYTES);
+        let evidence = auditor.scrub("evidence", &draft.evidence, MAX_EVIDENCE_BYTES);
+        let environment = auditor.scrub("environment", &draft.environment, MAX_ENVIRONMENT_BYTES);
         Self {
-            title: auditor.clean_title(&draft.title),
+            title: auditor.finish_title(title),
             component: normalize_component(&draft.component),
-            summary: auditor.clean("summary", &draft.summary, MAX_SUMMARY_BYTES),
-            steps: auditor.clean(
-                "steps_to_reproduce",
-                &draft.steps_to_reproduce,
-                MAX_STEPS_BYTES,
-            ),
-            expected: auditor.clean("expected", &draft.expected, MAX_EXPECTED_BYTES),
-            actual: auditor.clean("actual", &draft.actual, MAX_ACTUAL_BYTES),
-            evidence: auditor.clean("evidence", &draft.evidence, MAX_EVIDENCE_BYTES),
-            environment: auditor.clean("environment", &draft.environment, MAX_ENVIRONMENT_BYTES),
+            summary: auditor.finish(summary),
+            steps: auditor.finish(steps),
+            expected: auditor.finish(expected),
+            actual: auditor.finish(actual),
+            evidence: auditor.finish(evidence),
+            environment: auditor.finish(environment),
         }
     }
 }

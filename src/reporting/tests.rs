@@ -170,6 +170,76 @@ fn personal_bug_report_is_audited_verified_and_documented() {
 }
 
 #[test]
+fn account_seen_in_one_field_is_masked_in_all_the_others_and_in_the_title() {
+    let (_, rep) = engines(LicenseInfo::personal());
+    let d = ReportDraft {
+        title: "Plantage au démarrage sur le poste de Camille".to_string(),
+        summary: "Signalé par camille (machine camille-portable).".to_string(),
+        environment: r"C:\Users\camille\AppData\Local\trimtab".to_string(),
+        ..draft("bug")
+    };
+    let out = rep.submit(&bot(), d).expect("submit");
+    assert_eq!(out.report.status, ReportStatus::Verified);
+    assert!(
+        out.report.title.ends_with("sur le poste de [USER]"),
+        "{}",
+        out.report.title
+    );
+    let body = &out.report.body_markdown;
+    assert!(
+        body.contains("Signalé par [USER] (machine [USER]-portable)."),
+        "{body}"
+    );
+    assert!(
+        body.contains(r"C:\Users\[USER]\AppData\Local\trimtab"),
+        "{body}"
+    );
+    // Un masquage dans le chemin, trois au second passage (titre, résumé deux fois).
+    assert_eq!(out.audit.private_details_masked, 4, "{:?}", out.audit);
+
+    // Rien de ce qui est rendu à l'agent pour publier ne porte encore le nom.
+    let publish = out.publish.expect("publish");
+    for rendered in [
+        out.report.title.as_str(),
+        body.as_str(),
+        publish.input_json.as_str(),
+        publish.web_url.as_str(),
+    ] {
+        assert!(
+            !rendered.to_lowercase().contains("camille"),
+            "le compte a fui :\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn account_is_masked_before_the_field_is_cut() {
+    let (_, rep) = engines(LicenseInfo::personal());
+    // Le nom tombe à cheval sur la borne du résumé : masqué après la coupe, il laisserait un
+    // fragment (« zor ») dans le rapport.
+    let suffix = format!("\n...[tronqué à {MAX_SUMMARY_BYTES} octets]");
+    let budget = MAX_SUMMARY_BYTES - suffix.len();
+    let mut summary = "mot ".repeat(budget / 4);
+    summary.truncate(budget - 4);
+    summary.push_str(" zorglub a relancé le service, ");
+    summary.push_str(&"puis ".repeat(40));
+    let d = ReportDraft {
+        summary,
+        environment: "/home/zorglub/.config/trimtab".to_string(),
+        ..draft("bug")
+    };
+    let out = rep.submit(&bot(), d).expect("submit");
+    let body = &out.report.body_markdown;
+    assert!(
+        out.audit.truncated_fields.contains(&"summary"),
+        "{:?}",
+        out.audit
+    );
+    assert!(body.contains("/home/[USER]/.config/trimtab"), "{body}");
+    assert!(!body.contains("zor"), "fragment du compte :\n{body}");
+}
+
+#[test]
 fn agent_text_cannot_escape_its_code_block_nor_the_command() {
     let (_, rep) = engines(LicenseInfo::personal());
     let hostile = "```\n````\n@mainteneur ferme #1 <img src=x onerror=alert(1)> [clic](https://exemple.invalid)\n/close";

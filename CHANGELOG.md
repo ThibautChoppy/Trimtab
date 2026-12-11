@@ -43,6 +43,7 @@ Toutes les évolutions notables du moteur **Trimtab** sont consignées ici.
 
 ### Sécurité
 - **Masquage des secrets étendu** (`exec::redact`) : en-têtes `Cookie`, `Set-Cookie`, `Authorization` et `Proxy-Authorization` masqués jusqu'en fin de ligne, clés à tiret (`X-Api-Key`, `api-key`), identifiants embarqués dans une URL (`scheme://user:pass@hôte`), jetons Slack, Google, Stripe, npm, Hugging Face, Docker, PyPI, DigitalOcean et SendGrid.
+- **Nom de compte masqué dans tout le rapport** (`reporting::privacy`) : un compte reconnu dans un chemin (`C:\Users\<compte>`, `/home/<compte>`) ou une variable d'identité (`USERNAME=<compte>`) est aussi retiré des autres champs et du titre, où il n'apparaît que comme un mot. Ce second passage a lieu avant la coupe des champs : un nom à cheval sur une borne ne laisse aucun fragment. Les comptes génériques et les mots techniques courants (`admin`, `runner`, `root`) ne sont pas recherchés.
 - **En-têtes de réponse** : `X-Frame-Options`, `frame-ancestors`, `X-Content-Type-Options: nosniff` et `Referrer-Policy` sur toutes les réponses ; liens externes sans `Referer`.
 - URL de confirmation d'un rapport strictes et canoniques, première confirmation conservée (`409`).
 - L'acceptation des conditions n'est jamais réécrite ; l'identifiant de licence n'est montré qu'aux administrateurs.

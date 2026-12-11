@@ -3,6 +3,8 @@
 //! [`crate::exec::redact`] masque les *secrets*. Un rapport automatique quitte l'instance pour
 //! GitHub : ce module masque en plus ce qui décrit l'installation de l'utilisateur sans être un
 //! secret — adresses IP et MAC, noms d'hôte, adresses e-mail, nom du compte dans les chemins.
+//! Un compte reconnu dans un chemin ou une variable d'identité est ensuite retiré du reste du
+//! rapport ([`mask_known_accounts`]), où il n'apparaît que comme un mot.
 //!
 //! Le filtre est volontairement prudent : l'hôte d'une URL est masqué sauf s'il figure dans une
 //! courte liste d'hôtes publics. Il reste heuristique (un nom de domaine cité en texte libre ne se
@@ -97,6 +99,64 @@ const GENERIC_ACCOUNTS: &[&str] = &[
     "user",
 ];
 
+/// Comptes de service et mots techniques : masqués dans un chemin comme tout compte, mais jamais
+/// recherchés ailleurs dans le rapport, où ce sont des mots ordinaires (`/v1/admin/...`).
+const COMMON_ACCOUNT_WORDS: &[&str] = &[
+    "admin",
+    "administrator",
+    "administrateur",
+    "root",
+    "guest",
+    "owner",
+    "utilisateur",
+    "test",
+    "tester",
+    "demo",
+    "docker",
+    "vagrant",
+    "jenkins",
+    "gitlab",
+    "github",
+    "postgres",
+    "mysql",
+    "redis",
+    "nginx",
+    "node",
+    "build",
+    "deploy",
+    "service",
+    "system",
+    "agent",
+    "server",
+    "client",
+    "local",
+    "home",
+    "work",
+    "main",
+    "master",
+    "code",
+    "data",
+    "debian",
+    "vscode",
+    "codespace",
+    "gitpod",
+    "azureuser",
+    "nobody",
+    "daemon",
+    "operator",
+    "backup",
+    "support",
+];
+
+/// Mots des marqueurs eux-mêmes : les rechercher réécrirait `[HOST]` en `[[USER]]`.
+const MARKER_WORDS: &[&str] = &["user", "host", "email", "redacted"];
+
+/// En deçà, un nom de compte se confond trop souvent avec un mot courant.
+const MIN_KNOWN_ACCOUNT_BYTES: usize = 4;
+const MAX_KNOWN_ACCOUNT_BYTES: usize = 64;
+/// Nombre de comptes retenus pour un même rapport.
+const MAX_KNOWN_ACCOUNTS: usize = 8;
+
 const MAX_KEY_BYTES: usize = 40;
 const MAX_EMAIL_LOCAL_BYTES: usize = 64;
 const MAX_HOST_BYTES: usize = 253;
@@ -105,11 +165,14 @@ const MAX_IPV6_BYTES: usize = 45;
 const SPACED_NAME_WINDOW: usize = 48;
 const SPACED_NAME_MAX_SPACES: usize = 3;
 
-/// Résultat du filtre : texte masqué et nombre de masquages appliqués.
+/// Résultat du filtre : texte masqué, nombre de masquages appliqués et comptes reconnus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scrubbed {
     pub text: String,
     pub masked: u32,
+    /// Noms de compte reconnus (répertoire personnel, variable d'identité) et assez distinctifs
+    /// pour être recherchés dans les autres champs du rapport.
+    pub accounts: Vec<String>,
 }
 
 enum Hit {
@@ -134,6 +197,7 @@ impl Hit {
 pub fn scrub_private_details(input: &str) -> Scrubbed {
     let mut out = String::with_capacity(input.len());
     let mut masked: u32 = 0;
+    let mut accounts: Vec<String> = Vec::new();
     let mut i = 0usize;
     while let Some(rest) = input.get(i..).filter(|r| !r.is_empty()) {
         let before = input.get(..i).unwrap_or_default();
@@ -145,6 +209,12 @@ pub fn scrub_private_details(input: &str) -> Scrubbed {
                     out.push_str(kept);
                     out.push_str(marker);
                     masked = masked.saturating_add(1);
+                    if let Some(name) = rest
+                        .get(keep..keep + skip)
+                        .and_then(|hidden| account_of(hidden, marker))
+                    {
+                        remember_account(&mut accounts, name);
+                    }
                     keep + skip
                 }),
             Some(Hit::Pass(len)) => rest.get(..len).filter(|_| len > 0).map(|kept| {
@@ -159,7 +229,101 @@ pub fn scrub_private_details(input: &str) -> Scrubbed {
             len
         });
     }
-    Scrubbed { text: out, masked }
+    Scrubbed {
+        text: out,
+        masked,
+        accounts,
+    }
+}
+
+/// Nom de compte porté par une valeur masquée `[USER]` ou `[HOST]\[USER]` : sans le domaine ou la
+/// machine qui le précède (`MACHINE\compte`), ni le domaine qui le suit (`compte@domaine`).
+fn account_of<'a>(hidden: &'a str, marker: &str) -> Option<&'a str> {
+    if marker != USER_MARKER && marker != HOST_USER_MARKER {
+        return None;
+    }
+    hidden.rsplit('\\').next()?.split('@').next()
+}
+
+/// Retient un compte pour le rechercher ailleurs dans le rapport. Un nom en plusieurs mots
+/// (`C:\Users\Jean Dupont`) est retenu en entier, puis mot par mot.
+pub fn remember_account(known: &mut Vec<String>, name: &str) {
+    let name = name.trim();
+    remember_word(known, name);
+    if name.contains(' ') {
+        for part in name.split(' ') {
+            remember_word(known, part);
+        }
+    }
+}
+
+/// Ne retient qu'un nom assez distinctif : ni trop court, ni purement numérique, ni compte
+/// générique, ni mot technique courant. La liste est bornée et sans doublon (casse ignorée).
+fn remember_word(known: &mut Vec<String>, name: &str) {
+    let distinctive = (MIN_KNOWN_ACCOUNT_BYTES..=MAX_KNOWN_ACCOUNT_BYTES).contains(&name.len())
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().any(|b| b.is_ascii_alphabetic())
+        && !GENERIC_ACCOUNTS
+            .iter()
+            .chain(COMMON_ACCOUNT_WORDS)
+            .chain(MARKER_WORDS)
+            .any(|word| name.eq_ignore_ascii_case(word));
+    if distinctive
+        && known.len() < MAX_KNOWN_ACCOUNTS
+        && !known.iter().any(|k| k.eq_ignore_ascii_case(name))
+    {
+        known.push(name.to_string());
+    }
+}
+
+/// Masque les occurrences isolées de comptes déjà reconnus dans le même rapport : un nom vu dans
+/// `C:\Users\<compte>` ou `USERNAME=<compte>` est aussi retiré d'une phrase, d'un titre ou d'un
+/// nom de machine (`<compte>-portable`). La casse ASCII est ignorée, les limites de mot respectées.
+pub fn mask_known_accounts(input: &str, accounts: &[String]) -> Scrubbed {
+    let mut out = String::with_capacity(input.len());
+    let mut masked: u32 = 0;
+    let mut i = 0usize;
+    while let Some(rest) = input.get(i..).filter(|r| !r.is_empty()) {
+        let prev = input.get(..i).and_then(|b| b.as_bytes().last().copied());
+        let known = if prev.is_some_and(is_word_byte) {
+            None
+        } else {
+            known_account_len(rest, accounts)
+        };
+        i += if let Some(len) = known {
+            out.push_str(USER_MARKER);
+            masked = masked.saturating_add(1);
+            len
+        } else {
+            let len = rest.chars().next().map_or(1, char::len_utf8);
+            out.push_str(rest.get(..len).unwrap_or_default());
+            len
+        };
+    }
+    Scrubbed {
+        text: out,
+        masked,
+        accounts: Vec::new(),
+    }
+}
+
+/// Longueur du plus long compte connu qui commence `rest` et s'arrête sur une limite de mot.
+fn known_account_len(rest: &str, accounts: &[String]) -> Option<usize> {
+    accounts
+        .iter()
+        .filter_map(|name| {
+            let head = rest.get(..name.len())?;
+            let ends_word = !rest
+                .as_bytes()
+                .get(name.len())
+                .copied()
+                .is_some_and(is_word_byte);
+            (ends_word && head.eq_ignore_ascii_case(name)).then_some(name.len())
+        })
+        .max()
 }
 
 fn find_hit(before: &str, rest: &str) -> Option<Hit> {
@@ -852,6 +1016,68 @@ mod tests {
         ] {
             assert_eq!(scrub(kept), kept);
         }
+    }
+
+    #[test]
+    fn remembers_distinctive_accounts_and_masks_them_as_whole_words() {
+        let first = scrub_private_details(concat!(
+            r"C:\Users\camille\x puis /home/admin/y, /home/bob/z, /home/1000/w",
+            "\nUSERNAME=m.durand\nLOGNAME=runner\nUSERDOMAIN=HOST\nwhoami → desktop-9k2jq4l\\Camille",
+        ));
+        // Retenus : comptes distinctifs, une seule fois. Écartés : mot technique, nom trop court,
+        // identifiant numérique, compte générique, mot d'un marqueur.
+        assert_eq!(first.accounts, ["camille", "m.durand"]);
+        // `MACHINE\compte`, `DOMAINE\compte` et `compte@domaine` : seul le compte est retenu.
+        assert_eq!(
+            scrub_private_details(r"whoami → desktop-9k2jq4l\ludivine").accounts,
+            ["ludivine"]
+        );
+        assert_eq!(
+            scrub_private_details(concat!(
+                r#"{"user": "ACME\\gaston"}"#,
+                "\nUSERNAME=prunelle@acme.example"
+            ))
+            .accounts,
+            ["gaston", "prunelle"]
+        );
+        // Nom en plusieurs mots : retenu en entier, puis mot par mot.
+        assert_eq!(
+            scrub_private_details(r"C:\Users\Jean Dupont\AppData").accounts,
+            ["Jean Dupont", "Jean", "Dupont"]
+        );
+
+        let second = mask_known_accounts(
+            "Poste de Camille (camille-portable), ticket de m.durand ; camilleri et x_camille restent.",
+            &first.accounts,
+        );
+        assert_eq!(
+            second.text,
+            "Poste de [USER] ([USER]-portable), ticket de [USER] ; camilleri et x_camille restent."
+        );
+        assert_eq!(second.masked, 3);
+
+        // Sans compte connu, ou sur un texte déjà masqué : rien ne change.
+        assert_eq!(mask_known_accounts("Camille", &[]).text, "Camille");
+        let again = mask_known_accounts(&second.text, &first.accounts);
+        assert_eq!(
+            (again.text.as_str(), again.masked),
+            (second.text.as_str(), 0)
+        );
+
+        // Le compte le plus long l'emporte, et la liste reste bornée.
+        let mut known = Vec::new();
+        for name in ["jean", "Jean Dupont", "JEAN", "  ", "root"] {
+            remember_account(&mut known, name);
+        }
+        assert_eq!(known, ["jean", "Jean Dupont", "Dupont"]);
+        assert_eq!(
+            mask_known_accounts("jean dupont, puis Jean, puis M. Dupont.", &known).text,
+            "[USER], puis [USER], puis M. [USER]."
+        );
+        for n in 0..20 {
+            remember_account(&mut known, &format!("compte{n}"));
+        }
+        assert_eq!(known.len(), MAX_KNOWN_ACCOUNTS);
     }
 
     #[test]
