@@ -16,14 +16,17 @@ pub mod system_handlers;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::advisor::AdvisorEngine;
+use crate::api::auth::extract_actor;
 use crate::api::events::{LiveEvent, LIVE_BUS_CAPACITY};
 use crate::codegraph::{CodeGraphEngine, MemoryEngine, MemoryError};
 use crate::config::AppConfig;
@@ -31,10 +34,11 @@ use crate::design::{DesignEngine, DesignHealthSummary};
 use crate::domain::ProtocolEngine;
 use crate::exec::{ExecEngine, ExecHealthSummary};
 use crate::forge::ForgeEngine;
-use crate::licensing::{license_from_env, LicenseInfo, LicensingEngine, LicensingHealth};
+use crate::licensing::{flags, LicenseInfo, LicensingEngine, LicensingHealth};
 use crate::mcp::handle_mcp_http;
 use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
+use crate::reporting::github::GithubPublisher;
 use crate::reporting::ReportingEngine;
 use crate::security::OidcVerifier;
 use crate::storage::Database;
@@ -66,6 +70,10 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// État par défaut : édition personnelle, aucune publication par l'instance. Rien n'est lu
+    /// dans l'environnement ici ; `trimtab serve` applique ensuite la licence déclarée
+    /// ([`Self::with_license`]) et le jeton GitHub de l'utilisateur
+    /// ([`Self::with_report_publisher`]).
     pub fn new(
         config: Arc<AppConfig>,
         db: Database,
@@ -104,7 +112,7 @@ impl AppState {
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
         let licensing = LicensingEngine::new(
             db.clone(),
-            license_from_env(),
+            LicenseInfo::personal(),
             config.oidc.enabled,
             config.oidc.admin_group.clone(),
         );
@@ -130,7 +138,8 @@ impl AppState {
         })
     }
 
-    /// Remplace la licence effective (tests, futur fournisseur de licences signées).
+    /// Applique la licence effective (licence déclarée au démarrage, tests, futur fournisseur de
+    /// licences signées).
     pub fn with_license(mut self, license: LicenseInfo) -> Self {
         self.licensing = LicensingEngine::new(
             self.db.clone(),
@@ -138,7 +147,14 @@ impl AppState {
             self.config.oidc.enabled,
             self.config.oidc.admin_group.clone(),
         );
-        self.reporting = ReportingEngine::new(self.db.clone(), self.licensing.clone());
+        self.reporting = self.reporting.with_licensing(self.licensing.clone());
+        self
+    }
+
+    /// Autorise l'instance à publier elle-même les rapports vérifiés, avec le jeton GitHub que
+    /// l'utilisateur lui a confié.
+    pub fn with_report_publisher(mut self, publisher: GithubPublisher) -> Self {
+        self.reporting = self.reporting.with_publisher(publisher);
         self
     }
 
@@ -363,22 +379,6 @@ pub fn router(state: AppState) -> Router {
             get(memory_handlers::vault_read),
         )
         .route(
-            "/v1/projects/{project_id}/webhooks/{provider}",
-            post(forge_handlers::receive_webhook),
-        )
-        .route(
-            "/v1/projects/{project_id}/repos/status",
-            get(forge_handlers::repos_status),
-        )
-        .route(
-            "/v1/projects/{project_id}/repos/{repo_id}/sync",
-            post(forge_handlers::trigger_manual_sync),
-        )
-        .route(
-            "/v1/projects/{project_id}/repos/process-jobs",
-            post(forge_handlers::process_jobs),
-        )
-        .route(
             "/v1/projects/{project_id}/advisor/triage-inbox",
             post(advisor_handlers::triage_inbox),
         )
@@ -398,107 +398,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/projects/{project_id}/advisor/tasks/{task_id}/jit-tests",
             post(advisor_handlers::jit_catching_tests),
         )
-        .route(
-            "/v1/projects/{project_id}/resources",
-            get(radar_handlers::list_resources),
-        )
-        .route(
-            "/v1/projects/{project_id}/resources/search",
-            get(radar_handlers::search_resources),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/findings",
-            get(radar_handlers::list_radar_findings),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/scan",
-            post(radar_handlers::scan_radar),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-resource",
-            post(radar_handlers::promote_finding_resource),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-task",
-            post(radar_handlers::promote_finding_task),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/findings/{finding_id}/dismiss",
-            post(radar_handlers::dismiss_finding),
-        )
-        .route(
-            "/v1/projects/{project_id}/radar/findings/{finding_id}/export-markdown",
-            post(radar_handlers::export_finding_markdown),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/status",
-            get(design_handlers::design_status),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/files",
-            get(design_handlers::design_list_files),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/inspect",
-            post(design_handlers::design_inspect),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/screenshot",
-            post(design_handlers::design_screenshot),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/apply",
-            post(design_handlers::design_apply),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/lint",
-            post(design_handlers::design_lint),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/export-code",
-            post(design_handlers::design_export_code),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/import-figma",
-            post(design_handlers::design_import_figma),
-        )
-        .route(
-            "/v1/projects/{project_id}/design/raw",
-            post(design_handlers::design_call_raw),
-        )
-        // Moteur d'exécution de commandes distantes Zero Trust (V1.7.0)
-        .route(
-            "/v1/projects/{project_id}/exec",
-            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
-        )
-        .route(
-            "/v1/projects/{project_id}/exec/{run_id}",
-            get(exec_handlers::get_exec_run),
-        )
-        .route(
-            "/v1/projects/{project_id}/exec/{run_id}/approve",
-            post(exec_handlers::approve_exec_run),
-        )
-        .route(
-            "/v1/projects/{project_id}/exec/{run_id}/reject",
-            post(exec_handlers::reject_exec_run),
-        )
-        .route(
-            "/api/projects/{project_id}/exec",
-            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
-        )
-        .route(
-            "/api/projects/{project_id}/exec/{run_id}",
-            get(exec_handlers::get_exec_run),
-        )
-        .route(
-            "/api/projects/{project_id}/exec/{run_id}/approve",
-            post(exec_handlers::approve_exec_run),
-        )
-        .route(
-            "/api/projects/{project_id}/exec/{run_id}/reject",
-            post(exec_handlers::reject_exec_run),
-        )
+        .merge(module_routes(&state))
         // Licence, feature flags, onboarding et rapports automatiques (V1.8.1)
         .route(
             "/v1/system/licence",
@@ -515,6 +415,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/system/reports",
             get(system_handlers::list_reports).post(system_handlers::submit_report),
+        )
+        .route(
+            "/v1/system/reports/{report_id}",
+            get(system_handlers::get_report),
         )
         .route(
             "/v1/system/reports/{report_id}/published",
@@ -571,6 +475,200 @@ pub fn router(state: AppState) -> Router {
             get(admin_handlers::admin_bootstrap_kit),
         )
         .with_state(state)
+}
+
+/// Façon d'identifier l'appelant d'une route de module avant de lui révéler l'état de la licence.
+#[derive(Clone, Copy)]
+enum GateAuth {
+    /// Appelant authentifié comme sur toute route : un anonyme reçoit 401, jamais l'état de la
+    /// licence.
+    Actor,
+    /// Route authentifiée par signature dans son handler (webhooks de forge).
+    Signature,
+}
+
+/// Garde de licence : toutes les routes d'un module répondent 402 `not_entitled` quand la
+/// licence de l'instance ne couvre pas ce module (droit absent ou licence expirée). Module
+/// couvert, la requête passe sans surcoût : ni base, ni seconde vérification du jeton.
+fn module_gate(
+    state: &AppState,
+    flag: &'static str,
+    auth: GateAuth,
+    routes: Router<AppState>,
+) -> Router<AppState> {
+    let oidc = state.oidc.clone();
+    let licensing = state.licensing.clone();
+    routes.route_layer(middleware::from_fn(move |request: Request, next: Next| {
+        let oidc = oidc.clone();
+        let licensing = licensing.clone();
+        async move {
+            let Err(not_entitled) = licensing.require_module(flag) else {
+                return next.run(request).await;
+            };
+            if matches!(auth, GateAuth::Actor) {
+                if let Err(denied) = extract_actor(request.headers(), &oidc).await {
+                    return denied.into_response();
+                }
+            }
+            system_handlers::licensing_error(not_entitled).into_response()
+        }
+    }))
+}
+
+/// Routes des modules soumis à un droit de licence (forge, radar, design, exec).
+fn module_routes(state: &AppState) -> Router<AppState> {
+    let forge_webhooks = Router::new().route(
+        "/v1/projects/{project_id}/webhooks/{provider}",
+        post(forge_handlers::receive_webhook),
+    );
+    let forge = Router::new()
+        .route(
+            "/v1/projects/{project_id}/repos/status",
+            get(forge_handlers::repos_status),
+        )
+        .route(
+            "/v1/projects/{project_id}/repos/{repo_id}/sync",
+            post(forge_handlers::trigger_manual_sync),
+        )
+        .route(
+            "/v1/projects/{project_id}/repos/process-jobs",
+            post(forge_handlers::process_jobs),
+        );
+    let radar = Router::new()
+        .route(
+            "/v1/projects/{project_id}/resources",
+            get(radar_handlers::list_resources),
+        )
+        .route(
+            "/v1/projects/{project_id}/resources/search",
+            get(radar_handlers::search_resources),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings",
+            get(radar_handlers::list_radar_findings),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/scan",
+            post(radar_handlers::scan_radar),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-resource",
+            post(radar_handlers::promote_finding_resource),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/promote-task",
+            post(radar_handlers::promote_finding_task),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/dismiss",
+            post(radar_handlers::dismiss_finding),
+        )
+        .route(
+            "/v1/projects/{project_id}/radar/findings/{finding_id}/export-markdown",
+            post(radar_handlers::export_finding_markdown),
+        );
+    let design = Router::new()
+        .route(
+            "/v1/projects/{project_id}/design/status",
+            get(design_handlers::design_status),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/files",
+            get(design_handlers::design_list_files),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/inspect",
+            post(design_handlers::design_inspect),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/screenshot",
+            post(design_handlers::design_screenshot),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/apply",
+            post(design_handlers::design_apply),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/lint",
+            post(design_handlers::design_lint),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/export-code",
+            post(design_handlers::design_export_code),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/import-figma",
+            post(design_handlers::design_import_figma),
+        )
+        .route(
+            "/v1/projects/{project_id}/design/raw",
+            post(design_handlers::design_call_raw),
+        );
+    // Moteur d'exécution de commandes distantes Zero Trust (V1.7.0)
+    let exec = Router::new()
+        .route(
+            "/v1/projects/{project_id}/exec",
+            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}",
+            get(exec_handlers::get_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}/approve",
+            post(exec_handlers::approve_exec_run),
+        )
+        .route(
+            "/v1/projects/{project_id}/exec/{run_id}/reject",
+            post(exec_handlers::reject_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec",
+            get(exec_handlers::list_exec_runs).post(exec_handlers::submit_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}",
+            get(exec_handlers::get_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}/approve",
+            post(exec_handlers::approve_exec_run),
+        )
+        .route(
+            "/api/projects/{project_id}/exec/{run_id}/reject",
+            post(exec_handlers::reject_exec_run),
+        );
+    Router::new()
+        .merge(module_gate(
+            state,
+            flags::MODULE_FORGE,
+            GateAuth::Signature,
+            forge_webhooks,
+        ))
+        .merge(module_gate(
+            state,
+            flags::MODULE_FORGE,
+            GateAuth::Actor,
+            forge,
+        ))
+        .merge(module_gate(
+            state,
+            flags::MODULE_RADAR,
+            GateAuth::Actor,
+            radar,
+        ))
+        .merge(module_gate(
+            state,
+            flags::MODULE_DESIGN,
+            GateAuth::Actor,
+            design,
+        ))
+        .merge(module_gate(
+            state,
+            flags::MODULE_EXEC,
+            GateAuth::Actor,
+            exec,
+        ))
 }
 
 async fn serve_openapi() -> Json<Value> {

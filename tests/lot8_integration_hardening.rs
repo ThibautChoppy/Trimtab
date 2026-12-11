@@ -659,7 +659,8 @@ async fn replication_worker_processes_due_retries_and_shuts_down_cleanly() {
 
     // 3. Le worker Tokio dépile automatiquement le retry et s'arrête proprement au signal shutdown
     let (tx, rx) = tokio::sync::watch::channel(false);
-    let handle = spawn_replication_worker(state.forge.clone(), Duration::from_millis(50), rx);
+    let handle =
+        spawn_replication_worker(state.forge.clone(), Duration::from_millis(50), rx, || true);
 
     let mut synced = false;
     for _ in 0..40 {

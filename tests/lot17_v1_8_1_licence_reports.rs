@@ -1,20 +1,31 @@
 //! Lot 17 (v1.8.1) : édition de licence, feature flags, onboarding et rapports automatiques.
 //!
 //! - Édition personnelle : rapport obligatoire et verrouillé (409), onboarding humain uniquement,
-//!   obligations annoncées au handshake MCP et dans le paquet JIT, rapport audité/vérifié/documenté,
-//!   faille refusée sur une URL d'issue publique.
+//!   obligations annoncées au handshake MCP et dans le paquet JIT, rapport audité, vérifié et
+//!   documenté, faille refusée sur une URL d'issue publique, contenu d'une faille réservé.
 //! - Édition commerciale : rapport coupé par défaut (403), activable par un administrateur.
+//! - Modules sous licence : 402 sur l'API et refus sur le MCP sans le droit correspondant.
+//! - OIDC : qui peut accepter les conditions, modifier un flag, lire une faille, la confirmer.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
+use axum::extract::State;
 use axum::http::{Method, Request, StatusCode};
-use axum::Router;
+use axum::routing::get;
+use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use http_body_util::BodyExt;
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use ring::rand::SystemRandom;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{json, Value};
 use tempfile::tempdir;
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use trimtab::api::{router, AppState};
@@ -24,7 +35,38 @@ use trimtab::pack::PackRegistry;
 use trimtab::security::OidcConfig;
 use trimtab::storage::Database;
 
-fn build_state(root: &Path, license: LicenseInfo) -> AppState {
+const ISSUE_42: &str = "https://github.com/ThibautChoppy/Trimtab/issues/42";
+const ADVISORY: &str =
+    "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-2345-cfgh-jmpq";
+const ROLES_CLAIM: &str = "urn:zitadel:iam:org:project:roles";
+
+/// Identité présentée par une requête de test.
+#[derive(Clone, Copy)]
+enum Caller<'a> {
+    /// Mode local : rôle et acteur déclarés par en-têtes.
+    Local {
+        actor: &'a str,
+        role: &'a str,
+    },
+    /// Mode OIDC : jeton porteur signé par le fournisseur d'identité de test.
+    Bearer(&'a str),
+    Anonymous,
+}
+
+const HUMAN: Caller<'static> = Caller::Local {
+    actor: "test-human",
+    role: "human",
+};
+const AGENT: Caller<'static> = Caller::Local {
+    actor: "test-agent",
+    role: "agent",
+};
+const OTHER_AGENT: Caller<'static> = Caller::Local {
+    actor: "autre-agent",
+    role: "agent",
+};
+
+fn build_state_with(root: &Path, license: LicenseInfo, oidc: OidcConfig) -> AppState {
     let packs_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
     let db_path = root.join("trimtab.db");
     let packs = Arc::new(PackRegistry::load_from_path(&packs_root).expect("packs"));
@@ -37,26 +79,33 @@ fn build_state(root: &Path, license: LicenseInfo) -> AppState {
         work_dir: root.join("work"),
         qdrant_url: "http://127.0.0.1:1".to_string(),
         llm_mode: "off".to_string(),
-        oidc: OidcConfig::default(),
+        oidc,
     });
     AppState::new(cfg, db, packs)
         .expect("state")
         .with_license(license)
 }
 
+fn build_state(root: &Path, license: LicenseInfo) -> AppState {
+    build_state_with(root, license, OidcConfig::default())
+}
+
 async fn send(
     app: &Router,
     method: Method,
     uri: &str,
-    role: &str,
+    caller: Caller<'_>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("x-trimtab-actor", format!("test-{role}"))
-        .header("x-trimtab-role", role)
-        .header("x-trimtab-session", "lot17");
+    let mut builder = Request::builder().method(method).uri(uri);
+    builder = match caller {
+        Caller::Local { actor, role } => builder
+            .header("x-trimtab-actor", actor)
+            .header("x-trimtab-role", role)
+            .header("x-trimtab-session", "lot17"),
+        Caller::Bearer(token) => builder.header("authorization", format!("Bearer {token}")),
+        Caller::Anonymous => builder,
+    };
     let req = match body {
         Some(v) => builder
             .header("content-type", "application/json")
@@ -72,17 +121,32 @@ async fn send(
     (status, parsed)
 }
 
-async fn mcp(app: &Router, method: &str, params: Value) -> Value {
+async fn mcp_as(app: &Router, caller: Caller<'_>, method: &str, params: Value) -> Value {
     let (st, resp) = send(
         app,
         Method::POST,
         "/mcp",
-        "agent",
+        caller,
         Some(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     resp
+}
+
+async fn mcp(app: &Router, method: &str, params: Value) -> Value {
+    mcp_as(app, AGENT, method, params).await
+}
+
+async fn tool(app: &Router, caller: Caller<'_>, name: &str, arguments: Value) -> (bool, Value) {
+    let resp = mcp_as(
+        app,
+        caller,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+    .await;
+    tool_payload(&resp)
 }
 
 fn tool_payload(resp: &Value) -> (bool, Value) {
@@ -96,14 +160,21 @@ fn report_args(kind: &str) -> Value {
     // Jetons factices assemblés à l'exécution : aucun motif de secret littéral dans le dépôt.
     let jwt = ["ey", "JhbGciOiJSUzI1NiJ9.ey", "JzdWIiOiJ4In0.c2lnbmF0dXJl"].concat();
     let bao = ["hvs", ".FAKEfakeFAKEfakeFAKEfake"].concat();
+    let lan = [10u8, 20, 30, 40].map(|o| o.to_string()).join(".");
     json!({
         "kind": kind,
         "title": "claim_task renvoie 500 avec une session vide",
         "component": "mcp",
         "steps_to_reproduce": "1. claim_task avec session_id vide\n2. lire la réponse",
         "actual": format!("HTTP 500 ; Authorization: Bearer {jwt}"),
-        "evidence": format!("OPENBAO_TOKEN={bao}")
+        "evidence": format!("OPENBAO_TOKEN={bao}\nGET http://{lan}:7420/mcp depuis /home/camille/trimtab")
     })
+}
+
+fn titled_report(title: &str) -> Value {
+    let mut args = report_args("bug");
+    args["title"] = json!(title);
+    args
 }
 
 #[tokio::test]
@@ -112,9 +183,11 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     let app = router(build_state(dir.path(), LicenseInfo::personal()));
 
     // Licence : édition personnelle, flags verrouillés, onboarding à faire.
-    let (st, ov) = send(&app, Method::GET, "/v1/system/licence", "human", None).await;
+    let (st, ov) = send(&app, Method::GET, "/v1/system/licence", HUMAN, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ov["edition"], "personal");
+    assert_eq!(ov["license_status"], "active");
+    assert_eq!(ov["auth_mode"], "local");
     assert_eq!(ov["onboarding"]["completed"], false);
     let bug_flag = ov["flags"]
         .as_array()
@@ -127,39 +200,67 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     assert_eq!(bug_flag["locked"], true);
 
     // Impossible de couper le rapport en édition personnelle, même pour un humain administrateur.
-    let (st, _) = send(
-        &app,
-        Method::PUT,
-        "/v1/system/flags/self_report.bugs",
-        "human",
-        Some(json!({ "enabled": false })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT);
+    for flag in ["self_report.bugs", "self_report.security"] {
+        let (st, refused) = send(
+            &app,
+            Method::PUT,
+            &format!("/v1/system/flags/{flag}"),
+            HUMAN,
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "flag_locked");
+    }
 
-    // Onboarding : refusé à un agent, accepté par un humain.
+    // Onboarding : refusé à un agent, accepté par un humain, jamais réécrit ensuite.
     let body = json!({ "terms_version": ov["onboarding"]["terms_version"] });
     let (st, _) = send(
         &app,
         Method::POST,
         "/v1/system/onboarding/accept",
-        "agent",
+        AGENT,
         Some(body.clone()),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/v1/system/onboarding/accept",
+        HUMAN,
+        Some(json!({ "terms_version": "0.0.1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, onb) = send(
         &app,
         Method::POST,
         "/v1/system/onboarding/accept",
-        "human",
-        Some(body),
+        HUMAN,
+        Some(body.clone()),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(onb["completed"], true);
+    assert_eq!(onb["accepted_by"], "test-human");
+    let other_human = Caller::Local {
+        actor: "autre-humain",
+        role: "human",
+    };
+    let (st, replay) = send(
+        &app,
+        Method::POST,
+        "/v1/system/onboarding/accept",
+        other_human,
+        Some(body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(replay, onb, "la première acceptation fait foi");
 
-    // MCP : obligations au handshake, outils exposés, règles JIT injectées.
+    // MCP : obligations au handshake, outils exposés, règles JIT injectées. Aucun outil MCP ne
+    // permet d'accepter les conditions ni de modifier un flag.
     let init = mcp(&app, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap_or("");
     assert!(instructions.contains("report_trimtab_issue"));
@@ -170,6 +271,7 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
+    assert_eq!(names.len(), 44, "catalogue MCP : {names:?}");
     for expected in [
         "report_trimtab_issue",
         "confirm_trimtab_report",
@@ -177,20 +279,26 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     ] {
         assert!(names.contains(&expected), "{expected} absent de tools/list");
     }
-    let created = mcp(
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains("onboarding") || n.contains("flag") || n.contains("licen")),
+        "un outil MCP touche à la licence : {names:?}"
+    );
+    let (_, task) = tool(
         &app,
-        "tools/call",
-        json!({ "name": "create_task", "arguments": { "project_id": "default", "title": "Essai lot 17" } }),
+        AGENT,
+        "create_task",
+        json!({ "project_id": "default", "title": "Essai lot 17" }),
     )
     .await;
-    let (_, task) = tool_payload(&created);
-    let ctx = mcp(
+    let (is_err, packet) = tool(
         &app,
-        "tools/call",
-        json!({ "name": "get_task_context", "arguments": { "project_id": "default", "task_id": task["id"] } }),
+        AGENT,
+        "get_task_context",
+        json!({ "project_id": "default", "task_id": task["id"] }),
     )
     .await;
-    let (is_err, packet) = tool_payload(&ctx);
     assert!(!is_err, "{packet}");
     let rule_ids: Vec<&str> = packet["rules"]
         .as_array()
@@ -201,63 +309,183 @@ async fn personal_edition_makes_self_report_mandatory_and_auditable() {
     assert!(rule_ids.contains(&"trimtab.self_report.bug"));
     assert!(rule_ids.contains(&"trimtab.self_report.security"));
 
-    // Rapport de bug : secrets masqués, vérifié, publication obligatoire.
-    let resp = mcp(
-        &app,
-        "tools/call",
-        json!({ "name": "report_trimtab_issue", "arguments": report_args("bug") }),
-    )
-    .await;
-    let (is_err, out) = tool_payload(&resp);
+    // Rapport de bug : secrets et détails d'installation masqués, vérifié, publication obligatoire.
+    let (is_err, out) = tool(&app, AGENT, "report_trimtab_issue", report_args("bug")).await;
     assert!(!is_err, "{out}");
     assert_eq!(out["report"]["status"], "verified");
+    assert_eq!(out["auto_published"], false);
     assert_eq!(out["publish"]["must_publish"], true);
-    let body_md = out["report"]["body_markdown"].as_str().expect("body");
-    assert!(
-        !body_md.contains("FAKEfakeFAKE"),
-        "jeton OpenBao non masqué"
+    assert_eq!(
+        out["publish"]["gh_command"],
+        "gh api --method POST repos/ThibautChoppy/Trimtab/issues --input trimtab-R-0001.json --jq .html_url"
     );
-    assert!(!body_md.contains("JhbGciOiJSUzI1NiJ9"), "JWT non masqué");
+    let body_md = out["report"]["body_markdown"].as_str().expect("body");
+    for leaked in ["FAKEfakeFAKE", "JhbGciOiJSUzI1NiJ9", "20.30.40", "camille"] {
+        assert!(!body_md.contains(leaked), "« {leaked} » non masqué");
+    }
+    assert!(body_md.contains("http://[IP]:7420/mcp") && body_md.contains("/home/[USER]/trimtab"));
+    let input: Value =
+        serde_json::from_str(out["publish"]["input_json"].as_str().expect("input_json"))
+            .expect("JSON de publication");
+    assert_eq!(input["body"], body_md);
+    assert_eq!(
+        input["title"],
+        "[auto] claim_task renvoie 500 avec une session vide"
+    );
     let bug_id = out["report"]["id"].as_str().expect("id").to_string();
+
+    // Détail : instructions tant que le rapport reste à publier.
+    let detail_uri = format!("/v1/system/reports/{bug_id}");
+    let (st, detail) = send(&app, Method::GET, &detail_uri, AGENT, None).await;
+    assert_eq!(st, StatusCode::OK, "{detail}");
+    assert_eq!(detail["publish"]["input_file"], "trimtab-R-0001.json");
+    let (is_err, via_mcp) = tool(
+        &app,
+        AGENT,
+        "list_trimtab_reports",
+        json!({ "report_id": bug_id }),
+    )
+    .await;
+    assert!(!is_err && via_mcp["body_markdown"] == detail["body_markdown"]);
+
+    // Confirmation : URL stricte, réservée à l'auteur ou à un administrateur, jamais écrasée.
+    let published_uri = format!("/v1/system/reports/{bug_id}/published");
+    for (caller, url, expected, code) in [
+        (
+            AGENT,
+            "https://exemple.invalid/issues/1",
+            StatusCode::BAD_REQUEST,
+            "invalid_report",
+        ),
+        (
+            AGENT,
+            "https://github.com/ThibautChoppy/Trimtab/issues/42/../../pulls",
+            StatusCode::BAD_REQUEST,
+            "invalid_report",
+        ),
+        (OTHER_AGENT, ISSUE_42, StatusCode::FORBIDDEN, "forbidden"),
+    ] {
+        let (st, refused) = send(
+            &app,
+            Method::POST,
+            &published_uri,
+            caller,
+            Some(json!({ "url": url })),
+        )
+        .await;
+        assert_eq!(st, expected, "{url} : {refused}");
+        assert_eq!(refused["error"], code);
+    }
     let (st, published) = send(
         &app,
         Method::POST,
-        &format!("/v1/system/reports/{bug_id}/published"),
-        "agent",
-        Some(json!({ "url": "https://github.com/ThibautChoppy/Trimtab/issues/42" })),
+        &published_uri,
+        AGENT,
+        Some(json!({ "url": ISSUE_42 })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{published}");
     assert_eq!(published["status"], "published");
+    let (st, again) = send(
+        &app,
+        Method::POST,
+        &published_uri,
+        AGENT,
+        Some(json!({ "url": ISSUE_42 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    let (st, conflict) = send(
+        &app,
+        Method::POST,
+        &published_uri,
+        AGENT,
+        Some(json!({ "url": "https://github.com/ThibautChoppy/Trimtab/issues/43" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(conflict["error"], "report_conflict");
+    let (_, detail) = send(&app, Method::GET, &detail_uri, AGENT, None).await;
+    assert!(detail["publish"].is_null());
+    assert_eq!(detail["published_url"], ISSUE_42);
 
     // Faille : canal privé uniquement, URL d'issue publique refusée.
     let (st, sec) = send(
         &app,
         Method::POST,
         "/v1/system/reports",
-        "agent",
+        AGENT,
         Some(report_args("security")),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(sec["publish"]["channel"], "github_security_advisory");
+    assert_eq!(
+        sec["publish"]["web_url"],
+        "https://github.com/ThibautChoppy/Trimtab/security/advisories/new"
+    );
     let sec_id = sec["report"]["id"].as_str().expect("id");
-    let (st, _) = send(
+    let sec_published = format!("/v1/system/reports/{sec_id}/published");
+    let (st, refused) = send(
         &app,
         Method::POST,
-        &format!("/v1/system/reports/{sec_id}/published"),
-        "agent",
+        &sec_published,
+        AGENT,
         Some(json!({ "url": "https://github.com/ThibautChoppy/Trimtab/issues/43" })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
 
-    let (st, list) = send(&app, Method::GET, "/v1/system/reports", "human", None).await;
+    // Le contenu de la faille n'est lisible ni par un autre agent, ni dans une liste.
+    let sec_uri = format!("/v1/system/reports/{sec_id}");
+    let (st, hidden) = send(&app, Method::GET, &sec_uri, OTHER_AGENT, None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(list["reports"].as_array().map(Vec::len), Some(2));
+    assert_eq!(hidden["restricted"], true);
+    assert!(hidden.get("body_markdown").is_none() && hidden["publish"].is_null());
+    assert!(!hidden.to_string().contains("claim_task"));
+    let (st, list) = send(&app, Method::GET, "/v1/system/reports", OTHER_AGENT, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list["publication_mode"], "agent");
+    let reports = list["reports"].as_array().expect("reports");
+    assert_eq!(reports.len(), 2);
+    assert!(reports.iter().all(|r| r.get("body_markdown").is_none()));
+    assert!(reports
+        .iter()
+        .any(|r| r["restricted"] == true && r["kind"] == "security"));
+    // En mode local, l'humain est administrateur : il lit le signalement et peut le confirmer.
+    let (_, full) = send(&app, Method::GET, &sec_uri, HUMAN, None).await;
+    assert_eq!(full["restricted"], false);
+    assert!(full["body_markdown"]
+        .as_str()
+        .is_some_and(|b| b.contains("Signalement privé")));
+    let (st, done) = send(
+        &app,
+        Method::POST,
+        &sec_published,
+        HUMAN,
+        Some(json!({ "url": ADVISORY })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["published_url"], ADVISORY);
 
-    let (_, health) = send(&app, Method::GET, "/healthz", "agent", None).await;
+    // Identifiants inconnus ou malformés : 404 sans écho de la saisie.
+    for id in ["trimtab-R-9999", "..%2F..%2Fetc", "trimtab-R-00x1"] {
+        let (st, missing) = send(
+            &app,
+            Method::GET,
+            &format!("/v1/system/reports/{id}"),
+            HUMAN,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{id} : {missing}");
+        assert_eq!(missing["error"], "report_not_found");
+    }
+
+    let (_, health) = send(&app, Method::GET, "/healthz", Caller::Anonymous, None).await;
     assert_eq!(health["licensing"]["edition"], "personal");
+    assert_eq!(health["licensing"]["license_status"], "active");
     assert_eq!(health["licensing"]["onboarding_completed"], true);
 }
 
@@ -270,11 +498,12 @@ async fn commercial_edition_keeps_self_report_off_until_an_admin_enables_it() {
         &app,
         Method::POST,
         "/v1/system/reports",
-        "agent",
+        AGENT,
         Some(report_args("bug")),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "report_disabled");
 
     let init = mcp(&app, "initialize", json!({})).await;
     assert!(init["result"].get("instructions").is_none());
@@ -284,7 +513,7 @@ async fn commercial_edition_keeps_self_report_off_until_an_admin_enables_it() {
         &app,
         Method::PUT,
         "/v1/system/flags/self_report.bugs",
-        "agent",
+        AGENT,
         Some(json!({ "enabled": true })),
     )
     .await;
@@ -293,7 +522,7 @@ async fn commercial_edition_keeps_self_report_off_until_an_admin_enables_it() {
         &app,
         Method::PUT,
         "/v1/system/flags/self_report.bugs",
-        "human",
+        HUMAN,
         Some(json!({ "enabled": true, "reason": "politique qualité" })),
     )
     .await;
@@ -304,32 +533,544 @@ async fn commercial_edition_keeps_self_report_off_until_an_admin_enables_it() {
         &app,
         Method::POST,
         "/v1/system/reports",
-        "agent",
+        AGENT,
         Some(report_args("bug")),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{out}");
     assert_eq!(out["publish"]["must_publish"], false);
 
-    // Le signalement des failles reste coupé tant qu'il n'est pas activé séparément.
+    // Le signalement des failles reste coupé tant qu'il n'est pas activé séparément : une
+    // faille déclarée est refusée, et un bug qui en a tout l'air ne part pas en public.
     let (st, _) = send(
         &app,
         Method::POST,
         "/v1/system/reports",
-        "agent",
+        AGENT,
         Some(report_args("security")),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, suspicious) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(titled_report("Contournement d'authentification sur /mcp")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{suspicious}");
+    assert_eq!(suspicious["error"], "invalid_report");
 
-    // Un module cœur n'est pas modifiable par un administrateur.
+    // Un module cœur n'est pas modifiable par un administrateur ; un flag inconnu est un 404.
     let (st, _) = send(
         &app,
         Method::PUT,
         "/v1/system/flags/module.exec",
-        "human",
+        HUMAN,
         Some(json!({ "enabled": false })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = send(
+        &app,
+        Method::PUT,
+        "/v1/system/flags/inconnu",
+        HUMAN,
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // L'administrateur peut recouper l'option : le rapport redevient refusé.
+    let (st, _) = send(
+        &app,
+        Method::PUT,
+        "/v1/system/flags/self_report.bugs",
+        HUMAN,
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(titled_report("Second rapport après coupure de l'option")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_looping_agent_is_rate_limited() {
+    let dir = tempdir().expect("tmp");
+    let app = router(build_state(dir.path(), LicenseInfo::personal()));
+    for n in 0..12 {
+        let (st, out) = send(
+            &app,
+            Method::POST,
+            "/v1/system/reports",
+            AGENT,
+            Some(titled_report(&format!("Rapport distinct numéro {n}"))),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{out}");
+    }
+    let (st, limited) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(titled_report("Rapport de trop dans la même heure")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{limited}");
+    assert_eq!(limited["error"], "rate_limited");
+    let (is_err, refused) = tool(
+        &app,
+        AGENT,
+        "report_trimtab_issue",
+        titled_report("Rapport de trop par le MCP"),
+    )
+    .await;
+    assert!(is_err, "{refused}");
+    let (_, list) = send(
+        &app,
+        Method::GET,
+        "/v1/system/reports?limit=500",
+        HUMAN,
+        None,
+    )
+    .await;
+    assert_eq!(list["reports"].as_array().map(Vec::len), Some(12));
+}
+
+/// Statut d'une route appelée par un humain local (les handlers gèrent ensuite leurs erreurs).
+async fn status_of(app: &Router, method: Method, uri: &str) -> (StatusCode, Value) {
+    let body = (method == Method::POST).then(|| json!({}));
+    send(app, method, uri, HUMAN, body).await
+}
+
+const MODULE_ROUTES: &[(&str, &str, &str)] = &[
+    ("exec", "GET", "/v1/projects/default/exec"),
+    ("exec", "GET", "/api/projects/default/exec"),
+    ("exec", "GET", "/v1/projects/default/exec/run-1"),
+    ("exec", "POST", "/v1/projects/default/exec/run-1/approve"),
+    ("radar", "GET", "/v1/projects/default/radar/findings"),
+    ("radar", "POST", "/v1/projects/default/radar/scan"),
+    ("radar", "GET", "/v1/projects/default/resources"),
+    (
+        "radar",
+        "GET",
+        "/v1/projects/default/resources/search?q=rust",
+    ),
+    ("forge", "GET", "/v1/projects/default/repos/status"),
+    ("forge", "POST", "/v1/projects/default/repos/process-jobs"),
+    ("forge", "POST", "/v1/projects/default/webhooks/github"),
+    ("design", "GET", "/v1/projects/default/design/status"),
+    ("design", "POST", "/v1/projects/default/design/lint"),
+];
+
+#[tokio::test]
+async fn licensed_modules_are_refused_without_their_entitlement() {
+    // Licence commerciale limitée au module design.
+    let dir = tempdir().expect("tmp");
+    let mut license = LicenseInfo::commercial("ACME");
+    license.entitlements = vec!["design".to_string()];
+    let app = router(build_state(dir.path(), license));
+
+    for (module, method, uri) in MODULE_ROUTES {
+        let method = Method::from_bytes(method.as_bytes()).expect("méthode");
+        let (st, body) = status_of(&app, method, uri).await;
+        if *module == "design" {
+            assert_ne!(st, StatusCode::PAYMENT_REQUIRED, "{uri} : {body}");
+        } else {
+            assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{uri} : {body}");
+            assert_eq!(body["error"], "not_entitled", "{uri}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains(&format!("'{module}'"))),
+                "{uri} : {body}"
+            );
+        }
+    }
+    // Même règle par le MCP.
+    for (name, arguments, licensed) in [
+        ("radar_list", json!({ "project_id": "default" }), false),
+        ("resources_list", json!({ "project_id": "default" }), false),
+        (
+            "resources_search",
+            json!({ "project_id": "default", "query": "rust" }),
+            false,
+        ),
+        ("exec_list", json!({ "project_id": "default" }), false),
+        ("design_status", json!({ "project_id": "default" }), true),
+    ] {
+        let (is_err, out) = tool(&app, AGENT, name, arguments).await;
+        let refused_by_licence = out["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("droit de licence"));
+        assert_eq!(is_err && refused_by_licence, !licensed, "{name} : {out}");
+    }
+    // Le cœur du produit ne dépend d'aucun droit.
+    let (st, _) = status_of(&app, Method::GET, "/v1/projects/default/tasks").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, overview) = status_of(&app, Method::GET, "/v1/system/licence").await;
+    assert_eq!(st, StatusCode::OK);
+    let exec_flag = overview["flags"]
+        .as_array()
+        .expect("flags")
+        .iter()
+        .find(|f| f["key"] == "module.exec")
+        .expect("module.exec");
+    assert_eq!(exec_flag["enabled"], false);
+    assert_eq!(exec_flag["source"], "not_entitled");
+
+    // Édition personnelle : tous les modules sont inclus.
+    let dir = tempdir().expect("tmp");
+    let app = router(build_state(dir.path(), LicenseInfo::personal()));
+    for (_, method, uri) in MODULE_ROUTES {
+        let method = Method::from_bytes(method.as_bytes()).expect("méthode");
+        let (st, body) = status_of(&app, method, uri).await;
+        assert_ne!(st, StatusCode::PAYMENT_REQUIRED, "{uri} : {body}");
+    }
+
+    // Licence expirée : les modules sous licence sont coupés, l'obligation de rapport demeure.
+    let dir = tempdir().expect("tmp");
+    let mut expired = LicenseInfo::personal();
+    expired.expires_at = Some("2000-01-01".to_string());
+    let app = router(build_state(dir.path(), expired));
+    for (_, method, uri) in MODULE_ROUTES {
+        let method = Method::from_bytes(method.as_bytes()).expect("méthode");
+        let (st, body) = status_of(&app, method, uri).await;
+        assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{uri} : {body}");
+    }
+    let (_, overview) = status_of(&app, Method::GET, "/v1/system/licence").await;
+    assert_eq!(overview["license_status"], "expired");
+    let (st, out) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        AGENT,
+        Some(report_args("bug")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{out}");
+}
+
+// --- OIDC ------------------------------------------------------------------------------------
+
+struct KeyMaterial {
+    pkcs8: Vec<u8>,
+    jwk: Value,
+}
+
+const KEY_ID: &str = "lot17";
+
+fn generate_ed25519_key() -> KeyMaterial {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("clé Ed25519");
+    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pkcs8");
+    let jwk = json!({
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "alg": "EdDSA",
+        "use": "sig",
+        "kid": KEY_ID,
+        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    });
+    KeyMaterial {
+        pkcs8: pkcs8.as_ref().to_vec(),
+        jwk,
+    }
+}
+
+async fn start_mock_idp(jwk: Value) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("écoute");
+    let issuer = format!("http://{}", listener.local_addr().expect("adresse"));
+    let app =
+        Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(|State((issuer, _)): State<(String, Value)>| async move {
+                    Json(json!({ "issuer": issuer, "jwks_uri": format!("{issuer}/keys") }))
+                }),
+            )
+            .route(
+                "/keys",
+                get(|State((_, jwk)): State<(String, Value)>| async move {
+                    Json(json!({ "keys": [jwk] }))
+                }),
+            )
+            .with_state((issuer.clone(), jwk));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    issuer
+}
+
+/// Jeton signé : `roles` alimente le claim de rôles, `groups` le claim de groupes.
+fn token(
+    key: &KeyMaterial,
+    issuer: &str,
+    subject: &str,
+    roles: &[&str],
+    groups: &[&str],
+) -> String {
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + 600;
+    let roles: serde_json::Map<String, Value> = roles
+        .iter()
+        .map(|r| ((*r).to_string(), json!({})))
+        .collect();
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some(KEY_ID.to_string());
+    encode(
+        &header,
+        &json!({
+            "iss": issuer,
+            "aud": "trimtab-api",
+            "sub": subject,
+            "preferred_username": subject,
+            "exp": exp,
+            ROLES_CLAIM: roles,
+            "groups": groups,
+        }),
+        &EncodingKey::from_ed_der(&key.pkcs8),
+    )
+    .expect("signature")
+}
+
+#[tokio::test]
+async fn oidc_decides_who_may_accept_toggle_read_and_confirm() {
+    let key = generate_ed25519_key();
+    let issuer = start_mock_idp(key.jwk.clone()).await;
+    let oidc = OidcConfig {
+        enabled: true,
+        issuer_url: Some(issuer.clone()),
+        audience: Some("trimtab-api".to_string()),
+        role_claim: ROLES_CLAIM.to_string(),
+        ..OidcConfig::default()
+    };
+    let dir = tempdir().expect("tmp");
+    let app = router(build_state_with(
+        dir.path(),
+        LicenseInfo::commercial("ACME"),
+        oidc,
+    ));
+
+    let admin = token(&key, &issuer, "alice", &["human"], &["Administrateur"]);
+    let human = token(&key, &issuer, "bob", &["human"], &["equipe"]);
+    let agent = token(&key, &issuer, "bot-a", &["agent"], &[]);
+    let other_agent = token(&key, &issuer, "bot-b", &["agent"], &[]);
+    // Élévations tentées : agent déclaré administrateur, et jeton portant les deux rôles.
+    let agent_in_admin_group = token(&key, &issuer, "bot-c", &["agent"], &["administrateur"]);
+    let both_roles = token(
+        &key,
+        &issuer,
+        "bot-d",
+        &["human", "agent", "administrateur"],
+        &["administrateur"],
+    );
+    let rogue_key = generate_ed25519_key();
+    let forged = token(
+        &rogue_key,
+        &issuer,
+        "alice",
+        &["human"],
+        &["administrateur"],
+    );
+
+    // Sans jeton, ou avec un jeton forgé : 401 partout, y compris sur les routes de modules
+    // (un anonyme n'apprend rien de la licence) et quel que soit l'en-tête de rôle déclaré.
+    let flag_uri = "/v1/system/flags/self_report.bugs";
+    let routes: &[(Method, &str)] = &[
+        (Method::GET, "/v1/system/licence"),
+        (Method::POST, "/v1/system/onboarding/accept"),
+        (Method::PUT, flag_uri),
+        (Method::GET, "/v1/system/reports"),
+        (Method::POST, "/v1/system/reports"),
+        (Method::GET, "/v1/system/reports/trimtab-R-0001"),
+        (Method::POST, "/v1/system/reports/trimtab-R-0001/published"),
+        (Method::GET, "/v1/projects/default/exec"),
+        (Method::GET, "/v1/projects/default/radar/findings"),
+        (Method::GET, "/v1/projects/default/repos/status"),
+        (Method::GET, "/v1/projects/default/design/status"),
+    ];
+    for (method, uri) in routes {
+        for caller in [
+            Caller::Anonymous,
+            Caller::Bearer(&forged),
+            Caller::Local {
+                actor: "intrus",
+                role: "human",
+            },
+        ] {
+            // Corps valide pour chaque route : le refus vient bien de l'authentification.
+            let body = (*method != Method::GET).then(|| {
+                json!({ "enabled": true, "terms_version": "1.8.1", "url": ISSUE_42, "kind": "bug" })
+            });
+            let (st, _) = send(&app, method.clone(), uri, caller, body).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+    }
+
+    // Module hors licence : un anonyme reçoit 401 et n'apprend rien de la licence ; seul un
+    // appelant authentifié voit le 402.
+    let limited_dir = tempdir().expect("tmp");
+    let mut limited = LicenseInfo::commercial("ACME");
+    limited.entitlements = vec!["design".to_string()];
+    let limited_oidc = OidcConfig {
+        enabled: true,
+        issuer_url: Some(issuer.clone()),
+        audience: Some("trimtab-api".to_string()),
+        role_claim: ROLES_CLAIM.to_string(),
+        ..OidcConfig::default()
+    };
+    let limited_app = router(build_state_with(limited_dir.path(), limited, limited_oidc));
+    for uri in [
+        "/v1/projects/default/exec",
+        "/v1/projects/default/radar/findings",
+        "/v1/projects/default/repos/status",
+    ] {
+        for caller in [Caller::Anonymous, Caller::Bearer(&forged)] {
+            let (st, body) = send(&limited_app, Method::GET, uri, caller, None).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{uri} : {body}");
+            assert!(!body.to_string().contains("licence"), "{uri} : {body}");
+        }
+        let (st, body) = send(&limited_app, Method::GET, uri, Caller::Bearer(&agent), None).await;
+        assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{uri} : {body}");
+    }
+
+    // Vue licence : identifiant de licence et droits d'administration selon le groupe.
+    let (st, as_admin) = send(
+        &app,
+        Method::GET,
+        "/v1/system/licence",
+        Caller::Bearer(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(as_admin["viewer"]["is_admin"], true);
+    assert_eq!(as_admin["auth_mode"], "oidc");
+    for token in [&human, &agent, &agent_in_admin_group, &both_roles] {
+        let (_, overview) = send(
+            &app,
+            Method::GET,
+            "/v1/system/licence",
+            Caller::Bearer(token),
+            None,
+        )
+        .await;
+        assert_eq!(overview["viewer"]["is_admin"], false, "{overview}");
+    }
+
+    // Conditions d'usage : un humain, même hors groupe administrateur ; jamais un agent.
+    let terms = json!({ "terms_version": as_admin["onboarding"]["terms_version"] });
+    for token in [&agent, &agent_in_admin_group, &both_roles] {
+        let (st, _) = send(
+            &app,
+            Method::POST,
+            "/v1/system/onboarding/accept",
+            Caller::Bearer(token),
+            Some(terms.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    let (st, accepted) = send(
+        &app,
+        Method::POST,
+        "/v1/system/onboarding/accept",
+        Caller::Bearer(&human),
+        Some(terms),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["accepted_by"], "bob");
+
+    // Activation du rapport en édition commerciale : groupe administrateur uniquement.
+    for token in [&human, &agent, &agent_in_admin_group, &both_roles] {
+        let (st, refused) = send(
+            &app,
+            Method::PUT,
+            flag_uri,
+            Caller::Bearer(token),
+            Some(json!({ "enabled": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{refused}");
+        let (st, _) = send(
+            &app,
+            Method::POST,
+            "/v1/system/reports",
+            Caller::Bearer(&agent),
+            Some(report_args("bug")),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "le rapport doit rester coupé");
+    }
+    for flag in ["self_report.bugs", "self_report.security"] {
+        let (st, enabled) = send(
+            &app,
+            Method::PUT,
+            &format!("/v1/system/flags/{flag}"),
+            Caller::Bearer(&admin),
+            Some(json!({ "enabled": true, "reason": "politique qualité" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{enabled}");
+    }
+
+    // Une faille signalée par un agent : contenu réservé à son auteur et à l'administrateur.
+    let (st, sec) = send(
+        &app,
+        Method::POST,
+        "/v1/system/reports",
+        Caller::Bearer(&agent),
+        Some(report_args("security")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{sec}");
+    assert_eq!(sec["report"]["created_by"], "bot-a");
+    let sec_id = sec["report"]["id"].as_str().expect("id");
+    let detail_uri = format!("/v1/system/reports/{sec_id}");
+    for token in [&human, &other_agent, &agent_in_admin_group] {
+        let (st, hidden) = send(&app, Method::GET, &detail_uri, Caller::Bearer(token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hidden["restricted"], true, "{hidden}");
+        assert!(hidden.get("body_markdown").is_none() && hidden["publish"].is_null());
+        let (st, _) = send(
+            &app,
+            Method::POST,
+            &format!("{detail_uri}/published"),
+            Caller::Bearer(token),
+            Some(json!({ "url": ADVISORY })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    for token in [&agent, &admin] {
+        let (_, full) = send(&app, Method::GET, &detail_uri, Caller::Bearer(token), None).await;
+        assert_eq!(full["restricted"], false);
+        assert!(full["publish"]["gh_command"]
+            .as_str()
+            .is_some_and(|c| c.contains("security-advisories/reports")));
+    }
+    let (st, done) = send(
+        &app,
+        Method::POST,
+        &format!("{detail_uri}/published"),
+        Caller::Bearer(&admin),
+        Some(json!({ "url": ADVISORY })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["published_by"], "alice");
 }

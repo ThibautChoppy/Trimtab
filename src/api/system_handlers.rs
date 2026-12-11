@@ -11,7 +11,7 @@ use crate::api::AppState;
 use crate::licensing::LicensingError;
 use crate::reporting::{ReportDraft, ReportError};
 
-fn licensing_error(err: LicensingError) -> ApiErrorResponse {
+pub(crate) fn licensing_error(err: LicensingError) -> ApiErrorResponse {
     let (status, code) = match &err {
         LicensingError::UnknownFlag(_) => (StatusCode::NOT_FOUND, "unknown_flag"),
         LicensingError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
@@ -30,8 +30,11 @@ fn licensing_error(err: LicensingError) -> ApiErrorResponse {
 pub(crate) fn report_error(err: ReportError) -> ApiErrorResponse {
     let (status, code) = match &err {
         ReportError::Disabled(_) => (StatusCode::FORBIDDEN, "report_disabled"),
+        ReportError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
         ReportError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_report"),
         ReportError::NotFound(_) => (StatusCode::NOT_FOUND, "report_not_found"),
+        ReportError::Conflict(_) => (StatusCode::CONFLICT, "report_conflict"),
+        ReportError::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         ReportError::Licensing(_) | ReportError::Storage(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "storage_error")
         }
@@ -103,16 +106,41 @@ const fn default_limit() -> usize {
     50
 }
 
+/// `GET /v1/system/reports` : derniers rapports, sans leur corps. Le contenu d'un signalement
+/// de sécurité est réservé à son auteur et aux administrateurs.
 pub async fn list_reports(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ReportListQuery>,
 ) -> Result<Json<Value>, ApiErrorResponse> {
-    let _actor = extract_actor(&headers, &state.oidc).await?;
-    let reports = state.reporting.list(q.limit).map_err(report_error)?;
-    Ok(Json(json!({ "reports": reports })))
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    let reports = state
+        .reporting
+        .list(&actor, q.limit)
+        .map_err(report_error)?;
+    Ok(Json(json!({
+        "publication_mode": state.reporting.publication_mode(),
+        "reports": reports
+    })))
 }
 
+/// `GET /v1/system/reports/{report_id}` : rapport complet et, s'il reste à publier, ses
+/// instructions de publication.
+pub async fn get_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(report_id): Path<String>,
+) -> Result<Json<Value>, ApiErrorResponse> {
+    let actor = extract_actor(&headers, &state.oidc).await?;
+    let detail = state
+        .reporting
+        .detail(&actor, &report_id)
+        .map_err(report_error)?;
+    Ok(Json(json!(detail)))
+}
+
+/// `POST /v1/system/reports` : audite, vérifie et documente un rapport ; le publie aussitôt si
+/// l'utilisateur a confié son jeton GitHub à l'instance.
 pub async fn submit_report(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -121,7 +149,8 @@ pub async fn submit_report(
     let actor = extract_actor(&headers, &state.oidc).await?;
     let outcome = state
         .reporting
-        .submit(&actor, draft)
+        .submit_and_publish(&actor, draft)
+        .await
         .map_err(report_error)?;
     Ok((StatusCode::CREATED, Json(json!(outcome))))
 }
@@ -131,6 +160,8 @@ pub struct PublishedBody {
     pub url: String,
 }
 
+/// `POST /v1/system/reports/{report_id}/published` : enregistre l'URL GitHub du rapport publié
+/// (auteur du rapport ou administrateur).
 pub async fn confirm_report_published(
     State(state): State<AppState>,
     headers: HeaderMap,

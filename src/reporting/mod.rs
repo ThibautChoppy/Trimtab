@@ -1,33 +1,125 @@
 //! Rapports automatiques sur Trimtab lui-même (V1.8.1).
 //!
 //! Chaîne **auditée → vérifiée → documentée** avant toute publication :
-//! 1. *Audit* : chaque champ passe par le filtre anti-fuite (`exec::redact`), est borné en taille
-//!    et nettoyé des caractères de contrôle ; le nombre de masquages est conservé.
-//! 2. *Vérification* : étapes de reproduction et comportement observé obligatoires, version de
-//!    Trimtab identique à celle qui tourne, empreinte SHA-256 anti-doublon.
-//! 3. *Documentation* : corps Markdown aligné sur `.github/ISSUE_TEMPLATE/bug.yml`, prêt à publier.
+//! 1. *Audit* : chaque champ est débarrassé des caractères de contrôle, passe par le filtre
+//!    anti-fuite de secrets ([`crate::exec::redact`]) puis par le filtre de confidentialité
+//!    ([`privacy`] : IP, hôtes, e-mails, comptes), et est borné en taille.
+//! 2. *Vérification* : étapes de reproduction et comportement observé exigés, version identique à
+//!    celle en service, empreinte SHA-256 anti-doublon, quota anti-rafale. Un bug dont le texte
+//!    évoque une faille est requalifié vers le canal privé.
+//! 3. *Documentation* : corps Markdown inerte (chaque champ fourni par l'agent est cité dans un
+//!    bloc de code), prêt à publier.
 //!
-//! La publication est faite par l'agent de l'utilisateur, avec **sa propre identité GitHub**
-//! (`gh` ou lien pré-rempli) : l'instance ne détient aucun jeton. Une faille de sécurité ne part
-//! **jamais** en issue publique : elle passe par un GitHub Security Advisory privé.
+//! La publication se fait avec **l'identité GitHub de l'utilisateur** : par son agent (`gh`, ou
+//! formulaire pré-rempli), ou par l'instance s'il lui a confié son propre jeton ([`github`]).
+//! Aucun jeton du mainteneur n'existe nulle part. Une faille ne part **jamais** en issue
+//! publique : elle passe par un GitHub Security Advisory privé.
 
-use rusqlite::{params, OptionalExtension, Row};
+pub mod github;
+pub mod privacy;
+
+use std::fmt::Write as _;
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::domain::{ActorContext, JitRule, TaskContextPacket};
 use crate::exec::redact::{redact_secrets, truncate_utf8_bytes, REDACTED_MARKER};
 use crate::licensing::flags::{SELF_REPORT_BUGS, SELF_REPORT_SECURITY};
-use crate::licensing::{LicensingEngine, LicensingError, REPORT_REPOSITORY};
+use crate::licensing::{Edition, LicensingEngine, LicensingError, REPORT_REPOSITORY};
 use crate::pack::RuleLevel;
 use crate::storage::{Database, StorageError};
 
-const MAX_TITLE_BYTES: usize = 160;
-const MAX_FIELD_BYTES: usize = 8 * 1024;
-const MAX_EVIDENCE_BYTES: usize = 16 * 1024;
+use github::GithubPublisher;
+use privacy::scrub_private_details;
+
+const MAX_TITLE_BYTES: usize = 120;
+const MIN_TITLE_CHARS: usize = 8;
+const MIN_STEPS_CHARS: usize = 10;
+const MAX_COMPONENT_BYTES: usize = 32;
+const MAX_SUMMARY_BYTES: usize = 2 * 1024;
+const MAX_STEPS_BYTES: usize = 4 * 1024;
+const MAX_EXPECTED_BYTES: usize = 2 * 1024;
+const MAX_ACTUAL_BYTES: usize = 4 * 1024;
+const MAX_EVIDENCE_BYTES: usize = 8 * 1024;
+const MAX_ENVIRONMENT_BYTES: usize = 1024;
+const MAX_REFERENCE_BYTES: usize = 96;
+/// Un champ brut est d'abord coupé à ce multiple de sa limite : le travail des filtres reste
+/// borné, sans qu'un secret coupé au ras de la limite finale échappe au masquage.
+const RAW_INPUT_FACTOR: usize = 4;
 /// Longueur maximale d'un lien `issues/new` pré-rempli (limite pratique des navigateurs).
 const MAX_PREFILLED_URL: usize = 7_500;
+/// Quota anti-rafale : rapports enregistrés par heure, tous statuts confondus.
+const MAX_REPORTS_PER_HOUR: i64 = 12;
+/// Quota de rapports publiables par jour : protège le dépôt public d'un agent en boucle.
+const MAX_PUBLISHABLE_PER_DAY: i64 = 20;
+/// Rapports refusés ou en doublon conservés pour l'historique ; les plus anciens sont purgés.
+const MAX_UNPUBLISHABLE_KEPT: i64 = 200;
+const MAX_LISTED: usize = 200;
+
+const ID_PREFIX: &str = "trimtab-R-";
+const AUTO_TITLE_PREFIX: &str = "[auto] ";
+const UNKNOWN_COMPONENT: &str = "inconnu";
+const RESTRICTED_TITLE: &str = "Signalement de sécurité (contenu réservé aux administrateurs)";
+/// Formulaire d'issue qui reçoit les rapports (`.github/ISSUE_TEMPLATE/`), et son champ de corps.
+const ISSUE_FORM_TEMPLATE: &str = "rapport-automatique.yml";
+const ISSUE_FORM_BODY_FIELD: &str = "rapport";
+const BUG_LABELS: &[&str] = &["bug", "auto-report"];
+
+/// Vocabulaire qui signale une faille plutôt qu'un bug : `(terme, mot entier exigé)`. Comparé en
+/// minuscules, en début de mot. Volontairement court : un faux positif ne coûte qu'un renvoi
+/// avec `confirmed_not_security`, un faux négatif publierait une faille.
+const VULNERABILITY_TERMS: &[(&str, bool)] = &[
+    ("vulnérab", false),
+    ("vulnerab", false),
+    ("faille", false),
+    ("exploit", true),
+    ("exploits", true),
+    ("exploitable", true),
+    ("injection", false),
+    ("xss", true),
+    ("csrf", true),
+    ("ssrf", true),
+    ("rce", true),
+    ("cve-", false),
+    ("path traversal", false),
+    ("directory traversal", false),
+    ("traversée de répertoire", false),
+    ("bypass", false),
+    ("contournement d'auth", false),
+    ("contourner l'auth", false),
+    ("élévation de privil", false),
+    ("escalade de privil", false),
+    ("privilege escalation", false),
+    ("fuite de secret", false),
+    ("fuite de jeton", false),
+    ("secret leak", false),
+    ("token leak", false),
+    ("usurpation", false),
+    ("sans authentification", false),
+    ("unauthenticated", false),
+    ("déni de service", false),
+    ("denial of service", false),
+];
+
+const REPORT_COLUMNS: &str = "id, kind, status, fingerprint, title, component, severity, \
+    trimtab_version, edition, body_markdown, redactions, audit_json, project_id, task_id, \
+    duplicate_of, created_by, created_at, published_url, published_by, published_at";
+/// Mêmes colonnes sans le corps ni l'audit : une liste n'a pas à transporter 20 Ko par ligne.
+const SUMMARY_COLUMNS: &str = "id, kind, status, fingerprint, title, component, severity, \
+    trimtab_version, edition, '' AS body_markdown, redactions, 'null' AS audit_json, project_id, \
+    task_id, duplicate_of, created_by, created_at, published_url, published_by, published_at";
+
+/// Les deux requêtes de quota passent par l'index `(status, created_at)`.
+const COUNT_LAST_HOUR_SQL: &str = "SELECT COUNT(1) FROM trimtab_reports
+     WHERE status IN ('verified', 'published', 'rejected', 'duplicate')
+       AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')";
+const COUNT_PUBLISHABLE_LAST_DAY_SQL: &str = "SELECT COUNT(1) FROM trimtab_reports
+     WHERE status IN ('verified', 'published')
+       AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')";
 
 #[derive(Debug, Error)]
 pub enum ReportError {
@@ -41,6 +133,12 @@ pub enum ReportError {
     Invalid(String),
     #[error("rapport introuvable : '{0}'")]
     NotFound(String),
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    RateLimited(String),
 }
 
 impl From<rusqlite::Error> for ReportError {
@@ -63,6 +161,7 @@ impl ReportKind {
             Self::Security => "security",
         }
     }
+
     pub fn from_str_slug(raw: &str) -> Option<Self> {
         match raw.trim() {
             "bug" => Some(Self::Bug),
@@ -70,10 +169,34 @@ impl ReportKind {
             _ => None,
         }
     }
+
+    /// Type relu en base : toute valeur inattendue retombe sur le canal privé.
+    fn from_db(raw: &str) -> Self {
+        match raw {
+            "bug" => Self::Bug,
+            _ => Self::Security,
+        }
+    }
+
     const fn flag(self) -> &'static str {
         match self {
             Self::Bug => SELF_REPORT_BUGS,
             Self::Security => SELF_REPORT_SECURITY,
+        }
+    }
+
+    const fn channel(self) -> &'static str {
+        match self {
+            Self::Bug => "github_issue",
+            Self::Security => "github_security_advisory",
+        }
+    }
+
+    /// Chemin de l'API REST GitHub, sous `repos/<dépôt>/`.
+    pub(crate) const fn api_path(self) -> &'static str {
+        match self {
+            Self::Bug => "issues",
+            Self::Security => "security-advisories/reports",
         }
     }
 }
@@ -96,6 +219,7 @@ impl ReportSeverity {
             Self::Critical => "critical",
         }
     }
+
     pub fn from_str_slug(raw: &str) -> Option<Self> {
         match raw.trim() {
             "low" => Some(Self::Low),
@@ -125,12 +249,14 @@ impl ReportStatus {
             Self::Published => "published",
         }
     }
+
+    /// Statut relu en base : toute valeur inattendue rend le rapport non publiable.
     fn from_db(raw: &str) -> Self {
         match raw {
-            "rejected" => Self::Rejected,
+            "verified" => Self::Verified,
             "duplicate" => Self::Duplicate,
             "published" => Self::Published,
-            _ => Self::Verified,
+            _ => Self::Rejected,
         }
     }
 }
@@ -156,17 +282,26 @@ pub struct ReportDraft {
     pub evidence: String,
     #[serde(default)]
     pub environment: String,
-    /// Version de Trimtab observée par l'agent (`/healthz`) ; doit être la version courante.
+    /// Version de Trimtab observée par l'agent (`/healthz`) ; doit être la version en service.
     pub trimtab_version: Option<String>,
     pub project_id: Option<String>,
     pub task_id: Option<String>,
+    /// À `true`, l'auteur certifie qu'un bug dont le texte évoque une faille n'en est pas une.
+    #[serde(default)]
+    pub confirmed_not_security: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportAudit {
+    /// Total des masquages appliqués (secrets et détails d'installation).
     pub redactions: u32,
+    pub secrets_masked: u32,
+    pub private_details_masked: u32,
     pub truncated_fields: Vec<&'static str>,
     pub checks: Vec<ReportCheck>,
+    /// Terme qui a fait requalifier un bug en signalement privé, le cas échéant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerouted_by: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,9 +322,12 @@ pub struct TrimtabReport {
     pub severity: String,
     pub trimtab_version: String,
     pub edition: String,
+    /// Corps prêt à publier ; absent des listes et des signalements réservés.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub body_markdown: String,
     pub redactions: i64,
-    pub audit: serde_json::Value,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub audit: Value,
     pub project_id: Option<String>,
     pub task_id: Option<String>,
     pub duplicate_of: Option<String>,
@@ -198,17 +336,30 @@ pub struct TrimtabReport {
     pub published_url: Option<String>,
     pub published_by: Option<String>,
     pub published_at: Option<String>,
+    /// `true` quand le lecteur n'a pas le droit de lire le contenu d'un signalement de sécurité.
+    pub restricted: bool,
 }
 
-/// Instructions de publication renvoyées à l'agent.
+/// Instructions de publication renvoyées à l'agent de l'utilisateur.
 #[derive(Debug, Clone, Serialize)]
 pub struct PublishInstructions {
     pub channel: &'static str,
     pub repository: &'static str,
-    /// Lien web pré-rempli (issue) ou formulaire d'advisory privé.
+    /// Formulaire GitHub à ouvrir dans un navigateur (issue, ou advisory privé pour une faille).
     pub web_url: String,
-    /// Commande `gh` à exécuter avec l'identité GitHub de l'utilisateur (corps lu sur stdin).
+    /// `true` si `web_url` contient déjà le corps ; sinon coller `report.body_markdown`.
+    pub web_url_prefilled: bool,
+    /// Commande constante : aucune donnée du rapport n'y figure, tout est dans `input_json`.
     pub gh_command: String,
+    /// Fichier lu par `gh_command`.
+    pub input_file: String,
+    /// Encodage attendu de `input_file` : le contenu est en ASCII pur, donc valide tel quel en
+    /// UTF-8 ; un fichier UTF-16 (redirection PowerShell par défaut) serait refusé par `gh`.
+    pub input_encoding: &'static str,
+    /// Contenu exact à écrire dans `input_file`.
+    pub input_json: String,
+    /// Champ de la réponse GitHub qui porte l'URL à confirmer (`gh_command` l'affiche).
+    pub result_url_field: &'static str,
     pub labels: Vec<&'static str>,
     pub must_publish: bool,
     pub then: &'static str,
@@ -219,23 +370,107 @@ pub struct ReportOutcome {
     pub report: TrimtabReport,
     pub audit: ReportAudit,
     pub publish: Option<PublishInstructions>,
+    /// `true` quand l'instance a publié elle-même, avec le jeton GitHub de l'utilisateur.
+    pub auto_published: bool,
+    /// Raison pour laquelle la publication par l'instance a échoué, le cas échéant.
+    pub publish_error: Option<String>,
     pub message: String,
+}
+
+/// Rapport et, s'il reste à publier, ses instructions (`GET /v1/system/reports/{id}`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportDetail {
+    #[serde(flatten)]
+    pub report: TrimtabReport,
+    pub publish: Option<PublishInstructions>,
 }
 
 #[derive(Clone)]
 pub struct ReportingEngine {
     db: Database,
     licensing: LicensingEngine,
+    publisher: Option<GithubPublisher>,
 }
 
 impl ReportingEngine {
+    /// Moteur sans publication par l'instance : c'est l'agent de l'utilisateur qui publie.
     pub fn new(db: Database, licensing: LicensingEngine) -> Self {
-        Self { db, licensing }
+        Self {
+            db,
+            licensing,
+            publisher: None,
+        }
     }
 
-    /// Indique si le rapport d'un type est actif (édition + flags).
+    /// Autorise l'instance à publier elle-même quand l'utilisateur lui a confié son jeton.
+    pub fn with_publisher(mut self, publisher: GithubPublisher) -> Self {
+        self.publisher = Some(publisher);
+        self
+    }
+
+    /// Remplace la licence en conservant le reste de la configuration.
+    pub fn with_licensing(mut self, licensing: LicensingEngine) -> Self {
+        self.licensing = licensing;
+        self
+    }
+
+    /// Indique si le rapport d'un type est actif (édition + flags). En cas de doute sur un flag
+    /// facultatif (base illisible), rien ne part ; l'obligation de l'édition personnelle, elle,
+    /// ne dépend pas de la base.
     pub fn is_active(&self, kind: ReportKind) -> bool {
         self.licensing.is_enabled(kind.flag()).unwrap_or(false)
+    }
+
+    /// `instance_api` si l'instance publie avec le jeton de l'utilisateur, `agent` sinon.
+    pub fn publication_mode(&self) -> &'static str {
+        if self
+            .publisher
+            .as_ref()
+            .is_some_and(GithubPublisher::is_configured)
+        {
+            "instance_api"
+        } else {
+            "agent"
+        }
+    }
+
+    fn ensure_active(&self, kind: ReportKind) -> Result<(), ReportError> {
+        if self.is_active(kind) {
+            return Ok(());
+        }
+        Err(ReportError::Disabled(format!(
+            "le rapport automatique '{}' est désactivé sur cette instance (édition commerciale : activable par le groupe '{}')",
+            kind.as_str(),
+            self.licensing.admin_group()
+        )))
+    }
+
+    /// Un bug dont le texte évoque une faille part vers le canal privé, sauf si son auteur
+    /// certifie le contraire.
+    fn route(
+        &self,
+        requested: ReportKind,
+        fields: &AuditedFields,
+        confirmed_not_security: bool,
+    ) -> Result<(ReportKind, Option<&'static str>), ReportError> {
+        if requested == ReportKind::Security || confirmed_not_security {
+            return Ok((requested, None));
+        }
+        let Some(term) = find_vulnerability_term(&[
+            &fields.title,
+            &fields.summary,
+            &fields.steps,
+            &fields.expected,
+            &fields.actual,
+        ]) else {
+            return Ok((requested, None));
+        };
+        if self.is_active(ReportKind::Security) {
+            return Ok((ReportKind::Security, Some(term)));
+        }
+        Err(ReportError::Invalid(format!(
+            "le texte évoque une faille (« {term} ») et le signalement privé des failles est désactivé sur cette instance : suis SECURITY.md, ou renvoie le rapport avec confirmed_not_security=true s'il s'agit d'un simple bug"
+        )))
     }
 
     /// Audite, vérifie et documente un rapport, puis l'enregistre.
@@ -244,69 +479,36 @@ impl ReportingEngine {
         actor: &ActorContext,
         draft: ReportDraft,
     ) -> Result<ReportOutcome, ReportError> {
-        let kind = draft
+        let requested = draft
             .kind
             .as_deref()
-            .map(|k| {
-                ReportKind::from_str_slug(k).ok_or_else(|| {
-                    ReportError::Invalid(format!("type inconnu : '{k}' (bug|security)"))
+            .and_then(ReportKind::from_str_slug)
+            .ok_or_else(|| {
+                ReportError::Invalid("champ 'kind' requis : bug ou security".to_string())
+            })?;
+        self.ensure_active(requested)?;
+        let severity = draft
+            .severity
+            .as_deref()
+            .map(|raw| {
+                ReportSeverity::from_str_slug(raw).ok_or_else(|| {
+                    ReportError::Invalid(
+                        "sévérité inconnue : low, medium, high ou critical".to_string(),
+                    )
                 })
             })
-            .transpose()?
-            .unwrap_or(ReportKind::Bug);
-        if !self.is_active(kind) {
-            return Err(ReportError::Disabled(format!(
-                "le rapport automatique '{}' est désactivé sur cette instance (édition commerciale : activable par le groupe '{}')",
-                kind.as_str(),
-                self.licensing.admin_group()
-            )));
-        }
-        let severity = match draft.severity.as_deref() {
-            Some(raw) => ReportSeverity::from_str_slug(raw).ok_or_else(|| {
-                ReportError::Invalid(format!(
-                    "sévérité inconnue : '{raw}' (low|medium|high|critical)"
-                ))
-            })?,
-            None if kind == ReportKind::Security => ReportSeverity::High,
-            None => ReportSeverity::Medium,
-        };
+            .transpose()?;
+        let project_id = clean_reference("project_id", draft.project_id.as_deref())?;
+        let task_id = clean_reference("task_id", draft.task_id.as_deref())?;
 
-        // 1. Audit : masquage des secrets, bornes, caractères de contrôle.
-        let mut redactions: u32 = 0;
-        let mut truncated: Vec<&'static str> = Vec::new();
-        let mut clean = |name: &'static str, raw: &str, max: usize| -> String {
-            let sanitized: String = raw
-                .chars()
-                .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-                .collect();
-            let redacted = redact_secrets(sanitized.trim());
-            let added = redacted
-                .matches(REDACTED_MARKER)
-                .count()
-                .saturating_sub(sanitized.matches(REDACTED_MARKER).count());
-            redactions = redactions.saturating_add(u32::try_from(added).unwrap_or(u32::MAX));
-            let (value, cut) = truncate_utf8_bytes(&redacted, max);
-            if cut {
-                truncated.push(name);
-            }
-            value
-        };
-        let title = clean(
-            "title",
-            &draft.title.replace(['\n', '\r'], " "),
-            MAX_TITLE_BYTES,
-        );
-        let component = clean("component", &draft.component, 64);
-        let summary = clean("summary", &draft.summary, MAX_FIELD_BYTES);
-        let steps = clean(
-            "steps_to_reproduce",
-            &draft.steps_to_reproduce,
-            MAX_FIELD_BYTES,
-        );
-        let expected = clean("expected", &draft.expected, MAX_FIELD_BYTES);
-        let actual = clean("actual", &draft.actual, MAX_FIELD_BYTES);
-        let evidence = clean("evidence", &draft.evidence, MAX_EVIDENCE_BYTES);
-        let environment = clean("environment", &draft.environment, MAX_FIELD_BYTES);
+        // 1. Audit : caractères de contrôle, secrets, détails d'installation, bornes.
+        let mut auditor = Auditor::default();
+        let fields = AuditedFields::from_draft(&mut auditor, &draft);
+        let (kind, rerouted_by) = self.route(requested, &fields, draft.confirmed_not_security)?;
+        let severity = severity.unwrap_or(match kind {
+            ReportKind::Security => ReportSeverity::High,
+            ReportKind::Bug => ReportSeverity::Medium,
+        });
 
         // 2. Vérification.
         let current_version = env!("CARGO_PKG_VERSION");
@@ -316,219 +518,267 @@ impl ReportingEngine {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .unwrap_or(current_version)
-            .trim_start_matches('v')
-            .to_string();
-        let component_value = if component.is_empty() {
-            "inconnu".to_string()
-        } else {
-            component.to_ascii_lowercase()
-        };
+            .trim_start_matches('v');
         let checks = vec![
             ReportCheck {
                 id: "title",
-                passed: title.chars().count() >= 8,
-                detail: "titre explicite d'au moins 8 caractères".to_string(),
+                passed: fields.title.chars().count() >= MIN_TITLE_CHARS,
+                detail: format!("titre explicite d'au moins {MIN_TITLE_CHARS} caractères"),
             },
             ReportCheck {
                 id: "reproduction",
-                passed: steps.chars().count() >= 10,
-                detail: "étapes de reproduction minimales fournies".to_string(),
+                passed: fields.steps.chars().count() >= MIN_STEPS_CHARS,
+                detail: "étapes de reproduction fournies".to_string(),
             },
             ReportCheck {
                 id: "observed_behaviour",
-                passed: !actual.is_empty(),
+                passed: !fields.actual.is_empty(),
                 detail: "comportement observé décrit".to_string(),
             },
             ReportCheck {
                 id: "version",
                 passed: observed == current_version,
                 detail: format!(
-                    "version observée {observed}, version en service {current_version}"
+                    "la version observée doit être la version en service ({current_version})"
                 ),
             },
         ];
-        let fingerprint = fingerprint(kind, &component_value, &title);
+        let verified = checks.iter().all(|c| c.passed);
         let audit = ReportAudit {
-            redactions,
-            truncated_fields: truncated,
+            redactions: auditor.secrets.saturating_add(auditor.private),
+            secrets_masked: auditor.secrets,
+            private_details_masked: auditor.private,
+            truncated_fields: auditor.truncated,
             checks,
+            rerouted_by,
         };
-        let verified = audit.checks.iter().all(|c| c.passed);
 
         // 3. Documentation.
         let edition = self.licensing.edition();
+        let fingerprint = fingerprint(kind, &fields.component, &fields.title);
         let body = render_body(
-            kind,
-            severity,
-            &RenderInput {
-                summary: &summary,
-                steps: &steps,
-                expected: &expected,
-                actual: &actual,
-                evidence: &evidence,
-                environment: &environment,
-                component: &component_value,
+            &fields,
+            &BodyMeta {
+                kind,
+                severity,
                 version: current_version,
-                edition: edition.as_str(),
+                edition,
                 fingerprint: &fingerprint,
-                redactions,
+                secrets_masked: audit.secrets_masked,
+                private_details_masked: audit.private_details_masked,
             },
         );
-
-        let duplicate_of = if verified {
-            self.find_duplicate(&fingerprint)?
-        } else {
-            None
-        };
-        let status = if !verified {
-            ReportStatus::Rejected
-        } else if duplicate_of.is_some() {
-            ReportStatus::Duplicate
-        } else {
-            ReportStatus::Verified
-        };
-
         let audit_json = serde_json::to_string(&audit).unwrap_or_else(|_| "{}".to_string());
-        let id = self.db.with_conn(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            let count: i64 = tx.query_row("SELECT COUNT(1) FROM trimtab_reports", [], |r| r.get(0))?;
-            let mut seq = count.saturating_add(1);
-            let id = loop {
-                let candidate = format!("trimtab-R-{seq:04}");
-                let exists: i64 = tx.query_row(
-                    "SELECT COUNT(1) FROM trimtab_reports WHERE id = ?1",
-                    [&candidate],
-                    |r| r.get(0),
-                )?;
-                if exists == 0 {
-                    break candidate;
-                }
-                seq = seq.saturating_add(1);
-            };
-            tx.execute(
-                "INSERT INTO trimtab_reports
-                    (id, kind, status, fingerprint, title, component, severity, trimtab_version,
-                     edition, body_markdown, redactions, audit_json, project_id, task_id,
-                     duplicate_of, created_by, created_by_role)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-                params![
-                    id,
-                    kind.as_str(),
-                    status.as_str(),
-                    fingerprint,
-                    title,
-                    component_value,
-                    severity.as_str(),
-                    current_version,
-                    edition.as_str(),
-                    body,
-                    i64::from(redactions),
-                    audit_json,
-                    draft.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                    draft.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                    duplicate_of.as_ref().map(|(dup_id, _)| dup_id.as_str()),
-                    actor.actor,
-                    actor.role.as_str(),
-                ],
-            )?;
-            tx.commit()?;
-            Ok::<String, ReportError>(id)
-        })?;
-        let report = self.get(&id)?;
-        tracing::info!(report = %id, kind = kind.as_str(), status = status.as_str(), "rapport Trimtab enregistré");
+        let new = NewReport {
+            kind,
+            severity,
+            verified,
+            fingerprint: &fingerprint,
+            title: &fields.title,
+            component: &fields.component,
+            body: &body,
+            redactions: audit.redactions,
+            audit_json: &audit_json,
+            project_id: project_id.as_deref(),
+            task_id: task_id.as_deref(),
+            edition,
+        };
+        let stored = self.db.with_conn(|conn| store_report(conn, actor, &new))?;
+        let report = self.load(&stored.id)?;
+        tracing::info!(
+            report = %report.id,
+            kind = kind.as_str(),
+            status = stored.status.as_str(),
+            rerouted = rerouted_by.is_some(),
+            "rapport Trimtab enregistré"
+        );
 
-        let must_publish = matches!(edition, crate::licensing::Edition::Personal);
-        let (publish, message) = match status {
+        let must_publish = edition == Edition::Personal;
+        let (publish, message) = match stored.status {
             ReportStatus::Verified => (
-                Some(publish_instructions(kind, &report, must_publish)),
-                match kind {
-                    ReportKind::Bug => "Rapport audité et vérifié : publie l'issue avec ton identité GitHub (gh_command), puis appelle confirm_trimtab_report avec l'URL obtenue.".to_string(),
-                    ReportKind::Security => "Faille auditée et vérifiée : signale-la EN PRIVÉ (GitHub Security Advisory, jamais en issue publique), puis appelle confirm_trimtab_report avec l'URL de l'advisory.".to_string(),
-                },
+                Some(publish_instructions(&report, must_publish)),
+                verified_message(kind, rerouted_by),
             ),
             ReportStatus::Duplicate => {
-                let (dup_id, url) = duplicate_of.unwrap_or_default();
-                (
-                    None,
-                    match url {
-                        Some(u) => format!("Doublon de {dup_id}, déjà publié : {u}. Ajoute un commentaire sur l'issue existante si tu as un élément nouveau."),
-                        None => format!("Doublon de {dup_id}, en attente de publication : publie ce rapport-là plutôt qu'un nouveau."),
-                    },
-                )
+                self.duplicate_outcome(actor, stored.duplicate_of.as_deref(), must_publish)?
             }
             _ => (
                 None,
-                "Rapport refusé par la vérification : complète les contrôles en échec (audit.checks) et soumets-le de nouveau.".to_string(),
+                "Rapport refusé par la vérification : corrige les contrôles en échec (audit.checks) et soumets-le de nouveau.".to_string(),
             ),
         };
         Ok(ReportOutcome {
             report,
             audit,
             publish,
+            auto_published: false,
+            publish_error: None,
             message,
         })
     }
 
-    fn find_duplicate(&self, fp: &str) -> Result<Option<(String, Option<String>)>, ReportError> {
-        self.db.with_conn(|conn| {
-            conn.query_row(
-                "SELECT id, published_url FROM trimtab_reports
-                 WHERE fingerprint = ?1 AND status IN ('verified', 'published')
-                 ORDER BY created_at ASC LIMIT 1",
-                [fp],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-            )
-            .optional()
-            .map_err(ReportError::from)
-        })
+    /// Variante de [`Self::submit`] qui publie aussitôt le rapport vérifié quand l'utilisateur a
+    /// confié son jeton GitHub à l'instance. En cas d'échec, les instructions manuelles restent.
+    pub async fn submit_and_publish(
+        &self,
+        actor: &ActorContext,
+        draft: ReportDraft,
+    ) -> Result<ReportOutcome, ReportError> {
+        let mut outcome = self.submit(actor, draft)?;
+        let Some(publisher) = self
+            .publisher
+            .as_ref()
+            .filter(|_| outcome.report.status == ReportStatus::Verified)
+        else {
+            return Ok(outcome);
+        };
+        let payload = publication_payload(&outcome.report);
+        match publisher.publish(outcome.report.kind, &payload).await {
+            Ok(Some(url)) => {
+                self.mark_published(&outcome.report.id, &url, &actor.actor)?;
+                outcome.report = self.load(&outcome.report.id)?;
+                outcome.publish = None;
+                outcome.auto_published = true;
+                outcome.message = format!(
+                    "Rapport publié par l'instance avec le jeton GitHub de l'utilisateur : {url}. Il ne reste rien à faire."
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    report = %outcome.report.id,
+                    error = %err,
+                    "publication GitHub par l'instance en échec"
+                );
+                outcome.message = format!(
+                    "L'instance n'a pas pu publier elle-même ({err}). {}",
+                    outcome.message
+                );
+                outcome.publish_error = Some(err.to_string());
+            }
+        }
+        Ok(outcome)
     }
 
-    /// Enregistre l'URL GitHub publiée par l'agent après contrôle du canal.
+    /// Un doublon renvoie vers le rapport d'origine : son URL s'il est publié, ses instructions
+    /// s'il reste à publier et que l'appelant a le droit de le lire.
+    fn duplicate_outcome(
+        &self,
+        actor: &ActorContext,
+        original_id: Option<&str>,
+        must_publish: bool,
+    ) -> Result<(Option<PublishInstructions>, String), ReportError> {
+        let Some(original_id) = original_id else {
+            return Ok((None, "Doublon d'un rapport existant.".to_string()));
+        };
+        let original = self.load(original_id)?;
+        let readable = self.can_read_content(actor, &original);
+        if let Some(url) = original.published_url.as_deref().filter(|_| readable) {
+            return Ok((
+                None,
+                format!(
+                    "Doublon de {original_id}, déjà publié : {url}. Si tu as un élément nouveau, ajoute-le sur cette publication plutôt que d'en ouvrir une autre."
+                ),
+            ));
+        }
+        if original.status == ReportStatus::Verified && readable {
+            return Ok((
+                Some(publish_instructions(&original, must_publish)),
+                format!(
+                    "Doublon de {original_id}, qui reste à publier : publie {original_id} avec les instructions jointes, puis confirme avec confirm_trimtab_report(report_id=\"{original_id}\", url)."
+                ),
+            ));
+        }
+        Ok((
+            None,
+            format!("Doublon de {original_id}, déjà pris en charge : il n'y a rien à publier."),
+        ))
+    }
+
+    fn can_read_content(&self, actor: &ActorContext, report: &TrimtabReport) -> bool {
+        report.kind == ReportKind::Bug
+            || report.created_by == actor.actor
+            || self.licensing.is_admin(actor)
+    }
+
+    /// Le contenu d'un signalement de sécurité n'est lisible que par son auteur et par les
+    /// administrateurs ; les autres lecteurs n'en voient que l'existence et le statut.
+    fn view(&self, actor: &ActorContext, mut report: TrimtabReport) -> TrimtabReport {
+        if !self.can_read_content(actor, &report) {
+            report.restricted = true;
+            report.title = RESTRICTED_TITLE.to_string();
+            report.component.clear();
+            report.severity.clear();
+            report.body_markdown.clear();
+            report.fingerprint.clear();
+            report.audit = Value::Null;
+            report.redactions = 0;
+            report.project_id = None;
+            report.task_id = None;
+            report.published_url = None;
+        }
+        report
+    }
+
+    /// Enregistre l'URL GitHub publiée par l'agent, après contrôle strict du canal.
     pub fn confirm_published(
         &self,
         actor: &ActorContext,
         report_id: &str,
         url: &str,
     ) -> Result<TrimtabReport, ReportError> {
-        let report = self.get(report_id)?;
-        if report.status != ReportStatus::Verified && report.status != ReportStatus::Published {
+        let report = self.load(report_id)?;
+        if report.created_by != actor.actor && !self.licensing.is_admin(actor) {
+            return Err(ReportError::Forbidden(
+                "seul l'auteur du rapport ou un administrateur peut en confirmer la publication"
+                    .to_string(),
+            ));
+        }
+        if !matches!(
+            report.status,
+            ReportStatus::Verified | ReportStatus::Published
+        ) {
             return Err(ReportError::Invalid(format!(
                 "seul un rapport vérifié peut être publié (statut actuel : {})",
                 report.status.as_str()
             )));
         }
-        let url = url.trim();
-        let issue_prefix = format!("https://github.com/{REPORT_REPOSITORY}/issues/");
-        let advisory_prefix =
-            format!("https://github.com/{REPORT_REPOSITORY}/security/advisories/");
-        let ok = match report.kind {
-            ReportKind::Bug => url.starts_with(&issue_prefix),
-            ReportKind::Security => url.starts_with(&advisory_prefix),
-        };
-        let tail_ok = url.rsplit('/').next().is_some_and(|t| {
-            !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        });
-        if !ok || !tail_ok || url.len() > 200 {
-            return Err(ReportError::Invalid(match report.kind {
-                ReportKind::Bug => format!("URL d'issue attendue : {issue_prefix}<numéro>"),
-                ReportKind::Security => format!(
-                    "une faille ne se publie jamais en issue publique : URL d'advisory attendue {advisory_prefix}<GHSA-…>"
-                ),
-            }));
+        let url = validate_published_url(report.kind, url)?;
+        if report.published_url.is_none() {
+            self.mark_published(report_id, &url, &actor.actor)?;
         }
+        // Relu après écriture : la première URL enregistrée fait foi, même en cas de
+        // confirmations simultanées.
+        let current = self.load(report_id)?;
+        match current.published_url.as_deref() {
+            Some(existing) if existing == url => Ok(current),
+            Some(existing) => Err(ReportError::Conflict(format!(
+                "le rapport {report_id} est déjà publié : {existing}"
+            ))),
+            None => Err(ReportError::Conflict(format!(
+                "la publication du rapport {report_id} n'a pas pu être enregistrée"
+            ))),
+        }
+    }
+
+    fn mark_published(&self, report_id: &str, url: &str, by: &str) -> Result<(), ReportError> {
         self.db.with_conn(|conn| {
             conn.execute(
                 "UPDATE trimtab_reports SET status = 'published', published_url = ?2,
                     published_by = ?3, published_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?1",
-                params![report_id, url, actor.actor],
+                 WHERE id = ?1 AND status = 'verified'",
+                params![report_id, url, by],
             )?;
             Ok::<(), ReportError>(())
         })?;
-        self.get(report_id)
+        tracing::info!(report = report_id, by, "rapport Trimtab publié");
+        Ok(())
     }
 
-    pub fn get(&self, report_id: &str) -> Result<TrimtabReport, ReportError> {
+    fn load(&self, report_id: &str) -> Result<TrimtabReport, ReportError> {
+        if !is_report_id(report_id) {
+            return Err(ReportError::NotFound("identifiant invalide".to_string()));
+        }
         self.db.with_conn(|conn| {
             conn.query_row(
                 &format!("SELECT {REPORT_COLUMNS} FROM trimtab_reports WHERE id = ?1"),
@@ -540,19 +790,40 @@ impl ReportingEngine {
         })
     }
 
-    pub fn list(&self, limit: usize) -> Result<Vec<TrimtabReport>, ReportError> {
-        let limit = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
-        self.db.with_conn(|conn| {
+    /// Rapport tel que `actor` a le droit de le lire, avec ses instructions s'il reste à publier.
+    pub fn detail(
+        &self,
+        actor: &ActorContext,
+        report_id: &str,
+    ) -> Result<ReportDetail, ReportError> {
+        let report = self.load(report_id)?;
+        let publishable =
+            report.status == ReportStatus::Verified && self.can_read_content(actor, &report);
+        let publish = publishable
+            .then(|| publish_instructions(&report, self.licensing.edition() == Edition::Personal));
+        Ok(ReportDetail {
+            report: self.view(actor, report),
+            publish,
+        })
+    }
+
+    /// Derniers rapports, sans leur corps (voir [`Self::detail`]).
+    pub fn list(
+        &self,
+        actor: &ActorContext,
+        limit: usize,
+    ) -> Result<Vec<TrimtabReport>, ReportError> {
+        let limit = i64::try_from(limit.clamp(1, MAX_LISTED)).unwrap_or(50);
+        let reports = self.db.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
-                "SELECT {REPORT_COLUMNS} FROM trimtab_reports ORDER BY created_at DESC, id DESC LIMIT ?1"
+                "SELECT {SUMMARY_COLUMNS} FROM trimtab_reports
+                 ORDER BY created_at DESC, id DESC LIMIT ?1"
             ))?;
             let rows = stmt.query_map([limit], map_report_row)?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
-        })
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(ReportError::from)
+        })?;
+        Ok(reports.into_iter().map(|r| self.view(actor, r)).collect())
     }
 
     /// Règles *Just-In-Time* injectées dans chaque paquet de contexte quand le rapport est actif.
@@ -562,14 +833,14 @@ impl ReportingEngine {
             rules.push(JitRule {
                 id: "trimtab.self_report.bug".to_string(),
                 level: RuleLevel::Must,
-                instruction: "Si tu détectes un bug dans Trimtab lui-même (pas dans le projet suivi), appelle report_trimtab_issue (kind=bug) avec des étapes de reproduction vérifiées, publie l'issue avec ta propre identité GitHub (gh_command fourni), puis confirme avec confirm_trimtab_report.".to_string(),
+                instruction: "Si tu détectes un bug dans Trimtab lui-même (pas dans le projet suivi), appelle report_trimtab_issue (kind=bug) avec des étapes de reproduction. Si la réponse contient publish, publie avec ta propre identité GitHub (écris publish.input_json dans publish.input_file, lance publish.gh_command), puis appelle confirm_trimtab_report avec l'URL obtenue. Si auto_published vaut true, l'instance a déjà publié.".to_string(),
             });
         }
         if self.is_active(ReportKind::Security) {
             rules.push(JitRule {
                 id: "trimtab.self_report.security".to_string(),
                 level: RuleLevel::Must,
-                instruction: "Si tu découvres une faille de sécurité dans Trimtab lui-même, appelle report_trimtab_issue (kind=security) et signale-la en privé par GitHub Security Advisory. Ne la décris jamais dans une issue publique, un commit ou un message public.".to_string(),
+                instruction: "Si tu découvres une faille de sécurité dans Trimtab lui-même, appelle report_trimtab_issue (kind=security) : elle part en privé par GitHub Security Advisory. Ne la décris jamais dans une issue publique, un commit ou un message public.".to_string(),
             });
         }
         rules
@@ -599,7 +870,314 @@ impl ReportingEngine {
     }
 }
 
-const REPORT_COLUMNS: &str = "id, kind, status, fingerprint, title, component, severity, trimtab_version, edition, body_markdown, redactions, audit_json, project_id, task_id, duplicate_of, created_by, created_at, published_url, published_by, published_at";
+fn verified_message(kind: ReportKind, rerouted_by: Option<&'static str>) -> String {
+    let publish = "écris publish.input_json dans publish.input_file, lance publish.gh_command (ou ouvre publish.web_url), puis appelle confirm_trimtab_report avec l'URL obtenue";
+    match (kind, rerouted_by) {
+        (ReportKind::Bug, _) => format!(
+            "Rapport audité et vérifié. Publie l'issue avec ta propre identité GitHub : {publish}."
+        ),
+        (ReportKind::Security, None) => format!(
+            "Faille auditée et vérifiée. Signale-la EN PRIVÉ (GitHub Security Advisory, jamais en issue publique) : {publish}."
+        ),
+        (ReportKind::Security, Some(term)) => format!(
+            "Rapport requalifié en signalement PRIVÉ, car son texte évoque une faille (« {term} ») : {publish}. S'il s'agit d'un simple bug, soumets-le de nouveau avec confirmed_not_security=true."
+        ),
+    }
+}
+
+// --- Audit des champs ------------------------------------------------------------------------
+
+/// Caractères retirés de tout champ : contrôles (hors saut de ligne et tabulation), caractères
+/// invisibles et marques de direction, qui servent à maquiller un texte.
+fn is_unsafe_char(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+#[derive(Default)]
+struct Auditor {
+    secrets: u32,
+    private: u32,
+    truncated: Vec<&'static str>,
+}
+
+impl Auditor {
+    fn clean(&mut self, name: &'static str, raw: &str, max: usize) -> String {
+        let (bounded, pre_cut) = truncate_utf8_bytes(raw, max.saturating_mul(RAW_INPUT_FACTOR));
+        let sanitized: String = bounded.chars().filter(|c| !is_unsafe_char(*c)).collect();
+        let trimmed = sanitized.trim();
+        let redacted = redact_secrets(trimmed);
+        let added = redacted
+            .matches(REDACTED_MARKER)
+            .count()
+            .saturating_sub(trimmed.matches(REDACTED_MARKER).count());
+        self.secrets = self
+            .secrets
+            .saturating_add(u32::try_from(added).unwrap_or(u32::MAX));
+        let scrubbed = scrub_private_details(&redacted);
+        self.private = self.private.saturating_add(scrubbed.masked);
+        let (value, cut) = truncate_utf8_bytes(&scrubbed.text, max);
+        if cut || pre_cut {
+            self.mark_truncated(name);
+        }
+        value
+    }
+
+    fn mark_truncated(&mut self, name: &'static str) {
+        if !self.truncated.contains(&name) {
+            self.truncated.push(name);
+        }
+    }
+
+    /// Titre sur une seule ligne, sans préfixe `[auto]` répété, coupé proprement.
+    fn clean_title(&mut self, raw: &str) -> String {
+        let cleaned = self.clean(
+            "title",
+            raw,
+            MAX_TITLE_BYTES.saturating_mul(RAW_INPUT_FACTOR),
+        );
+        let mut title = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        while let Some(rest) = strip_auto_prefix(&title) {
+            title = rest.to_string();
+        }
+        if title.len() <= MAX_TITLE_BYTES {
+            return title;
+        }
+        self.mark_truncated("title");
+        let budget = MAX_TITLE_BYTES.saturating_sub('…'.len_utf8());
+        let end = title
+            .char_indices()
+            .map(|(idx, ch)| idx + ch.len_utf8())
+            .take_while(|next| *next <= budget)
+            .last()
+            .unwrap_or(0);
+        format!("{}…", title.get(..end).unwrap_or_default().trim_end())
+    }
+}
+
+fn strip_auto_prefix(title: &str) -> Option<&str> {
+    let tag = AUTO_TITLE_PREFIX.trim_end();
+    title
+        .get(..tag.len())
+        .filter(|head| head.eq_ignore_ascii_case(tag))
+        .and_then(|_| title.get(tag.len()..))
+        .map(str::trim_start)
+}
+
+/// Composant réduit à un identifiant court (`[a-z0-9._-]`) : il sert à l'empreinte et s'affiche
+/// hors bloc de code dans le corps.
+fn normalize_component(raw: &str) -> String {
+    let mut out = String::with_capacity(MAX_COMPONENT_BYTES);
+    for c in raw.trim().chars() {
+        if out.len() >= MAX_COMPONENT_BYTES {
+            break;
+        }
+        match c.to_ascii_lowercase() {
+            c if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_') => {
+                out.push(c);
+            }
+            _ if !out.is_empty() && !out.ends_with('-') => out.push('-'),
+            _ => {}
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        UNKNOWN_COMPONENT.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Référence optionnelle (`project_id`, `task_id`) : identifiant court, sinon refus.
+fn clean_reference(name: &str, raw: Option<&str>) -> Result<Option<String>, ReportError> {
+    let Some(value) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let valid = value.len() <= MAX_REFERENCE_BYTES
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if valid {
+        Ok(Some(value.to_string()))
+    } else {
+        Err(ReportError::Invalid(format!(
+            "{name} invalide : identifiant de {MAX_REFERENCE_BYTES} caractères au plus ([A-Za-z0-9._:-])"
+        )))
+    }
+}
+
+/// Champs du brouillon après audit.
+struct AuditedFields {
+    title: String,
+    component: String,
+    summary: String,
+    steps: String,
+    expected: String,
+    actual: String,
+    evidence: String,
+    environment: String,
+}
+
+impl AuditedFields {
+    fn from_draft(auditor: &mut Auditor, draft: &ReportDraft) -> Self {
+        Self {
+            title: auditor.clean_title(&draft.title),
+            component: normalize_component(&draft.component),
+            summary: auditor.clean("summary", &draft.summary, MAX_SUMMARY_BYTES),
+            steps: auditor.clean(
+                "steps_to_reproduce",
+                &draft.steps_to_reproduce,
+                MAX_STEPS_BYTES,
+            ),
+            expected: auditor.clean("expected", &draft.expected, MAX_EXPECTED_BYTES),
+            actual: auditor.clean("actual", &draft.actual, MAX_ACTUAL_BYTES),
+            evidence: auditor.clean("evidence", &draft.evidence, MAX_EVIDENCE_BYTES),
+            environment: auditor.clean("environment", &draft.environment, MAX_ENVIRONMENT_BYTES),
+        }
+    }
+}
+
+fn find_vulnerability_term(fields: &[&str]) -> Option<&'static str> {
+    fields.iter().find_map(|field| {
+        let haystack = field.to_lowercase().replace('’', "'");
+        VULNERABILITY_TERMS
+            .iter()
+            .find(|(term, whole_word)| contains_term(&haystack, term, *whole_word))
+            .map(|(term, _)| *term)
+    })
+}
+
+/// Cherche `term` en début de mot (et jusqu'en fin de mot si `whole_word`).
+fn contains_term(haystack: &str, term: &str, whole_word: bool) -> bool {
+    let is_boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    haystack.match_indices(term).any(|(start, matched)| {
+        let before = haystack.get(..start).and_then(|h| h.chars().next_back());
+        let after = haystack
+            .get(start + matched.len()..)
+            .and_then(|h| h.chars().next());
+        is_boundary(before) && (!whole_word || is_boundary(after))
+    })
+}
+
+// --- Persistance -----------------------------------------------------------------------------
+
+struct NewReport<'a> {
+    kind: ReportKind,
+    severity: ReportSeverity,
+    verified: bool,
+    fingerprint: &'a str,
+    title: &'a str,
+    component: &'a str,
+    body: &'a str,
+    redactions: u32,
+    audit_json: &'a str,
+    project_id: Option<&'a str>,
+    task_id: Option<&'a str>,
+    edition: Edition,
+}
+
+struct Stored {
+    id: String,
+    status: ReportStatus,
+    duplicate_of: Option<String>,
+}
+
+/// Applique les quotas, détecte le doublon, attribue l'identifiant et insère, en une transaction.
+fn store_report(
+    conn: &mut Connection,
+    actor: &ActorContext,
+    new: &NewReport<'_>,
+) -> Result<Stored, ReportError> {
+    let tx = conn.transaction()?;
+    let last_hour: i64 = tx.query_row(COUNT_LAST_HOUR_SQL, [], |r| r.get(0))?;
+    if last_hour >= MAX_REPORTS_PER_HOUR {
+        return Err(ReportError::RateLimited(format!(
+            "quota atteint : {MAX_REPORTS_PER_HOUR} rapports par heure au plus. Réessaie plus tard, sans soumettre le même rapport en boucle."
+        )));
+    }
+    let duplicate_of: Option<String> = if new.verified {
+        tx.query_row(
+            "SELECT id FROM trimtab_reports
+             WHERE fingerprint = ?1 AND status IN ('verified', 'published')
+             ORDER BY created_at ASC LIMIT 1",
+            [new.fingerprint],
+            |r| r.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let status = match (new.verified, &duplicate_of) {
+        (false, _) => ReportStatus::Rejected,
+        (true, Some(_)) => ReportStatus::Duplicate,
+        (true, None) => ReportStatus::Verified,
+    };
+    if status == ReportStatus::Verified {
+        let last_day: i64 = tx.query_row(COUNT_PUBLISHABLE_LAST_DAY_SQL, [], |r| r.get(0))?;
+        if last_day >= MAX_PUBLISHABLE_PER_DAY {
+            return Err(ReportError::RateLimited(format!(
+                "quota atteint : {MAX_PUBLISHABLE_PER_DAY} rapports publiables par jour au plus."
+            )));
+        }
+    }
+    // Numéro suivant le plus grand déjà attribué : stable même après une purge.
+    let seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(CAST(substr(id, 11) AS INTEGER)), 0) + 1 FROM trimtab_reports",
+        [],
+        |r| r.get(0),
+    )?;
+    let id = format!("{ID_PREFIX}{seq:04}");
+    tx.execute(
+        "INSERT INTO trimtab_reports
+            (id, kind, status, fingerprint, title, component, severity, trimtab_version,
+             edition, body_markdown, redactions, audit_json, project_id, task_id,
+             duplicate_of, created_by, created_by_role)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            id,
+            new.kind.as_str(),
+            status.as_str(),
+            new.fingerprint,
+            new.title,
+            new.component,
+            new.severity.as_str(),
+            env!("CARGO_PKG_VERSION"),
+            new.edition.as_str(),
+            new.body,
+            i64::from(new.redactions),
+            new.audit_json,
+            new.project_id,
+            new.task_id,
+            duplicate_of,
+            actor.actor,
+            actor.role.as_str(),
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM trimtab_reports WHERE id IN (
+            SELECT id FROM trimtab_reports WHERE status IN ('rejected', 'duplicate')
+            ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?1)",
+        [MAX_UNPUBLISHABLE_KEPT],
+    )?;
+    tx.commit()?;
+    Ok(Stored {
+        id,
+        status,
+        duplicate_of,
+    })
+}
+
+fn is_report_id(id: &str) -> bool {
+    id.strip_prefix(ID_PREFIX)
+        .is_some_and(|n| (1..=12).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 fn map_report_row(row: &Row<'_>) -> rusqlite::Result<TrimtabReport> {
     let kind_raw: String = row.get(1)?;
@@ -607,7 +1185,7 @@ fn map_report_row(row: &Row<'_>) -> rusqlite::Result<TrimtabReport> {
     let audit_raw: String = row.get(11)?;
     Ok(TrimtabReport {
         id: row.get(0)?,
-        kind: ReportKind::from_str_slug(&kind_raw).unwrap_or(ReportKind::Bug),
+        kind: ReportKind::from_db(&kind_raw),
         status: ReportStatus::from_db(&status_raw),
         fingerprint: row.get(3)?,
         title: row.get(4)?,
@@ -617,7 +1195,7 @@ fn map_report_row(row: &Row<'_>) -> rusqlite::Result<TrimtabReport> {
         edition: row.get(8)?,
         body_markdown: row.get(9)?,
         redactions: row.get(10)?,
-        audit: serde_json::from_str(&audit_raw).unwrap_or(serde_json::Value::Null),
+        audit: serde_json::from_str(&audit_raw).unwrap_or(Value::Null),
         project_id: row.get(12)?,
         task_id: row.get(13)?,
         duplicate_of: row.get(14)?,
@@ -626,6 +1204,7 @@ fn map_report_row(row: &Row<'_>) -> rusqlite::Result<TrimtabReport> {
         published_url: row.get(17)?,
         published_by: row.get(18)?,
         published_at: row.get(19)?,
+        restricted: false,
     })
 }
 
@@ -647,116 +1226,196 @@ fn fingerprint(kind: ReportKind, component: &str, title: &str) -> String {
     hex::encode(h.finalize())
 }
 
-struct RenderInput<'a> {
-    summary: &'a str,
-    steps: &'a str,
-    expected: &'a str,
-    actual: &'a str,
-    evidence: &'a str,
-    environment: &'a str,
-    component: &'a str,
+// --- Documentation ---------------------------------------------------------------------------
+
+struct BodyMeta<'a> {
+    kind: ReportKind,
+    severity: ReportSeverity,
     version: &'a str,
-    edition: &'a str,
+    edition: Edition,
     fingerprint: &'a str,
-    redactions: u32,
+    secrets_masked: u32,
+    private_details_masked: u32,
 }
 
-fn or_dash(s: &str) -> &str {
-    if s.is_empty() {
-        "_Non renseigné._"
-    } else {
-        s
+/// Cite un champ fourni par l'agent dans un bloc de code : rien n'y est interprété (mention,
+/// lien, image, HTML, référence d'issue). La clôture est plus longue que toute suite d'accents
+/// graves du texte, qui ne peut donc pas en sortir.
+fn fenced(text: &str) -> String {
+    if text.is_empty() {
+        return "_Non renseigné._".to_string();
+    }
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for c in text.chars() {
+        current = if c == '`' { current + 1 } else { 0 };
+        longest = longest.max(current);
+    }
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}text\n{text}\n{fence}")
+}
+
+fn render_body(fields: &AuditedFields, meta: &BodyMeta<'_>) -> String {
+    let heading = match meta.kind {
+        ReportKind::Bug => "Rapport automatique de bug",
+        ReportKind::Security => "Signalement privé de vulnérabilité",
+    };
+    let short_fingerprint = meta.fingerprint.get(..16).unwrap_or(meta.fingerprint);
+    let mut body = format!(
+        "<!-- trimtab:auto-report v1 fingerprint={fingerprint} -->\n\
+> **{heading}** généré par Trimtab `{version}` (édition `{edition}`).\n\
+> Les champs ci-dessous viennent d'un agent : ils sont cités tels quels, dans des blocs inertes,\n\
+> après masquage (secrets : {secrets}, détails d'installation : {private}).\n\n\
+| Composant | Sévérité | Version | Empreinte |\n\
+| --- | --- | --- | --- |\n\
+| `{component}` | `{severity}` | `{version}` | `{short_fingerprint}` |\n",
+        fingerprint = meta.fingerprint,
+        version = meta.version,
+        edition = meta.edition.as_str(),
+        secrets = meta.secrets_masked,
+        private = meta.private_details_masked,
+        component = fields.component,
+        severity = meta.severity.as_str(),
+    );
+    for (title, text) in [
+        ("Résumé", &fields.summary),
+        ("Étapes de reproduction", &fields.steps),
+        ("Comportement attendu", &fields.expected),
+        ("Comportement observé", &fields.actual),
+        ("Traces", &fields.evidence),
+        ("Environnement", &fields.environment),
+    ] {
+        let _ = write!(body, "\n### {title}\n\n{}\n", fenced(text));
+    }
+    body
+}
+
+// --- Publication -----------------------------------------------------------------------------
+
+fn issue_url_prefix() -> String {
+    format!("https://github.com/{REPORT_REPOSITORY}/issues/")
+}
+
+fn advisory_url_prefix() -> String {
+    format!("https://github.com/{REPORT_REPOSITORY}/security/advisories/")
+}
+
+fn is_issue_number(tail: &str) -> bool {
+    (1..=10).contains(&tail.len())
+        && !tail.starts_with('0')
+        && tail.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Identifiant d'advisory : `GHSA-xxxx-xxxx-xxxx`.
+fn is_ghsa_id(tail: &str) -> bool {
+    let mut parts = tail.split('-');
+    parts.next() == Some("GHSA")
+        && parts
+            .by_ref()
+            .take(3)
+            .filter(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .count()
+            == 3
+        && parts.next().is_none()
+}
+
+/// Valide l'URL d'un rapport publié et la renvoie sous sa forme canonique : une issue du dépôt
+/// pour un bug, un advisory privé pour une faille. Tout le reste est refusé, en particulier une
+/// issue publique pour une faille.
+pub(crate) fn validate_published_url(kind: ReportKind, url: &str) -> Result<String, ReportError> {
+    let url = url.trim();
+    let (prefix, is_valid_tail): (String, fn(&str) -> bool) = match kind {
+        ReportKind::Bug => (issue_url_prefix(), is_issue_number),
+        ReportKind::Security => (advisory_url_prefix(), is_ghsa_id),
+    };
+    url.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(&prefix))
+        .and_then(|_| url.get(prefix.len()..))
+        .filter(|tail| is_valid_tail(tail))
+        .map(|tail| format!("{prefix}{tail}"))
+        .ok_or_else(|| {
+            ReportError::Invalid(match kind {
+                ReportKind::Bug => format!("URL d'issue attendue : {prefix}<numéro>"),
+                ReportKind::Security => format!(
+                    "une faille ne se publie jamais en issue publique : URL d'advisory attendue {prefix}GHSA-xxxx-xxxx-xxxx"
+                ),
+            })
+        })
+}
+
+/// Corps de la requête GitHub : issue pour un bug, signalement privé pour une faille.
+fn publication_payload(report: &TrimtabReport) -> Value {
+    let title = format!("{AUTO_TITLE_PREFIX}{}", report.title);
+    match report.kind {
+        ReportKind::Bug => json!({
+            "title": title,
+            "body": report.body_markdown,
+            "labels": BUG_LABELS,
+        }),
+        ReportKind::Security => json!({
+            "summary": title,
+            "description": report.body_markdown,
+            "severity": report.severity,
+        }),
     }
 }
 
-fn render_body(kind: ReportKind, severity: ReportSeverity, i: &RenderInput<'_>) -> String {
-    let heading = match kind {
-        ReportKind::Bug => "Rapport automatique de bug",
-        ReportKind::Security => "Signalement de vulnérabilité (privé)",
-    };
-    let evidence = if i.evidence.is_empty() {
-        "_Aucune trace jointe._".to_string()
-    } else {
-        format!("```text\n{}\n```", i.evidence.replace("```", "ʼʼʼ"))
-    };
-    format!(
-        "> {heading} généré par Trimtab {version} ({edition}), audité (secrets masqués : {red}) et vérifié avant publication.\n\n\
-## Résumé\n{summary}\n\n\
-## Étapes de reproduction\n{steps}\n\n\
-## Comportement attendu\n{expected}\n\n\
-## Comportement observé\n{actual}\n\n\
-## Traces\n{evidence}\n\n\
-## Environnement\n- Version : `{version}`\n- Édition : `{edition}`\n- Composant : `{component}`\n- Sévérité : `{sev}`\n{env}\n\n\
----\n<sub>Empreinte anti-doublon : `{fp}`</sub>\n",
-        version = i.version,
-        edition = i.edition,
-        red = i.redactions,
-        summary = or_dash(i.summary),
-        steps = or_dash(i.steps),
-        expected = or_dash(i.expected),
-        actual = or_dash(i.actual),
-        component = i.component,
-        sev = severity.as_str(),
-        env = if i.environment.is_empty() {
-            String::new()
+/// JSON en ASCII pur (`\uXXXX`) : le fichier reste valide quel que soit l'encodage par défaut du
+/// terminal qui l'écrit (PowerShell, cmd, shells POSIX).
+fn to_ascii_json(value: &Value) -> String {
+    let raw = value.to_string();
+    let mut out = String::with_capacity(raw.len());
+    let mut units = [0u16; 2];
+    for c in raw.chars() {
+        if c.is_ascii() {
+            out.push(c);
         } else {
-            format!("\n{}", i.environment)
-        },
-        fp = i.fingerprint,
-    )
-}
-
-fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-fn publish_instructions(
-    kind: ReportKind,
-    report: &TrimtabReport,
-    must_publish: bool,
-) -> PublishInstructions {
-    match kind {
-        ReportKind::Bug => {
-            let labels = vec!["bug", "auto-report"];
-            let mut web_url = format!(
-                "https://github.com/{REPORT_REPOSITORY}/issues/new?labels={}&title={}&body={}",
-                percent_encode(&labels.join(",")),
-                percent_encode(&format!("[auto] {}", report.title)),
-                percent_encode(&report.body_markdown),
-            );
-            if web_url.len() > MAX_PREFILLED_URL {
-                web_url = format!(
-                    "https://github.com/{REPORT_REPOSITORY}/issues/new?labels={}&title={}",
-                    percent_encode(&labels.join(",")),
-                    percent_encode(&format!("[auto] {}", report.title)),
-                );
-            }
-            PublishInstructions {
-                channel: "github_issue",
-                repository: REPORT_REPOSITORY,
-                web_url,
-                gh_command: format!(
-                    "gh issue create --repo {REPORT_REPOSITORY} --title {} --label bug --body-file -",
-                    shell_single_quote(&format!("[auto] {}", report.title))
-                ),
-                labels,
-                must_publish,
-                then: "confirm_trimtab_report(report_id, url)",
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
             }
         }
-        ReportKind::Security => PublishInstructions {
-            channel: "github_security_advisory",
-            repository: REPORT_REPOSITORY,
-            web_url: format!("https://github.com/{REPORT_REPOSITORY}/security/advisories/new"),
-            gh_command: format!(
-                "gh api --method POST repos/{REPORT_REPOSITORY}/security-advisories/reports -f summary={} -F description=@- -f severity={}",
-                shell_single_quote(&report.title),
-                report.severity
-            ),
-            labels: Vec::new(),
-            must_publish,
-            then: "confirm_trimtab_report(report_id, url)",
-        },
+    }
+    out
+}
+
+fn publish_instructions(report: &TrimtabReport, must_publish: bool) -> PublishInstructions {
+    let input_file = format!("{}.json", report.id);
+    let gh_command = format!(
+        "gh api --method POST repos/{REPORT_REPOSITORY}/{} --input {input_file} --jq .html_url",
+        report.kind.api_path()
+    );
+    let (web_url, web_url_prefilled, labels) = match report.kind {
+        ReportKind::Bug => {
+            let base = format!(
+                "https://github.com/{REPORT_REPOSITORY}/issues/new?template={ISSUE_FORM_TEMPLATE}&title={}",
+                percent_encode(&format!("{AUTO_TITLE_PREFIX}{}", report.title)),
+            );
+            let prefilled = format!(
+                "{base}&{ISSUE_FORM_BODY_FIELD}={}",
+                percent_encode(&report.body_markdown)
+            );
+            if prefilled.len() <= MAX_PREFILLED_URL {
+                (prefilled, true, BUG_LABELS.to_vec())
+            } else {
+                (base, false, BUG_LABELS.to_vec())
+            }
+        }
+        // Le formulaire d'advisory ne se pré-remplit pas : le corps se colle à la main.
+        ReportKind::Security => (format!("{}new", advisory_url_prefix()), false, Vec::new()),
+    };
+    PublishInstructions {
+        channel: report.kind.channel(),
+        repository: REPORT_REPOSITORY,
+        web_url,
+        web_url_prefilled,
+        gh_command,
+        input_file,
+        input_encoding: "utf-8 sans BOM (contenu ASCII)",
+        input_json: to_ascii_json(&publication_payload(report)),
+        result_url_field: "html_url",
+        labels,
+        must_publish,
+        then: "confirm_trimtab_report(report_id, url)",
     }
 }
 
@@ -767,134 +1426,11 @@ fn percent_encode(input: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::licensing::{flags, LicenseInfo};
-
-    fn engines(license: LicenseInfo) -> (LicensingEngine, ReportingEngine) {
-        let db = Database::open_in_memory().expect("db");
-        let lic = LicensingEngine::new(db.clone(), license, true, "administrateur");
-        (lic.clone(), ReportingEngine::new(db, lic))
-    }
-
-    fn draft(kind: &str) -> ReportDraft {
-        ReportDraft {
-            kind: Some(kind.to_string()),
-            title: "claim_task renvoie 500 sur session vide".to_string(),
-            component: "MCP".to_string(),
-            summary: format!(
-                "Erreur interne avec Authorization: Bearer {}",
-                ["abcdefghij", "klmnopqrstuvwxyz0123"].concat()
-            ),
-            steps_to_reproduce: "1. Appeler claim_task avec session_id=\"\"\n2. Observer"
-                .to_string(),
-            // Jeton factice assemblé à l'exécution (aucun motif de secret dans le dépôt).
-            actual: format!(
-                "HTTP 500, GITHUB_TOKEN={}{} dans le log",
-                "gh", "p_FAKE0fake1FAKE2fake3FAKE4fake5FAKE6"
-            ),
-            ..ReportDraft::default()
-        }
-    }
-
-    #[test]
-    fn personal_bug_report_is_audited_verified_and_documented() {
-        let (_, rep) = engines(LicenseInfo::personal());
-        let out = rep
-            .submit(&ActorContext::agent("bot", "s"), draft("bug"))
-            .expect("submit");
-        assert_eq!(out.report.status, ReportStatus::Verified);
-        assert!(out.audit.redactions >= 2, "{:?}", out.audit);
-        assert!(!out.report.body_markdown.contains("FAKE0fake1"));
-        assert!(!out.report.body_markdown.contains("klmnopqrstuvwxyz0123"));
-        let publish = out.publish.expect("publish");
-        assert!(publish.must_publish);
-        assert_eq!(publish.channel, "github_issue");
-        assert!(publish
-            .web_url
-            .starts_with("https://github.com/ThibautChoppy/Trimtab/issues/new?"));
-
-        // Doublon : même empreinte.
-        let again = rep
-            .submit(&ActorContext::agent("bot", "s"), draft("bug"))
-            .expect("dup");
-        assert_eq!(again.report.status, ReportStatus::Duplicate);
-        assert!(again.publish.is_none());
-    }
-
-    #[test]
-    fn security_report_never_goes_to_public_issue() {
-        let (_, rep) = engines(LicenseInfo::personal());
-        let out = rep
-            .submit(&ActorContext::agent("bot", "s"), draft("security"))
-            .expect("submit");
-        let publish = out.publish.expect("publish");
-        assert_eq!(publish.channel, "github_security_advisory");
-        let id = out.report.id;
-        assert!(rep
-            .confirm_published(
-                &ActorContext::agent("bot", "s"),
-                &id,
-                "https://github.com/ThibautChoppy/Trimtab/issues/12"
-            )
-            .is_err());
-        let ok = rep
-            .confirm_published(
-                &ActorContext::agent("bot", "s"),
-                &id,
-                "https://github.com/ThibautChoppy/Trimtab/security/advisories/GHSA-abcd-efgh-ijkl",
-            )
-            .expect("confirm");
-        assert_eq!(ok.status, ReportStatus::Published);
-    }
-
-    #[test]
-    fn rejects_unverified_and_obsolete_version() {
-        let (_, rep) = engines(LicenseInfo::personal());
-        let mut d = draft("bug");
-        d.trimtab_version = Some("1.0.0".to_string());
-        let out = rep
-            .submit(&ActorContext::agent("bot", "s"), d)
-            .expect("submit");
-        assert_eq!(out.report.status, ReportStatus::Rejected);
-        assert!(out.publish.is_none());
-        assert!(rep
-            .confirm_published(
-                &ActorContext::agent("b", "s"),
-                &out.report.id,
-                "https://github.com/ThibautChoppy/Trimtab/issues/1"
-            )
-            .is_err());
-    }
-
-    #[test]
-    fn commercial_off_by_default_then_admin_enables() {
-        let (lic, rep) = engines(LicenseInfo::commercial("ACME"));
-        assert!(matches!(
-            rep.submit(&ActorContext::agent("bot", "s"), draft("bug")),
-            Err(ReportError::Disabled(_))
-        ));
-        assert!(rep.obligation_rules().is_empty());
-        let mut admin = ActorContext::human("alice");
-        admin.groups = vec!["administrateur".to_string()];
-        lic.set_flag(&admin, flags::SELF_REPORT_BUGS, true, "ok")
-            .expect("enable");
-        let out = rep
-            .submit(&ActorContext::agent("bot", "s"), draft("bug"))
-            .expect("submit");
-        assert!(!out.publish.expect("publish").must_publish);
-        assert_eq!(rep.obligation_rules().len(), 1);
-    }
-
-    #[test]
-    fn percent_encoding_is_rfc3986() {
-        assert_eq!(percent_encode("a b/é"), "a%20b%2F%C3%A9");
-    }
-}
+mod tests;

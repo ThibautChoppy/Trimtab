@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::advisor::AdvisorEngine;
 use crate::api::{router, AppState};
@@ -41,8 +41,10 @@ use crate::config::AppConfig;
 use crate::design::DesignEngine;
 use crate::domain::{ActorContext, ProtocolEngine};
 use crate::forge::{spawn_replication_worker, ForgeEngine};
+use crate::licensing::{flags, license_from_env, LicenseStatus};
 use crate::pack::{PackRegistry, PackStore};
 use crate::radar::RadarEngine;
+use crate::reporting::github::GithubPublisher;
 use crate::security::OidcConfig;
 use crate::storage::Database;
 
@@ -309,6 +311,7 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             handle_memory_cmd(&e.memory, &cli_actor, sub).await
         }
         Command::Repo { sub } => {
+            require_licensed_module(flags::MODULE_FORGE)?;
             let e = init_engines(&config)?;
             handle_repo_cmd(&e.forge, &cli_actor, sub).await
         }
@@ -317,19 +320,27 @@ pub async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             handle_advisor_cmd(&e.advisor, sub).await
         }
         Command::Resources { sub } => {
+            require_licensed_module(flags::MODULE_RADAR)?;
             let e = init_engines(&config)?;
             handle_resources_cmd(&e.packs, sub)
         }
         Command::Radar { sub } => {
+            require_licensed_module(flags::MODULE_RADAR)?;
             let e = init_engines(&config)?;
             handle_radar_cmd(&e.radar, &cli_actor, sub).await
         }
         Command::Design { sub } => {
+            require_licensed_module(flags::MODULE_DESIGN)?;
             let e = init_engines(&config)?;
             handle_design_cmd(&e.design, &cli_actor, sub).await
         }
         Command::Serve => run_serve(config, cli.replication_poll_secs).await,
     }
+}
+
+/// Les sous-commandes d'un module sous licence suivent la même règle que l'API et le MCP.
+fn require_licensed_module(flag: &str) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(license_from_env()?.require_module(flag)?)
 }
 
 struct CliEngines {
@@ -460,25 +471,44 @@ async fn run_serve(
         Some(&data_packs),
     )?);
     let db_path = config.db_path.clone();
+    // Licence déclarée validée avant toute écriture : une valeur inconnue arrête le démarrage.
+    let license = license_from_env()?;
     let db = Database::open(&db_path)?;
     db.sync_projects(&packs)?;
     let bind = config.bind;
     let oidc_enabled = config.oidc.enabled;
 
-    let state = AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?;
+    let mut state =
+        AppState::new(Arc::new(config), db.clone(), Arc::clone(&packs))?.with_license(license);
+    // Publication des rapports par l'instance : seulement si l'utilisateur lui confie son jeton.
+    match GithubPublisher::from_environment() {
+        Ok(publisher) => state = state.with_report_publisher(publisher),
+        Err(err) => warn!(error = %err, "publication GitHub par l'instance indisponible"),
+    }
+    let license = state.licensing.license();
+    if license.status() == LicenseStatus::Expired {
+        warn!(
+            expires_at = license.expires_at.as_deref().unwrap_or_default(),
+            "licence expirée : les modules soumis à un droit de licence sont coupés"
+        );
+    }
     // Version d'OpenPencil détectée une fois en tâche de fond, puis lue depuis le cache par `/healthz`.
     state.design.spawn_version_warm_up();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker_handle = if replication_poll_secs > 0 {
+        let licensing = state.licensing.clone();
         Some(spawn_replication_worker(
             state.forge.clone(),
             Duration::from_secs(replication_poll_secs),
             shutdown_rx,
+            move || licensing.require_module(flags::MODULE_FORGE).is_ok(),
         ))
     } else {
         None
     };
 
+    let edition = state.licensing.edition();
+    let publication_mode = state.reporting.publication_mode();
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(
@@ -486,6 +516,8 @@ async fn run_serve(
         projects_count = packs.len(),
         oidc_enabled = oidc_enabled,
         replication_poll_secs = replication_poll_secs,
+        edition = edition.as_str(),
+        report_publication = publication_mode,
         "serveur Trimtab démarré"
     );
 

@@ -9,6 +9,10 @@ use super::{Edition, LicenseInfo};
 
 pub const SELF_REPORT_BUGS: &str = "self_report.bugs";
 pub const SELF_REPORT_SECURITY: &str = "self_report.security";
+pub const MODULE_EXEC: &str = "module.exec";
+pub const MODULE_DESIGN: &str = "module.design";
+pub const MODULE_FORGE: &str = "module.forge";
+pub const MODULE_RADAR: &str = "module.radar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,8 +31,6 @@ pub enum FlagPolicy {
     /// Obligatoire et verrouillé en édition personnelle ; coupé par défaut en édition
     /// commerciale, activable par le groupe administrateur.
     MandatoryPersonalOptInCommercial,
-    /// Actif par défaut dans toutes les éditions, coupable par le groupe administrateur.
-    DefaultOnToggleable,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +73,7 @@ pub const FLAGS: &[FlagDef] = &[
     FlagDef {
         key: SELF_REPORT_BUGS,
         label: "Rapport automatique des bugs de Trimtab",
-        description: "Quand un agent détecte un bug dans Trimtab lui-même, il produit un rapport audité (secrets masqués), vérifié (reproduction, version, anti-doublon) et documenté, puis le publie en issue sur le dépôt GitHub public.",
+        description: "Quand un agent détecte un bug dans Trimtab lui-même, il produit un rapport audité (secrets, adresses IP, hôtes, e-mails et comptes masqués), vérifié (étapes de reproduction exigées, version en service, anti-doublon, quota) et documenté. Le rapport est publié en issue sur le dépôt GitHub public, avec l'identité GitHub de l'utilisateur.",
         category: FlagCategory::Telemetry,
         policy: FlagPolicy::MandatoryPersonalOptInCommercial,
         entitlement: None,
@@ -79,13 +81,13 @@ pub const FLAGS: &[FlagDef] = &[
     FlagDef {
         key: SELF_REPORT_SECURITY,
         label: "Signalement privé des failles de Trimtab",
-        description: "Quand un agent découvre une faille de sécurité dans Trimtab lui-même, il la signale en privé (GitHub Security Advisory), jamais en issue publique.",
+        description: "Quand un agent découvre une faille de sécurité dans Trimtab lui-même, il la signale en privé (GitHub Security Advisory), jamais en issue publique. Un bug dont le texte évoque une faille suit le même canal privé.",
         category: FlagCategory::Security,
         policy: FlagPolicy::MandatoryPersonalOptInCommercial,
         entitlement: None,
     },
     FlagDef {
-        key: "module.exec",
+        key: MODULE_EXEC,
         label: "Exécution distante Zero Trust",
         description: "Outils exec_run / exec_status / exec_list (reste soumis à exec.yaml par projet).",
         category: FlagCategory::Module,
@@ -93,7 +95,7 @@ pub const FLAGS: &[FlagDef] = &[
         entitlement: Some("exec"),
     },
     FlagDef {
-        key: "module.design",
+        key: MODULE_DESIGN,
         label: "Studio de design OpenPencil",
         description: "Outils design_* (reste soumis à design.yaml par projet).",
         category: FlagCategory::Module,
@@ -101,7 +103,7 @@ pub const FLAGS: &[FlagDef] = &[
         entitlement: Some("design"),
     },
     FlagDef {
-        key: "module.forge",
+        key: MODULE_FORGE,
         label: "Réplication multi-forges",
         description: "Webhooks et miroirs Git entre forges (repos.yaml).",
         category: FlagCategory::Module,
@@ -109,7 +111,7 @@ pub const FLAGS: &[FlagDef] = &[
         entitlement: Some("forge"),
     },
     FlagDef {
-        key: "module.radar",
+        key: MODULE_RADAR,
         label: "Veille technologique (Radar)",
         description: "Agent de veille advisory_only et catalogue de ressources.",
         category: FlagCategory::Module,
@@ -135,10 +137,6 @@ pub fn evaluate(def: &FlagDef, license: &LicenseInfo, admin_override: Option<boo
                 Some(v) => (v, false, true, FlagSource::AdminOverride),
                 None => (false, false, true, FlagSource::EditionDefault),
             },
-        },
-        FlagPolicy::DefaultOnToggleable => match admin_override {
-            Some(v) => (v, false, true, FlagSource::AdminOverride),
-            None => (true, false, true, FlagSource::EditionDefault),
         },
     };
     let (enabled, source) = if entitled {

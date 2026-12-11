@@ -426,7 +426,7 @@ pub fn openapi_document() -> Value {
         "/v1/system/licence",
         &[(
             "get",
-            "Édition, licence, feature flags effectifs, onboarding et droits du lecteur (V1.8.1)",
+            "Édition, licence et son statut, mode d'authentification, feature flags effectifs, onboarding et droits du lecteur (V1.8.1 ; identifiant de licence réservé au groupe administrateur)",
         )],
     );
     add_ops(
@@ -434,7 +434,7 @@ pub fn openapi_document() -> Value {
         "/v1/system/onboarding/accept",
         &[(
             "post",
-            "Accepte les conditions d'usage de l'onboarding (rôle human, version exacte exigée)",
+            "Accepte les conditions d'usage de l'onboarding (rôle human, version exacte exigée ; la première acceptation fait foi)",
         )],
     );
     add_ops(
@@ -442,26 +442,37 @@ pub fn openapi_document() -> Value {
         "/v1/system/flags/{flag_key}",
         &[(
             "put",
-            "Active ou coupe un feature flag (groupe administrateur ; 409 si verrouillé par l'édition)",
+            "Active ou coupe un feature flag (groupe administrateur ; 409 si verrouillé par l'édition, 402 sans le droit de licence)",
         )],
     );
     add_ops(
         &mut paths,
         "/v1/system/reports",
         &[
-            ("get", "Liste les rapports automatiques sur Trimtab"),
+            (
+                "get",
+                "Liste les rapports automatiques sur Trimtab, sans leur corps (?limit= ; contenu d'une faille réservé à son auteur et au groupe administrateur)",
+            ),
             (
                 "post",
-                "Soumet un rapport de bug ou de faille sur Trimtab (audité, vérifié, documenté)",
+                "Soumet un rapport de bug ou de faille sur Trimtab : audité (secrets et détails d'installation masqués), vérifié, documenté, puis publié par l'instance si l'utilisateur lui a confié son jeton GitHub (403 si désactivé, 429 au-delà du quota)",
             ),
         ],
+    );
+    add_ops(
+        &mut paths,
+        "/v1/system/reports/{report_id}",
+        &[(
+            "get",
+            "Rapport complet et, s'il reste à publier, ses instructions de publication",
+        )],
     );
     add_ops(
         &mut paths,
         "/v1/system/reports/{report_id}/published",
         &[(
             "post",
-            "Enregistre l'URL GitHub publiée (issue pour un bug, advisory privé pour une faille)",
+            "Enregistre l'URL GitHub publiée, par l'auteur du rapport ou un administrateur (issue du dépôt pour un bug, advisory privé GHSA pour une faille ; 409 si une autre URL est déjà enregistrée)",
         )],
     );
     add_ops(

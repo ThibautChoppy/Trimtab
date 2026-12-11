@@ -873,10 +873,14 @@ impl ForgeEngine {
 
 /// Lance un worker Tokio léger dépilant périodiquement les jobs `pending` et retries échus
 /// (`TRIMTAB_REPLICATION_POLL_SECS`, arrêt propre sur signal shutdown — D015).
+///
+/// `enabled` est consulté à chaque passe : quand il renvoie `false` (module de réplication hors
+/// licence, ou licence expirée en cours de route), les jobs restent en file sans être traités.
 pub fn spawn_replication_worker(
     forge: ForgeEngine,
     poll_interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
+    enabled: impl Fn() -> bool + Send + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = interval(poll_interval.max(Duration::from_millis(50)));
@@ -888,6 +892,9 @@ pub fn spawn_replication_worker(
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
+                    if !enabled() {
+                        continue;
+                    }
                     let reports = forge.process_all_due_jobs(10).await;
                     for rep in reports {
                         debug!(

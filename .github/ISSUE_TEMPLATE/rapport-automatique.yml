@@ -1,0 +1,16 @@
+name: Rapport automatique (généré par Trimtab)
+description: Rapport de bug préparé par une instance Trimtab — audité, vérifié et documenté. Pour un signalement manuel, choisissez « Signaler un bug ».
+title: "[auto] "
+labels: ["bug", "auto-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ce formulaire reçoit les rapports que Trimtab prépare lui-même (outil `report_trimtab_issue`). Le rapport arrive pré-rempli : secrets, adresses IP, noms d'hôte, e-mails et comptes y sont déjà masqués. **Relisez-le avant d'envoyer** et ne publiez jamais une faille ici — utilisez le [signalement privé](https://github.com/ThibautChoppy/Trimtab/security/advisories/new).
+  - type: textarea
+    id: rapport
+    attributes:
+      label: Rapport
+      description: Corps généré par Trimtab (champ `report.body_markdown`). À coller tel quel s'il n'est pas déjà rempli.
+    validations:
+      required: true
