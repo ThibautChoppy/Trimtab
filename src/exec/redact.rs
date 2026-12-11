@@ -9,22 +9,41 @@ const PEM_BEGIN_PREFIX: &str = "-----BEGIN ";
 const PEM_PRIVATE_KEY_SUFFIX: &str = "PRIVATE KEY-----";
 const PEM_END_PREFIX: &str = "-----END ";
 
+/// Fragments de noms de clés sensibles, comparés après mise en majuscules et remplacement des
+/// tirets par des soulignés (`X-Api-Key` et `api-key` deviennent `X_API_KEY` et `API_KEY`).
 const SECRET_KEY_FRAGMENTS: &[&str] = &[
     "SECRET",
     "TOKEN",
     "PASSWORD",
     "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
     "API_KEY",
     "APIKEY",
     "PRIVATE_KEY",
     "ACCESS_KEY",
     "AUTH_KEY",
+    "SIGNING_KEY",
+    "ENCRYPTION_KEY",
+    "MASTER_KEY",
     "CLIENT_SECRET",
 ];
 
-/// Masque les secrets connus (clés PEM, Bearer/Basic/JWT, `ghp_`, `github_pat_`, `SCW*`,
-/// jetons OpenBao `hvs.`/`hvb.`/`s.`, clés AWS `AKIA*`, `glpat-*`, `sk-*`, et paires
-/// `*_SECRET*`/`*_TOKEN*`/`PASSWORD=...`) avant toute persistance ou exposition.
+/// En-têtes HTTP dont la valeur entière est un secret et court jusqu'à la fin de la ligne
+/// (`Cookie: a=1; b=2`, `Authorization: token …`). Comparés par suffixe, pour ne pas masquer
+/// une clé publique comme `authorization_endpoint`.
+const LINE_VALUED_KEY_SUFFIXES: &[&str] = &["COOKIE", "AUTHORIZATION"];
+
+/// Longueur maximale de l'autorité d'une URL inspectée à la recherche d'identifiants.
+const MAX_URL_AUTHORITY_BYTES: usize = 512;
+
+/// Masque les secrets connus avant toute persistance ou exposition :
+/// - blocs PEM de clés privées ;
+/// - paires clé/valeur dont le nom est sensible (`PASSWORD=`, `api-key:`, `X-Api-Key:`) ;
+/// - en-têtes `Authorization`, `Proxy-Authorization`, `Cookie` et `Set-Cookie` ;
+/// - schémas `Bearer`/`Basic`, JWT, identifiants placés dans une URL (`scheme://u:p@hôte`) ;
+/// - jetons à préfixe connu (GitHub, GitLab, OpenBao, AWS, Scaleway, Slack, Google, Stripe,
+///   npm, Hugging Face, Docker Hub, PyPI, SendGrid, DigitalOcean, `sk-*`).
 pub fn redact_secrets(input: &str) -> String {
     if input.is_empty() {
         return String::new();
@@ -153,7 +172,10 @@ fn redact_kv_in_line(line: &str) -> String {
         }
 
         let key = line.get(key_start..key_end).unwrap_or("");
-        if is_sensitive_key_name(key) && is_value_following(line, sep_idx, sep_char) {
+        let line_valued = is_line_valued_key(key);
+        if (line_valued || is_sensitive_key_name(key))
+            && is_value_following(line, sep_idx, sep_char)
+        {
             // Copie tout jusqu'au séparateur inclus + espaces éventuels
             let mut val_start = sep_idx.saturating_add(1);
             while let Some(&b) = bytes.get(val_start) {
@@ -164,10 +186,25 @@ fn redact_kv_in_line(line: &str) -> String {
                 }
             }
             out.push_str(line.get(cursor..val_start).unwrap_or(""));
+            let quote_byte = bytes.get(val_start).copied().unwrap_or(0);
+
+            if line_valued && quote_byte != b'"' && quote_byte != b'\'' {
+                // En-tête HTTP : toute la fin de ligne est secrète. Si l'en-tête est lui-même
+                // entre guillemets (`curl -H "Cookie: a=1; b=2" https://…`), la valeur s'arrête
+                // au guillemet fermant pour préserver la suite de la commande.
+                let val_end = line_valued_end(bytes, key_start, val_start);
+                let value = line.get(val_start..val_end).unwrap_or("");
+                if let Some(scheme) = auth_scheme_word(value) {
+                    out.push_str(scheme);
+                    out.push(' ');
+                }
+                out.push_str(REDACTED_MARKER);
+                cursor = val_end;
+                continue;
+            }
 
             // Consomme la valeur (entre guillemets ou jusqu'au prochain délimiteur blanc/virgule/point-virgule/accolade).
             let val_end = find_kv_value_end(bytes, val_start);
-            let quote_byte = bytes.get(val_start).copied().unwrap_or(0);
             if (quote_byte == b'"' || quote_byte == b'\'')
                 && val_end > val_start.saturating_add(1)
                 && bytes.get(val_end.saturating_sub(1)) == Some(&quote_byte)
@@ -189,12 +226,50 @@ fn redact_kv_in_line(line: &str) -> String {
     out
 }
 
+fn normalized_key_name(key: &str) -> String {
+    key.to_ascii_uppercase().replace('-', "_")
+}
+
 fn is_sensitive_key_name(key: &str) -> bool {
     if key.len() < 5 {
         return false;
     }
-    let upper = key.to_ascii_uppercase();
+    let upper = normalized_key_name(key);
     SECRET_KEY_FRAGMENTS.iter().any(|frag| upper.contains(frag))
+}
+
+fn is_line_valued_key(key: &str) -> bool {
+    let upper = normalized_key_name(key);
+    LINE_VALUED_KEY_SUFFIXES
+        .iter()
+        .any(|suffix| upper.ends_with(suffix))
+}
+
+/// Fin de la valeur d'un en-tête à valeur de ligne : la fin de la ligne, ou le guillemet fermant
+/// quand la clé est précédée d'un guillemet ouvrant.
+fn line_valued_end(bytes: &[u8], key_start: usize, val_start: usize) -> usize {
+    let opening = key_start
+        .checked_sub(1)
+        .and_then(|idx| bytes.get(idx))
+        .copied()
+        .filter(|b| *b == b'"' || *b == b'\'');
+    let Some(quote) = opening else {
+        return bytes.len();
+    };
+    bytes
+        .get(val_start..)
+        .and_then(|tail| tail.iter().position(|b| *b == quote))
+        .map_or(bytes.len(), |rel| val_start.saturating_add(rel))
+}
+
+/// Renvoie le schéma d'authentification en tête de valeur (`Bearer`, `Basic`, `token`) pour le
+/// conserver dans la sortie : il aide au diagnostic et ne révèle rien.
+fn auth_scheme_word(value: &str) -> Option<&str> {
+    let (word, rest) = value.split_once(' ')?;
+    let is_scheme = !word.is_empty()
+        && word.len() <= 24
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (is_scheme && !rest.trim().is_empty()).then_some(word)
 }
 
 fn is_value_following(line: &str, sep_idx: usize, sep_char: u8) -> bool {
@@ -278,11 +353,21 @@ fn redact_inline_tokens(input: &str) -> String {
             }
         }
 
-        // 3. Préfixes de jetons connus (GitHub, Scaleway, OpenBao/Vault, AWS, GitLab, OpenAI/Stripe)
+        // 3. Préfixes de jetons connus (table `PREFIX_RULES`)
         if is_word_boundary_before(bytes, i) {
             if let Some(tok_len) = match_known_token_prefix(rest) {
                 out.push_str(REDACTED_MARKER);
                 i = i.saturating_add(tok_len);
+                continue;
+            }
+        }
+
+        // 4. Identifiants dans une URL : `scheme://utilisateur:motdepasse@hôte`
+        if let Some(after_scheme) = rest.strip_prefix("://") {
+            if let Some(userinfo_len) = match_url_userinfo(after_scheme) {
+                out.push_str("://");
+                out.push_str(REDACTED_MARKER);
+                i = i.saturating_add(3).saturating_add(userinfo_len);
                 continue;
             }
         }
@@ -365,63 +450,99 @@ fn match_jwt(rest: &str) -> Option<usize> {
     }
 }
 
+/// Longueur des identifiants (`utilisateur:motdepasse`) placés avant le dernier `@` de l'autorité
+/// d'une URL, ou `None` si l'autorité n'en contient pas.
+fn match_url_userinfo(after_scheme: &str) -> Option<usize> {
+    let mut last_at = None;
+    for (idx, b) in after_scheme.bytes().enumerate() {
+        if idx >= MAX_URL_AUTHORITY_BYTES
+            || b.is_ascii_whitespace()
+            || matches!(b, b'/' | b'?' | b'#' | b'"' | b'\'' | b'<' | b'>' | b'`')
+        {
+            break;
+        }
+        if b == b'@' {
+            last_at = Some(idx);
+        }
+    }
+    last_at.filter(|idx| *idx > 0)
+}
+
+/// Alphabet du corps d'un jeton à préfixe connu.
+#[derive(Clone, Copy)]
+enum TokenBody {
+    /// Alphanumérique, `_`, `-` et `.`.
+    Loose,
+    /// Alphanumérique strict : évite de prendre un nom de variable (`npm_config_…`) pour un jeton.
+    Alnum,
+    /// Majuscules et chiffres.
+    UpperDigits,
+}
+
+impl TokenBody {
+    fn accepts(self, b: u8) -> bool {
+        match self {
+            Self::Loose => is_token_char(b),
+            Self::Alnum => b.is_ascii_alphanumeric(),
+            Self::UpperDigits => b.is_ascii_uppercase() || b.is_ascii_digit(),
+        }
+    }
+}
+
+/// Préfixes de jetons connus : (préfixe, longueur minimale du corps, alphabet du corps).
+const PREFIX_RULES: &[(&str, usize, TokenBody)] = &[
+    // GitHub
+    ("github_pat_", 16, TokenBody::Loose),
+    ("ghp_", 12, TokenBody::Loose),
+    ("gho_", 12, TokenBody::Loose),
+    ("ghu_", 12, TokenBody::Loose),
+    ("ghs_", 12, TokenBody::Loose),
+    ("ghr_", 12, TokenBody::Loose),
+    // GitLab
+    ("glpat-", 10, TokenBody::Loose),
+    ("gldt-", 10, TokenBody::Loose),
+    ("glrt-", 10, TokenBody::Loose),
+    // OpenBao / Vault (dont l'ancien format `s.<alphanumérique>`)
+    ("hvs.", 10, TokenBody::Loose),
+    ("hvb.", 10, TokenBody::Loose),
+    ("s.", 16, TokenBody::Alnum),
+    // Scaleway et AWS
+    ("SCW", 10, TokenBody::UpperDigits),
+    ("AKIA", 16, TokenBody::UpperDigits),
+    ("ASIA", 16, TokenBody::UpperDigits),
+    // Fournisseurs d'IA et de paiement (`sk-…`, Stripe)
+    ("sk-", 16, TokenBody::Loose),
+    ("sk_live_", 16, TokenBody::Alnum),
+    ("sk_test_", 16, TokenBody::Alnum),
+    ("rk_live_", 16, TokenBody::Alnum),
+    ("rk_test_", 16, TokenBody::Alnum),
+    ("whsec_", 16, TokenBody::Alnum),
+    // Slack
+    ("xoxb-", 10, TokenBody::Loose),
+    ("xoxp-", 10, TokenBody::Loose),
+    ("xoxa-", 10, TokenBody::Loose),
+    ("xoxr-", 10, TokenBody::Loose),
+    ("xoxs-", 10, TokenBody::Loose),
+    ("xoxe-", 10, TokenBody::Loose),
+    ("xapp-", 10, TokenBody::Loose),
+    // Google
+    ("AIza", 30, TokenBody::Loose),
+    ("ya29.", 20, TokenBody::Loose),
+    // Registres et hébergeurs
+    ("npm_", 36, TokenBody::Alnum),
+    ("hf_", 30, TokenBody::Alnum),
+    ("dckr_pat_", 20, TokenBody::Loose),
+    ("pypi-", 30, TokenBody::Loose),
+    ("dop_v1_", 40, TokenBody::Alnum),
+    ("SG.", 30, TokenBody::Loose),
+];
+
 fn match_known_token_prefix(rest: &str) -> Option<usize> {
-    // Préfixes explicites à longueur minimale
-    const PREFIX_RULES: &[(&str, usize)] = &[
-        ("github_pat_", 16),
-        ("ghp_", 12),
-        ("gho_", 12),
-        ("ghu_", 12),
-        ("ghs_", 12),
-        ("ghr_", 12),
-        ("glpat-", 10),
-        ("hvs.", 10),
-        ("hvb.", 10),
-        ("sk-", 16),
-    ];
-    for (prefix, min_body) in PREFIX_RULES {
-        if let Some(after) = rest.strip_prefix(prefix) {
-            let body_len = after.bytes().take_while(|b| is_token_char(*b)).count();
-            if body_len >= *min_body {
-                return Some(prefix.len().saturating_add(body_len));
-            }
-        }
-    }
-
-    // OpenBao / Vault legacy token `s.<alnum>=16+`
-    if let Some(after) = rest.strip_prefix("s.") {
-        let body_len = after
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric())
-            .count();
-        if body_len >= 16 {
-            return Some(2usize.saturating_add(body_len));
-        }
-    }
-
-    // Scaleway access/secret key `SCW[A-Z0-9]{10,}`
-    if let Some(after) = rest.strip_prefix("SCW") {
-        let body_len = after
-            .bytes()
-            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            .count();
-        if body_len >= 10 {
-            return Some(3usize.saturating_add(body_len));
-        }
-    }
-
-    // AWS Access Key ID `AKIA[A-Z0-9]{16}`
-    if let Some(after) = rest.strip_prefix("AKIA") {
-        let body_len = after
-            .bytes()
-            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            .count();
-        if body_len >= 16 {
-            return Some(4usize.saturating_add(body_len));
-        }
-    }
-
-    None
+    PREFIX_RULES.iter().find_map(|(prefix, min_body, body)| {
+        let after = rest.strip_prefix(prefix)?;
+        let body_len = after.bytes().take_while(|b| body.accepts(*b)).count();
+        (body_len >= *min_body).then(|| prefix.len().saturating_add(body_len))
+    })
 }
 
 fn is_token_char(b: u8) -> bool {
@@ -485,6 +606,145 @@ safe_line=hello-world\n";
         assert!(clean.contains("safe_line=hello-world"));
         assert!(clean.contains("DB_PASSWORD=[REDACTED]"));
         assert!(clean.contains("APP_SECRET=\"[REDACTED]\""));
+    }
+
+    /// Assemble un faux secret à l'exécution : le motif complet n'apparaît jamais dans les
+    /// sources, ce qui évite les faux positifs des scanners de secrets.
+    fn fake(parts: &[&str]) -> String {
+        parts.concat()
+    }
+
+    #[test]
+    fn redacts_http_auth_and_cookie_headers_up_to_end_of_line() {
+        let sid = fake(&["A1b2", "C3d4", "E5f6"]);
+        let auth = fake(&["Zz9", "Yy8", "Xx7"]);
+        let pat = fake(&["gh", "p_", "0123456789abcdefghij"]);
+        let cookie = format!("sid={sid}; theme=dark; auth={auth}");
+        let raw = format!(
+            "Cookie: {cookie}\n\
+< Set-Cookie: {cookie}; Path=/; HttpOnly\n\
+authorization: token {pat}\n\
+Proxy-Authorization: Digest username=\"bob\", response=\"{auth}\"\n\
+curl -H \"Cookie: {cookie}\" https://example.org/api\n\
+{{\"Authorization\": \"Bearer {sid}{auth}\", \"retries\": 3}}\n\
+authorization_endpoint: https://idp.example.org/authorize\n"
+        );
+
+        let clean = redact_secrets(&raw);
+        for leaked in [sid.as_str(), auth.as_str(), pat.as_str(), "theme=dark"] {
+            assert!(
+                !clean.contains(leaked),
+                "'{leaked}' n'a pas été masqué :\n{clean}"
+            );
+        }
+        assert!(clean.contains("Cookie: [REDACTED]\n"), "{clean}");
+        assert!(clean.contains("< Set-Cookie: [REDACTED]\n"), "{clean}");
+        assert!(
+            clean.contains("authorization: token [REDACTED]\n"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("Proxy-Authorization: Digest [REDACTED]\n"),
+            "{clean}"
+        );
+        // La suite de la commande et les clés voisines restent lisibles.
+        assert!(
+            clean.contains("curl -H \"Cookie: [REDACTED]\" https://example.org/api"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("\"Authorization\": \"[REDACTED]\", \"retries\": 3"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("authorization_endpoint: https://idp.example.org/authorize"),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn redacts_hyphenated_keys_and_credentials_embedded_in_urls() {
+        let key = fake(&["k3y", "-Factice-", "0001"]);
+        let pwd = fake(&["mot", "2passe", "Factice"]);
+        let raw = format!(
+            "X-Api-Key: {key}\n\
+api-key={key}\n\
+passphrase={pwd}\n\
+DATABASE_URL=postgres://app:{pwd}@db.example.org:5432/app\n\
+git clone https://{key}@git.example.org/org/repo.git\n\
+amqp://invite:p@ss:{pwd}@mq.example.org/vhost\n\
+doc : https://example.org/guide?page=2#ancre et ssh git@git.example.org:org/repo.git\n"
+        );
+
+        let clean = redact_secrets(&raw);
+        for leaked in [key.as_str(), pwd.as_str(), "app:", "invite:"] {
+            assert!(
+                !clean.contains(leaked),
+                "'{leaked}' n'a pas été masqué :\n{clean}"
+            );
+        }
+        assert!(clean.contains("X-Api-Key: [REDACTED]\n"), "{clean}");
+        assert!(clean.contains("api-key=[REDACTED]\n"), "{clean}");
+        assert!(clean.contains("passphrase=[REDACTED]\n"), "{clean}");
+        assert!(
+            clean.contains("DATABASE_URL=postgres://[REDACTED]@db.example.org:5432/app"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("https://[REDACTED]@git.example.org/org/repo.git"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("amqp://[REDACTED]@mq.example.org/vhost"),
+            "{clean}"
+        );
+        // Une URL sans identifiants et une adresse de dépôt SSH ne sont pas touchées.
+        assert!(
+            clean.contains("https://example.org/guide?page=2#ancre"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("git@git.example.org:org/repo.git"),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn redacts_provider_tokens_by_prefix_without_eating_variable_names() {
+        let tokens = [
+            fake(&["xox", "b-", "123456789012-ABCDEFGHIJKLMNOP"]),
+            fake(&["xap", "p-", "1-A0123456789-abcdef"]),
+            fake(&["AI", "za", "SyA-0123456789abcdefghijklmnopqrstu"]),
+            fake(&["ya", "29.", "a0AfH6SMBx0123456789abcdef"]),
+            fake(&["sk", "_live_", "0123456789abcdefABCDEFGH"]),
+            fake(&["wh", "sec_", "0123456789abcdefABCDEFGH"]),
+            fake(&["np", "m_", "0123456789abcdefghijABCDEFGHIJ012345"]),
+            fake(&["h", "f_", "abcdefghijABCDEFGHIJ0123456789abcd"]),
+            fake(&["dckr", "_pat_", "0123456789abcdefABCDEFGHIJK"]),
+            fake(&["py", "pi-", "AgEIcHlwaS5vcmc0123456789abcdefABCDEFGH"]),
+            fake(&["dop", "_v1_", &"0123456789abcdef".repeat(4)]),
+            fake(&["S", "G.", "0123456789abcdefABCDEF.0123456789abcdefABCDEF"]),
+            fake(&["AS", "IA", "ABCDEFGHIJ012345"]),
+            fake(&["gl", "rt-", "0123456789abcdefghij"]),
+        ];
+        let mut raw = String::new();
+        for (idx, tok) in tokens.iter().enumerate() {
+            raw.push_str(&format!("valeur{idx} {tok} fin\n"));
+        }
+        raw.push_str("npm_config_user_agent=npm/10 node/v22\n");
+        raw.push_str("npm_package_dependencies_serde=1\n");
+
+        let clean = redact_secrets(&raw);
+        for tok in &tokens {
+            assert!(
+                !clean.contains(tok.as_str()),
+                "'{tok}' n'a pas été masqué :\n{clean}"
+            );
+        }
+        assert_eq!(clean.matches(REDACTED_MARKER).count(), tokens.len());
+        assert!(clean.contains("valeur0 [REDACTED] fin"), "{clean}");
+        assert!(clean.contains("npm_config_user_agent=npm/10 node/v22"));
+        assert!(clean.contains("npm_package_dependencies_serde=1"));
     }
 
     #[test]
