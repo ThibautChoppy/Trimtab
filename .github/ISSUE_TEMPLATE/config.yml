@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Signaler une vulnérabilité (privé)
+    url: https://github.com/ThibautChoppy/Trimtab/security/advisories/new
+    about: Ne jamais ouvrir d'issue publique pour une faille de sécurité — utilisez le signalement privé.
+  - name: Licence commerciale & accompagnement
+    url: https://cloudtodoor.fr
+    about: Usage professionnel, licence commerciale ou déploiement souverain avec CloudToDoor.
