@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/assets/hero-banner.webp" alt="Trimtab — gardez le cap de vos agents IA" width="100%">
+  <img src="docs/assets/hero-banner.jpg" alt="Trimtab — Deterministic AI Agent Governance &amp; Code Graph Engine" width="100%">
 </h1>
 
 <p align="center">
